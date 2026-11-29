@@ -197,18 +197,36 @@ export class JObject {
 // slot has its own functions, so the engine caches the property per slot, not
 // per call site, and a read-modify-write touches the object once.
 const MAX_FAST_SLOT = 4096;
+
+// Pages that forbid eval throw on the first new Function. Detect it once, then
+// build accessors and constructors from closures.
+let noEval = false;
+export function evalBlocked(e: unknown): boolean {
+  return e instanceof EvalError || (e instanceof Error && /unsafe-eval|Content Security/i.test(e.message));
+}
+function generate<T>(make: () => T, fallback: () => T): T {
+  if (!noEval) {
+    try {
+      return make();
+    } catch (e) {
+      if (!evalBlocked(e)) throw e;
+      noEval = true;
+    }
+  }
+  return fallback();
+}
 type SlotFns = { read: (o: JObject) => any; write: (o: JObject, v: any) => void; cas: (o: JObject, e: any, v: any) => any; swap: (o: JObject, v: any) => any; add: (o: JObject, d: any) => any; addLong: (o: JObject, d: bigint) => bigint };
 const slotFns: SlotFns[] = [];
 function fnsFor(slot: number): SlotFns | null {
   if (!(slot >= 0 && slot < MAX_FAST_SLOT && Number.isInteger(slot))) return null;
-  return (slotFns[slot] ??= {
+  return slotFns[slot] ?? generate(() => (slotFns[slot] = {
     read: new Function("o", `return o.f${slot}`) as SlotFns["read"],
     write: new Function("o", "v", `o.f${slot}=v`) as SlotFns["write"],
     cas: new Function("o", "e", "v", `const c=o.f${slot};if(c===e)o.f${slot}=v;return c`) as SlotFns["cas"],
     swap: new Function("o", "v", `const c=o.f${slot};o.f${slot}=v;return c`) as SlotFns["swap"],
     add: new Function("o", "d", `const c=o.f${slot};o.f${slot}=(c+d)|0;return c`) as SlotFns["add"],
     addLong: new Function("o", "d", `const c=o.f${slot};o.f${slot}=BigInt.asIntN(64,c+d);return c`) as SlotFns["addLong"],
-  });
+  }), () => null);
 }
 export function readField(o: JObject, slot: number): any {
   const f = fnsFor(slot);
@@ -271,14 +289,22 @@ function withAccess(C: unknown, kinds: string): ObjCtor {
   const T = C as ObjCtor;
   // generated on first use: boot does not need them
   T.dump = (o) => {
-    let body = "return[";
-    for (let i = 0; i < kinds.length; i++) body += `o.f${i},`;
-    return (T.dump = new Function("o", `${body}]`) as ObjCtor["dump"])(o);
+    T.dump = generate(() => {
+      let body = "return[";
+      for (let i = 0; i < kinds.length; i++) body += `o.f${i},`;
+      return new Function("o", `${body}]`) as ObjCtor["dump"];
+    }, () => (o) => Array.from(kinds, (_, i) => o[fieldKey(i)]));
+    return T.dump(o);
   };
   T.load = (o, f) => {
-    let body = "";
-    for (let i = 0; i < kinds.length; i++) body += `o.f${i}=f[${i}];`;
-    (T.load = new Function("o", "f", body) as ObjCtor["load"])(o, f);
+    T.load = generate(() => {
+      let body = "";
+      for (let i = 0; i < kinds.length; i++) body += `o.f${i}=f[${i}];`;
+      return new Function("o", "f", body) as ObjCtor["load"];
+    }, () => (o, f) => {
+      for (let i = 0; i < kinds.length; i++) o[fieldKey(i)] = f[i];
+    });
+    T.load(o, f);
   };
   return T;
 }
@@ -288,9 +314,19 @@ function ctorFor(kinds: string): ObjCtor {
   if (C) return C;
   if (kinds === "") C = withAccess(JObject, kinds);
   else {
-    let body = "this.cls=cls;this.s=null;";
-    for (let i = 0; i < kinds.length; i++) body += `this.f${i}=${kinds[i] === "J" ? "0n" : kinds[i] === "L" ? "null" : "0"};`;
-    const Obj = new Function("A", "T", `return function Obj(cls){${body}if(A.check!==null&&A.check.enabled)T(32);}`)(alloc, allocated);
+    const Obj = generate(() => {
+      let body = "this.cls=cls;this.s=null;";
+      for (let i = 0; i < kinds.length; i++) body += `this.f${i}=${kinds[i] === "J" ? "0n" : kinds[i] === "L" ? "null" : "0"};`;
+      return new Function("A", "T", `return function Obj(cls){${body}if(A.check!==null&&A.check.enabled)T(32);}`)(alloc, allocated);
+    }, () => {
+      const zeros = Array.from(kinds, (k) => (k === "J" ? 0n : k === "L" ? null : 0));
+      return function Obj(this: any, cls: JClass) {
+        this.cls = cls;
+        this.s = null;
+        for (let i = 0; i < zeros.length; i++) this[fieldKey(i)] = zeros[i];
+        if (alloc.check !== null && alloc.check.enabled) allocated(32);
+      };
+    });
     Obj.prototype = JObject.prototype;
     C = withAccess(Obj, kinds);
   }
@@ -306,13 +342,34 @@ function finalizableCtorFor(kinds: string): ObjCtor {
   let C = finalizableCtors.get(kinds);
   if (C) return C;
   const Storage = ctorFor(kinds);
-  let accessors = "";
-  for (let i = 0; i < kinds.length; i++) accessors += `get f${i}(){return this.st.f${i}},set f${i}(v){this.st.f${i}=v},`;
-  const Obj = new Function("P", "S", "A", "T", `
+  const Obj = generate(() => {
+    let accessors = "";
+    for (let i = 0; i < kinds.length; i++) accessors += `get f${i}(){return this.st.f${i}},set f${i}(v){this.st.f${i}=v},`;
+    return new Function("P", "S", "A", "T", `
     const proto = Object.create(P, Object.getOwnPropertyDescriptors({${accessors}}));
     function Obj(cls){this.cls=cls;this.s=null;this.st=new S(cls);if(A.check!==null&&A.check.enabled)T(32);}
     Obj.prototype = proto;
     return Obj;`)(JObject.prototype, Storage, alloc, allocated);
+  }, () => {
+    const proto = Object.create(JObject.prototype);
+    for (let i = 0; i < kinds.length; i++) {
+      const k = fieldKey(i);
+      Object.defineProperty(proto, k, {
+        get(this: any) { return this.st[k]; },
+        set(this: any, v: any) { this.st[k] = v; },
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    function Obj(this: any, cls: JClass) {
+      this.cls = cls;
+      this.s = null;
+      this.st = new Storage(cls);
+      if (alloc.check !== null && alloc.check.enabled) allocated(32);
+    }
+    Obj.prototype = proto;
+    return Obj;
+  });
   C = withAccess(Obj, kinds);
   finalizableCtors.set(kinds, C);
   return C;

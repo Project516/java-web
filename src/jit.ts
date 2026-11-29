@@ -15,7 +15,7 @@
 // interpreted call.
 
 import { cpB, cpTag, cpValue, Tag, utf8 } from "./classfile.ts";
-import { ACC_FINAL, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf } from "./runtime.ts";
+import { ACC_FINAL, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf, evalBlocked } from "./runtime.ts";
 import { memberTarget } from "./natives/invoke.ts";
 import { concatStrings } from "./natives/strings.ts";
 import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./thread.ts";
@@ -95,7 +95,7 @@ function compile(t: JThread, m: JMethod) {
     if (stats) stats.set(`compiled ${m}`, src.length);
     m.fallbacks = 0;
   } catch (e) {
-    if (e instanceof EvalError || (e instanceof Error && /unsafe-eval|Content Security/i.test(e.message))) disabled = true;
+    if (evalBlocked(e)) disabled = true;
     if (!(e instanceof Unsupported)) t.vm.debug("jit failed for", m.toString(), e);
     if (stats) stats.set(`nojit ${m}: ${e instanceof Error ? e.message : e}`, 1e9);
     m.noJit = true;
