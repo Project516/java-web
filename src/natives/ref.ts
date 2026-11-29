@@ -6,7 +6,7 @@
 // finalizer is watched too: its wrapper is collected, and the Finalizer gets a
 // new wrapper over the same storage.
 
-import { INITIALIZED, MAX_HEAP, dataOf, fieldsOf, freeHeap, hasMaxHeap, releasePins, setData, setHash, setReclaim, wrapperOver } from "../runtime.ts";
+import { INITIALIZED, MAX_HEAP, dataOf, fieldsOf, freeHeap, hasMaxHeap, releasePins, setData, setHash, addReclaim, wrapperOver } from "../runtime.ts";
 import { JObject } from "../runtime.ts";
 import type { JClass } from "../runtime.ts";
 import { Signal } from "../thread.ts";
@@ -73,11 +73,12 @@ function refs(vm: JVM): RefState {
       softs: new WeakMap(),
       softCount: 0,
     };
-    setReclaim(() => {
+    vm.reclaim = () => {
       const cycles = forgetCycles(s!, SCAN_AT_GC);
       const soft = clearSoftReferences(vm);
       return releasePins() || soft || cycles;
-    });
+    };
+    addReclaim(vm.reclaim);
     vm.state.set("refs", s);
   }
   return s;

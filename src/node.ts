@@ -22,7 +22,7 @@ import { NodeNet } from "./net-node.ts";
 import { ENV_CHANNEL, javaChild, processNatives } from "./process-node.ts";
 import { PendingThrow } from "./thread.ts";
 import { heapSize } from "./heapsize.ts";
-import { clearAllocationCheck, hasMaxHeap, MAX_HEAP, resetAllocationCheck, setAllocationCheck, setMaxHeap } from "./runtime.ts";
+import { clearAllocationCheck, collector, hasMaxHeap, MAX_HEAP, resetAllocationCheck, setAllocationCheck, setGc, setMaxHeap } from "./runtime.ts";
 import type { NetBackend } from "./sockets.ts";
 
 // A host directory exposed read-only (or writable) inside the VFS.
@@ -386,13 +386,14 @@ function fixedInput(data: Uint8Array) {
 const bridges = new WeakMap<object, Bridge>();
 
 // The host file system is the VFS root, with the JDK image mounted at /jdk.
-// System.gc() calls globalThis.gc, which node defines only under --expose-gc.
+// System.gc() needs a collector: globalThis.gc, which node defines only under
+// --expose-gc, is used as the host left it.
 // The engine keeps a WeakRef's target alive until the job that made or read it
 // ends, so a collection from inside running Java code would miss what Java
 // just dropped; a microtask checkpoint of another context ends the job.
 let jobEnd: Context | null = null;
 function exposeGc() {
-  const g = globalThis as { gc?: unknown };
+  const g = globalThis as { gc?: () => void };
   if (typeof g.gc !== "function") {
     // V8 aborts on a flag change once flags are frozen
     if (/(^|\s)--freeze-flags-after-init\b/.test([...process.execArgv, process.env.NODE_OPTIONS ?? ""].join(" "))) return;
@@ -402,13 +403,11 @@ function exposeGc() {
     if (!gc) return;
     g.gc = gc;
   }
-  const gc = g.gc as (() => void) & { endsJob?: true };
-  if (gc.endsJob) return;
-  const endingJob = Object.assign(() => {
+  const gc = g.gc!;
+  setGc(() => {
     runInContext("0", (jobEnd ??= createContext({}, { microtaskMode: "afterEvaluate" })));
     gc();
-  }, { endsJob: true as const });
-  g.gc = endingJob;
+  });
 }
 
 // Once the reader goes away (a closed pipe), writes fail with an IOException as
@@ -600,11 +599,10 @@ export function nodeVm(o: LauncherOptions): JVM {
   const classpath = o.jar ? [toVfs(o.jar)] : o.classpath.map(toVfs);
   const natives = o.natives ?? {};
   if (hasMaxHeap()) {
-    const gc = (globalThis as { gc?: () => void }).gc;
     setAllocationCheck(MAX_HEAP, () => {
       const m = process.memoryUsage();
       return m.heapUsed + m.arrayBuffers;
-    }, { gc });
+    }, { gc: collector() });
   } else clearAllocationCheck();
   const bridge = new Bridge({
     call: (_, req) => vm.library.request(req),
@@ -847,7 +845,7 @@ export function main(argv: string[]) {
   // Collecting first: node's exit teardown can deadlock while it frees very
   // large array buffers (seen on x64 CI runners with a few hundred MB left).
   Promise.resolve().then(() => runNode(o)).then(async (code) => {
-    globalThis.gc?.();
+    collector()?.();
     // output a pipe has not taken yet goes out before the process does
     const flushed = [process.stdout, process.stderr].map((s) => new Promise<void>((done) => { s.write("", () => done()); }));
     await Promise.race([Promise.all(flushed), new Promise((done) => setTimeout(done, 10000).unref())]);

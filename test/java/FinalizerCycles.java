@@ -20,17 +20,26 @@ public class FinalizerCycles {
     return r.totalMemory() - r.freeMemory();
   }
 
+  // the used heap once finalizers stop freeing memory
+  static long settled() throws Exception {
+    long prev = Long.MAX_VALUE;
+    for (int i = 0; i < 25; i++) {
+      System.gc();
+      System.runFinalization();
+      Thread.sleep(20);
+      long now = used();
+      if (prev - now < (1 << 20)) return Math.min(prev, now);
+      prev = now;
+    }
+    return prev;
+  }
+
   public static void main(String[] args) throws Exception {
     long first = 0, last = 0;
     for (int round = 0; round < 5; round++) {
       for (int i = 0; i < 30000; i++) new Node();
-      for (int k = 0; k < 5; k++) {
-        System.gc();
-        System.runFinalization();
-        Thread.sleep(20);
-      }
-      if (round == 1) first = used();
-      last = used();
+      last = settled();
+      if (round == 1) first = last;
     }
     System.out.println("flat " + (last - first < (16 << 20)));
   }

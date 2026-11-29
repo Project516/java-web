@@ -624,11 +624,16 @@ export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
   });
   d.flush();
   restorePending(vm, d.now(v.pending));
-  for (const [o, referent] of d.references) {
-    const r = d.dec(referent);
-    if (r) restoreReference(vm, o, r);
-    else setData(o, null);
-  }
-  d.flush();
+  // decoding a referent can add references, so flush and go on until none are left
+  let i = 0;
+  do {
+    for (; i < d.references.length; i++) {
+      const [o, referent] = d.references[i];
+      const r = d.dec(referent);
+      if (r) restoreReference(vm, o, r);
+      else setData(o, null);
+    }
+    d.flush();
+  } while (i < d.references.length);
   for (const t of others) vm.startThread(t);
 }

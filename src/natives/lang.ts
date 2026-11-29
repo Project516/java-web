@@ -4,7 +4,7 @@ import { isHidden } from "./stackwalk.ts";
 import { gcStats, javaHeap } from "./management.ts";
 import { assertionsEnabled } from "../assertions.ts";
 import { normalize } from "../fs.ts";
-import { ACC_INTERFACE, JArray, JClass, JObject, MAX_HEAP, dataOf, fieldsOf, monitorOf, newArrayData, releasePins, setData, setFields } from "../runtime.ts";
+import { ACC_INTERFACE, JArray, JClass, JObject, MAX_HEAP, collector, dataOf, fieldsOf, monitorOf, newArrayData, releasePins, setData, setFields } from "../runtime.ts";
 import type { Monitor } from "../runtime.ts";
 import { canUnmount, dropOwned, unblockOnRelease } from "./continuation.ts";
 import { collect, registerFinalizer, releaseFinalizerCycles, releaseSoftReferences } from "./ref.ts";
@@ -379,7 +379,7 @@ export const natives: Natives = {
   "java/lang/Runtime.gc()V": function* (t): NativeGen {
     const stats = gcStats(t.vm);
     stats.count++;
-    const gc = (globalThis as { gc?: () => void }).gc;
+    const gc = collector();
     if (!gc) return;
     yield t.block(new Promise((r) => setTimeout(r, 0)));
     // values popped off an operand stack are not roots in HotSpot
