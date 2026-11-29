@@ -741,14 +741,25 @@ export function setAllocationCheck(cap: number, usage: () => number, o: { gc?: (
   alloc.check = { cap, step: Math.min(cap, Math.max(4 << 20, cap / 16)), allocated: 0, baseline: 0, enabled: false, over: false, usage, gc: o.gc, lazy: !!o.lazy };
 }
 export function clearAllocationCheck() { alloc.check = null; }
-// Lets go of what the VM holds for the program's sake (soft referents, caches
-// of unloadable classes) before an OutOfMemoryError; returns whether there was any.
-let reclaim: (() => boolean) | null = null;
-export function setReclaim(f: () => boolean) { reclaim = f; }
+// Lets go of what each VM holds for the program's sake (soft referents, caches
+// of unloadable classes) before an OutOfMemoryError; true when there was any.
+const reclaimers = new Set<() => boolean>();
+export function addReclaim(f: () => boolean) { reclaimers.add(f); }
+export function removeReclaim(f: () => boolean) { reclaimers.delete(f); }
+function reclaim(): boolean {
+  let any = false;
+  for (const f of reclaimers) if (f()) any = true;
+  return any;
+}
+// The collector java-web calls: its own wrapper, else the host's gc. A host's
+// globalThis.gc is never replaced.
+let vmGc: (() => void) | undefined;
+export function setGc(f: () => void) { vmGc = f; }
+export function collector(): (() => void) | undefined { return vmGc ?? (globalThis as { gc?: () => void }).gc; }
 // An allocation that cannot succeed still collects first, as HotSpot does, so
 // the program sees soft references cleared and unloaded classes gone.
 function collectBeforeGivingUp() {
-  if (reclaim?.()) (alloc.check?.gc ?? (globalThis as { gc?: () => void }).gc)?.();
+  if (reclaim()) (alloc.check?.gc ?? collector())?.();
 }
 // A JObject made while a collection hands a finalizable object to its Finalizer:
 // it is not an allocation that can fail.
@@ -833,7 +844,7 @@ function allocated(bytes: number) {
   if (check.usage() - check.baseline > check.cap) check.gc?.();
   let over = check.usage() - check.baseline > check.cap;
   // soft references and unloadable classes go before an OutOfMemoryError, as in HotSpot
-  if (over && reclaim?.() && check.gc) {
+  if (over && reclaim() && check.gc) {
     check.gc();
     over = check.usage() - check.baseline > check.cap;
   }

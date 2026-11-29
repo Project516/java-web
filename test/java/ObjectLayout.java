@@ -137,8 +137,9 @@ public class ObjectLayout {
     }
     System.out.println(Thread.holdsLock(p));
 
-    WeakReference<Object> ref = new WeakReference<>(new Leaf());
-    System.out.println(ref.get() != null || ref.get() == null);
+    Leaf leaf = new Leaf();
+    WeakReference<Object> ref = new WeakReference<>(leaf);
+    System.out.println(ref.get() == leaf);
     Thread t = new Thread(() -> { });
     t.start();
     t.join();

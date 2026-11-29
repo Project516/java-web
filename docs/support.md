@@ -51,7 +51,8 @@ java-web targets headless Java: console apps, libraries and javac.
   `--finalization=disabled`) and Cleaners run, and a class loader that nothing
   refers to is unloaded with its classes and hidden classes. Soft references
   are cleared before an `OutOfMemoryError`, and by `System.gc()` when more than
-  half the heap limit is in use.
+  half the heap limit is in use. `System.gc()` collects only when a host collector
+  is available, so not under `--freeze-flags-after-init` without `--expose-gc`.
   An object with a finalizer is finalized only if no cycle leads from its own
   fields back to it (JS cannot finalize such an object): the VM drops the
   finalizer of an object it finds on such a cycle, so the object is freed

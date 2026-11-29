@@ -19,14 +19,14 @@ public class RefsAfterGc {
     WeakReference<Object> w = weak(q);
     PhantomReference<Object> p = phantom(q);
     System.gc();
-    System.out.println("weak cleared " + (w.get() == null));
-    System.out.println("phantom get " + p.get());
     int n = 0;
     while (n < 2) {
       Reference<?> r = q.remove(10000);
       if (r == null) break;
       n++;
     }
+    System.out.println("weak cleared " + (w.get() == null));
+    System.out.println("phantom get " + p.get());
     System.out.println("enqueued " + n);
   }
 }

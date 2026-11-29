@@ -12,7 +12,7 @@ import {
   ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE, ACC_NATIVE, ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC,
   ACC_STATIC, ACC_SUPER, ACC_VARARGS, ERRONEOUS, INITIALIZED, INITIALIZING, JArray, JClass, JField,
   JMethod, JObject, LINKED, Monitor, dataOf, defaultValue, dropsWithLoader, hashOf, monitorFor, monitorOf, newArrayData, noteYield,
-  fieldKey, sched, setData, setHash,
+  fieldKey, removeReclaim, sched, setData, setHash,
 } from "./runtime.ts";
 import type { CallSite, FieldKey, NativeFn } from "./runtime.ts";
 import {
@@ -191,6 +191,8 @@ export class JVM {
   readonly props: Map<string, string>;
   // per-VM state natives keep (open files, etc.)
   readonly state = new Map<string, any>();
+  // registered with runtime.ts while the VM runs
+  reclaim: (() => boolean) | null = null;
   readonly net: NetBackend;
   // pending sleeps and timed waits, cancelled on halt
   readonly timers = new Set<ReturnType<typeof setTimeout>>();
@@ -407,7 +409,9 @@ export class JVM {
       c.methodMap.set(m.key, m);
     }
     const fin = c.methodMap.get("finalize()V");
-    c.finalizable = superclass?.finalizable === true || (fin !== undefined && !fin.isStatic && (fin.code?.code.length ?? 0) > 1);
+    // as HotSpot: only a body of one return (0xb1) is empty; a native finalize() counts
+    const emptyFin = fin?.code?.code.length === 1 && fin.code.code[0] === 0xb1;
+    c.finalizable = superclass?.finalizable === true || (fin !== undefined && !fin.isStatic && !emptyFin);
     // Runtime members own the metadata now; discard the parsed member records.
     cf.fields = [];
     cf.methods = [];
@@ -1170,6 +1174,7 @@ export class JVM {
   halt(code: number) {
     if (this.exitCode !== null) return;
     this.exitCode = code;
+    if (this.reclaim) removeReclaim(this.reclaim);
     this.lib?.close();
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
