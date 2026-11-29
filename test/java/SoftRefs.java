@@ -1,4 +1,5 @@
 // java: -Xmx16m
+import java.lang.ref.Reference;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.SoftReference;
 import java.util.ArrayList;
@@ -41,5 +42,6 @@ public class SoftRefs {
     int enqueued = 0;
     while (queue.remove(2000) != null) enqueued++;
     System.out.println("enqueued " + enqueued);
+    Reference.reachabilityFence(kept);
   }
 }

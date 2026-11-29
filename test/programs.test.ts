@@ -74,6 +74,15 @@ test("System.gc collects under the command", { skip: !files.includes("Refs.java"
   assert.deepEqual({ stdout: got.stdout, code: got.status }, { stdout: ref.stdout, code: ref.status });
 });
 
+// pages with a Content Security Policy without 'unsafe-eval' run without code generation
+for (const main of ["Finalizers", "UnsafeAtomics"]) {
+  test(`${main} runs without code generation`, { skip: !files.includes(`${main}.java`) }, () => {
+    const ref = spawnSync(hotspot("java"), ["-cp", out, main], { encoding: "utf8" });
+    const got = spawnSync(process.execPath, ["--disallow-code-generation-from-strings", join(root, "src", "node.ts"), "-cp", out, main], { encoding: "utf8" });
+    assert.deepEqual({ stdout: got.stdout, code: got.status }, { stdout: ref.stdout, code: ref.status });
+  });
+}
+
 test("-Xmx caps an allocation under the command", () => {
   const classes = join(root, "build", "test-heap");
   execFileSync(hotspot("javac"), ["-d", classes, join(root, "test", "heap", "Heap.java")]);
