@@ -128,6 +128,32 @@ public class SelfTest {
     }
   }
 
+  // Serves connections to port on a daemon thread, answering each line in upper case.
+  public static void startEcho(int port) throws Exception {
+    ServerSocket server = new ServerSocket(port, 50, InetAddress.getLoopbackAddress());
+    Thread t = new Thread(() -> {
+      while (true) {
+        try (Socket s = server.accept();
+             var in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+             var out = new PrintWriter(s.getOutputStream(), true)) {
+          for (String line; (line = in.readLine()) != null; ) out.println(line.toUpperCase());
+        } catch (Exception e) {
+          e.printStackTrace();
+        }
+      }
+    });
+    t.setDaemon(true);
+    t.start();
+  }
+
+  // One line to 127.0.0.1:port and its answer.
+  public static String echo(int port, String line) throws Exception {
+    try (Socket c = new Socket(InetAddress.getLoopbackAddress(), port)) {
+      new PrintWriter(c.getOutputStream(), true).println(line);
+      return new BufferedReader(new InputStreamReader(c.getInputStream())).readLine();
+    }
+  }
+
   // A GET through the VM's HTTP proxy, which hands it to the page's fetch.
   public static String fetch(String url) throws Exception {
     var c = (HttpURLConnection) URI.create(url).toURL().openConnection();

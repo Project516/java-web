@@ -10,6 +10,8 @@ import { dropSnapshot, dropWarmSnapshot, loadSnapshot, loadWarmSnapshot, persist
 import type { SnapshotImage, WarmSnapshotImage } from "../snapshot.ts";
 import type { LibraryError, LibraryReply } from "../library.ts";
 import type { NativeReply } from "../bridge.ts";
+import { LoopbackHub, LoopbackNet, ipv4Literal } from "../sockets.ts";
+import type { LoopbackPeers } from "../sockets.ts";
 import type { FromWorker, InitMessage, ToWorker } from "./protocol.ts";
 
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as any).postMessage(m, transfer);
@@ -26,6 +28,16 @@ const pendingLibraries = new Map<number, { resolve: () => void; reject: (e: Erro
 let nextNative = 1;
 // VMs the page can send library requests to: running ones and library ones
 const vms = new Map<number, JVM>();
+// the loopback the worker's VMs share, and with sharedLoopback the page's
+const loopback = new LoopbackHub();
+const pagePeers: LoopbackPeers = {
+  connect(port, from) {
+    const ch = new MessageChannel();
+    post({ type: "connect", port, from, link: ch.port2 }, [ch.port2]);
+    return ch.port1;
+  },
+  listening: (port, on) => post({ type: "listening", port, on }),
+};
 
 function reply(id: number, p: Promise<LibraryReply>) {
   p.then((r) => post({ type: "reply", id, value: r.value, back: r.back }))
@@ -183,7 +195,11 @@ function retried<T>(start: () => Promise<T>): Promise<T> {
 }
 
 function newVm(classpath: string[], vmId: number, library = false): JVM {
+  const fetchFn: typeof fetch = (input, init) => fetch(input, init);
+  const net = new LoopbackNet(ipv4Literal(config!.hostName), fetchFn);
+  loopback.join(net, config!.sharedLoopback ? pagePeers : null);
   return new JVM({
+    net,
     snapshots: snapshotCache,
     ...(library && config!.warmSnapshot ? { warmSnapshot: true, warmSnapshots: warmSnapshotCache } : {}),
     fs: vfs!,
@@ -203,7 +219,7 @@ function newVm(classpath: string[], vmId: number, library = false): JVM {
     env: config!.env,
     loadNativeLibrary,
     fileClosed,
-    fetch: (input, init) => fetch(input, init),
+    fetch: fetchFn,
     hostNatives: ([short, long]) => {
       const names = config!.natives;
       if (names.includes(long)) return pageNative(vmId, long);
@@ -278,6 +294,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       reply(m.id, data ? Promise.resolve({ value: data.slice() }) : Promise.reject(new Error(`cannot read ${m.path}`)));
       break;
     }
+    case "accept":
+      loopback.accept(m.port, m.link, m.from);
+      break;
     case "stdin":
       if (stdinWaiter) {
         const w = stdinWaiter;
