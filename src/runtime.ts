@@ -635,6 +635,8 @@ export class JClass {
       }
       return t.name === "java/lang/Object" || t.name === "java/lang/Cloneable" || t.name === "java/io/Serializable";
     }
+    // Object, the one class without a superclass, as for stores into Object[]
+    if (t.superclass === null && !t.isInterface) return true;
     return this.allSupers().has(t);
   }
 
