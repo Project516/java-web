@@ -88,15 +88,14 @@ to a workflow runs them all. Tests added to `passing.txt` or `locale-data.txt`
 run alone, and a change to `times.tsv` alone runs nothing. `--shard k/n` splits
 the selected tests into n shards of about equal run time, using each test's
 time on java-web from `test/jtreg/times.tsv` (the median for a test not in it).
-Each CI shard uploads its `build/jtreg/times.tsv` as an artifact.
-To refresh the file from a run, download those artifacts and merge them in:
-a test's new time replaces its old one, and tests the run left out keep theirs.
+Each CI shard uploads its `build/jtreg/times.tsv` as an artifact. One test's
+time can differ two- to threefold between runs, depending on which tests share
+its runner, so refresh the file from several full runs: a test's median over
+them replaces its old time, and tests they left out keep theirs.
 
 ```sh
-gh run download <run-id> -p 'times-*' -D build/times
-cat test/jtreg/times.tsv build/times/*/times.tsv |
-  awk -F'\t' '{ t[$2] = $1 } END { for (id in t) print t[id] "\t" id }' |
-  sort -rn > build/times.tsv && mv build/times.tsv test/jtreg/times.tsv
+for r in <run-id> <run-id> <run-id>; do gh run download $r -p 'times-*' -D build/times/$r; done
+node scripts/jtreg/times.ts build/times/*
 ```
 
 `pnpm build` also builds `dist/selftest/`, a browser check of library mode
