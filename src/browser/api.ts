@@ -420,6 +420,14 @@ export function javaWebConnect(port: number): Promise<JavaWebConnection> {
       }
       poke();
     };
+    // the VM's end went without a word, as when its frame unloads
+    link.addEventListener("close", () => {
+      if (done) return;
+      ended = true;
+      failed = new Error("java-web: connection reset");
+      finish();
+      poke();
+    });
     const readable = new ReadableStream<Uint8Array>({
       async pull(controller) {
         while (queue.length === 0 && !ended) await new Promise<void>((r) => (wake = r));

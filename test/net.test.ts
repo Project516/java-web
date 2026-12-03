@@ -151,6 +151,12 @@ test("a stream from outside resets when Java closes it unread or never accepts i
   while (b.rxBytes === 0) await new Promise((r) => setTimeout(r, 1));
   net.close(b);
   assert.deepEqual(await unread.done, ["accepted", "reset"]);
+  // the other end goes without a word
+  const dropped = open();
+  const d = l.backlog.shift()!;
+  dropped.ch.port1.close();
+  while (!d.eof) await new Promise((r) => setTimeout(r, 1));
+  assert.equal(d.error, 104);
   const queued = open();
   net.close(l);
   assert.deepEqual(await queued.done, ["accepted", "reset"]);

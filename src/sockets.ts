@@ -387,11 +387,13 @@ class PortLink {
     this.port = port;
     s.impl = this;
     port.onmessage = (e) => this.receive(e.data);
+    // the other end went without a word, as when its frame unloads
+    port.addEventListener("close", () => this.receive("reset"));
   }
 
   private receive(m: unknown) {
     const s = this.s;
-    if (s.closed) return;
+    if (s.closed || this.gone) return;
     if (m instanceof Uint8Array) {
       this.received += m.length;
       s.push(m);
