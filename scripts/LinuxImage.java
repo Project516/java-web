@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.zip.ZipOutputStream;
 
 // Copies the conf/, lib/ and legal/ files of the linked modules.
 // Args: <JDK home> <modules extracted from its lib/modules> <root modules, comma separated> <output dir>
@@ -49,6 +50,11 @@ void main(String[] args) throws IOException {
       Files.copy(jdk.resolve(f[3]), to, LinkOption.NOFOLLOW_LINKS);
     }
   }
+
+  // Tools check that lib/jrt-fs.jar exists before opening jrt:/ with a java.home.
+  // The jar is empty, so that jrt:/ loads java.base's provider: the jar's own
+  // would map all of lib/modules, which the VM copies into memory.
+  try (var jar = new ZipOutputStream(Files.newOutputStream(out.resolve("lib/jrt-fs.jar")))) {}
 
 
   String version = Files.readAllLines(jdk.resolve("release")).stream()
