@@ -92,11 +92,18 @@ export class NativeFrame {
 
 export type AnyFrame = Frame | NativeFrame;
 
+// JavaThrow and PendingThrow are control flow: V8 would capture a JS stack
+// trace for each, which costs more than the throw and is never read.
+const limitTraces = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit")?.writable === true;
+
 // A Java exception in flight through JS code.
 export class JavaThrow extends Error {
   readonly obj: JObject;
   constructor(obj: JObject) {
+    const limit = Error.stackTraceLimit;
+    if (limitTraces) Error.stackTraceLimit = 0;
     super("java exception");
+    if (limitTraces) Error.stackTraceLimit = limit;
     this.obj = obj;
   }
 }
@@ -113,7 +120,10 @@ export class PendingThrow extends Error {
   // the native method that threw it, which its stack trace starts with
   native?: JMethod;
   constructor(cls: string, msg: string | null = null, ctor?: { desc: string; args: any[] }) {
+    const limit = Error.stackTraceLimit;
+    if (limitTraces) Error.stackTraceLimit = 0;
     super(`${cls}: ${msg}`);
+    if (limitTraces) Error.stackTraceLimit = limit;
     this.cls = cls;
     this.msg = msg;
     this.ctor = ctor;
