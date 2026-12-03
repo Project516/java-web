@@ -74,7 +74,54 @@ test("class metadata and contents use one request without Content-Length", (t) =
   assert.equal(backend.stat("/Missing.class"), null);
   assert.equal(backend.read("/Missing.class"), null);
   assert.deepEqual(backend.stat("/folder"), { dir: true, size: 0, mtime: 0 });
-  assert.deepEqual(calls, ["GET https://example.test/app/Found.class", "GET https://example.test/app/Missing.class", "HEAD https://example.test/app/folder"]);
+  // the site has no listing at its root, so no other directory is asked for one
+  assert.deepEqual(calls, [
+    "GET https://example.test/app/Found.class", "GET https://example.test/app/Missing.class",
+    "GET https://example.test/app/java-web.list", "HEAD https://example.test/app/folder",
+  ]);
+});
+
+test("directory listings list directories and say what is in them", (t) => {
+  const enc = new TextEncoder();
+  const files = new Map<string, Uint8Array>([
+    ["/app/java-web.list", enc.encode("java-web.list\nconfig.ini\nplugins/\n")],
+    ["/app/plugins/java-web.list", enc.encode("a.jar\r\nb_1.0/\r\n")],
+    ["/app/plugins/a.jar", Uint8Array.of(1, 2, 3, 4)],
+  ]);
+  const calls: string[] = [];
+  class XHR {
+    status = 404;
+    response = new ArrayBuffer(0);
+    private method = "";
+    private url!: URL;
+    open(method: string, url: string) { this.method = method; this.url = new URL(url); }
+    getResponseHeader(name: string) { return name === "Content-Length" ? String(files.get(this.url.pathname)?.length ?? 0) : null; }
+    send() {
+      calls.push(`${this.method} ${this.url.pathname}`);
+      const data = files.get(this.url.pathname);
+      if (!data) return;
+      this.status = 200;
+      if (this.method === "GET") this.response = data.slice().buffer;
+    }
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
+    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+  });
+  const backend = new HttpBackend("https://example.test/app");
+  assert.deepEqual(backend.list("/"), ["config.ini", "plugins"]);
+  assert.deepEqual(backend.list("/plugins"), ["a.jar", "b_1.0"]);
+  assert.deepEqual(backend.stat("/plugins"), { dir: true, size: 0, mtime: 0 });
+  assert.deepEqual(backend.stat("/plugins/b_1.0"), { dir: true, size: 0, mtime: 0 });
+  assert.deepEqual(backend.stat("/plugins/a.jar"), { dir: false, size: 4, mtime: 0 });
+  assert.equal(backend.stat("/plugins/c.jar"), null);
+  // a directory without a listing cannot be listed
+  assert.equal(backend.list("/plugins/b_1.0"), null);
+  assert.deepEqual(calls, [
+    "GET /app/java-web.list", "GET /app/plugins/java-web.list", "HEAD /app/plugins/a.jar", "GET /app/plugins/b_1.0/java-web.list",
+  ]);
 });
 
 test("a file split across image files reads each part by range, and a missing one warns once", (t) => {
