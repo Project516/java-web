@@ -13,7 +13,7 @@
 import { Frame, JavaThrow, NativeFrame, RUNNABLE } from "./thread.ts";
 import type { AnyFrame, JThread, NativeGen } from "./thread.ts";
 import type { JClass, JMethod, JObject } from "./runtime.ts";
-import { sched } from "./runtime.ts";
+import { INITIALIZED, sched } from "./runtime.ts";
 import type { JVM } from "./jvm.ts";
 import { dropInlined, hooks } from "./jit.ts";
 
@@ -190,7 +190,7 @@ export class Debugger {
         if (sched.thread !== null) this.vm.endTurn();
         resolve({ value, exc });
       };
-      t.pushNative(call(m, args, done), null, "V", true);
+      t.pushNative(call(this.vm, t, m, args, done), null, "V", true);
       for (const x of counts.keys()) if (x.state === RUNNABLE) this.vm.wake(x);
     });
   }
@@ -200,9 +200,11 @@ function* rethrow(exc: JObject): NativeGen {
   throw new JavaThrow(exc);
 }
 
-function* call(m: JMethod, args: any[], done: (value: any, exc: JObject | null) => void): NativeGen {
+function* call(vm: JVM, t: JThread, m: JMethod, args: any[], done: (value: any, exc: JObject | null) => void): NativeGen {
   let value: any, exc: JObject | null = null;
   try {
+    // a static call or a constructor initializes its class, as in the JVM
+    if (m.cls.state !== INITIALIZED && (m.isStatic || m.name === "<init>")) yield* vm.initGen(t, m.cls);
     value = yield { kind: "invoke", m, args };
   } catch (e) {
     if (!(e instanceof JavaThrow)) throw e;

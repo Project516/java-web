@@ -30,6 +30,7 @@ import { dumpVM, restoreVM, snapshotKey, SNAPSHOT_FORMAT } from "./snapshot.ts";
 import type { SnapshotImage, WarmSnapshotImage } from "./snapshot.ts";
 import type { SavedJit } from "./jit.ts";
 import type { Debugger } from "./debug.ts";
+import { startJdwp } from "./jdwp.ts";
 import type { LibraryRequest } from "./library.ts";
 import type { HostNative } from "./hostnatives.ts";
 import { PROXY_HOST, PROXY_PORT } from "./http-proxy.ts";
@@ -104,6 +105,8 @@ export interface JvmOptions {
   };
   warmSnapshot?: boolean;
   afterBoot?: () => void;
+  // the options of -agentlib:jdwp=, to serve a debugger from the main thread on
+  jdwp?: string;
 }
 
 // what a resumed thread body yields first, before the run under it returns
@@ -1539,6 +1542,10 @@ export class JVM {
     const boot = (n: string) => this.loadBootOrFail(n);
     yield* this.startGen(t, restored);
     if (this.exitCode !== null) return;
+    if (this.opts.jdwp !== undefined) {
+      yield* startJdwp(this, t, this.opts.jdwp);
+      if (this.exitCode !== null) return;
+    }
     let code = 0;
     try {
       const helper = boot("sun/launcher/LauncherHelper");
