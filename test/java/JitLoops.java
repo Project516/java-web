@@ -215,11 +215,14 @@ public class JitLoops {
         }
     }
 
-    static volatile boolean stop;
+    static volatile boolean stop, spinning;
 
     static long spin() {
         long c = 0;
-        while (!stop) c++;
+        while (!stop) {
+            c++;
+            spinning = true;
+        }
         return c;
     }
 
@@ -322,6 +325,8 @@ public class JitLoops {
 
         Thread spinner = new Thread(() -> System.out.println("spun " + (spin() > 0)));
         spinner.start();
+        // stop only once the loop has run, so it always counts at least once
+        while (!spinning) Thread.onSpinWait();
         Thread.sleep(50);
         stop = true;
         spinner.join();
