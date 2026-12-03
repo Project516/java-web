@@ -16,6 +16,8 @@ import type { NativeGen } from "../thread.ts";
 import { javaFrames, jstr, nonNull, sourceFile } from "./util.ts";
 import type { Natives } from "./util.ts";
 
+export const nanoTime = () => BigInt(Math.round(performance.now() * 1e6));
+
 const f32 = new Float32Array(1);
 const i32 = new Int32Array(f32.buffer);
 const f64 = new Float64Array(1);
@@ -232,7 +234,7 @@ export const natives: Natives = {
   "java/lang/System.setOut0(Ljava/io/PrintStream;)V": (t, [v]) => t.vm.setStatic(t.vm.loadBoot("java/lang/System")!, "out", v),
   "java/lang/System.setErr0(Ljava/io/PrintStream;)V": (t, [v]) => t.vm.setStatic(t.vm.loadBoot("java/lang/System")!, "err", v),
   "java/lang/System.currentTimeMillis()J": () => BigInt(Date.now()),
-  "java/lang/System.nanoTime()J": () => BigInt(Math.round(performance.now() * 1e6)),
+  "java/lang/System.nanoTime()J": nanoTime,
   "java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V": (t, [s, sp, d, dp, n]) => arraycopy(t, s, sp, d, dp, n),
   "java/lang/System.identityHashCode(Ljava/lang/Object;)I": (t, [o]) => (o === null ? 0 : t.vm.identityHash(o)),
   // A library the page provides is a JS module, name.js, found on java.library.path

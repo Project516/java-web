@@ -13,7 +13,7 @@ import { hotspot } from "../scripts/hotspot.ts";
 const root = join(import.meta.dirname, "..");
 const out = join(root, "build", "test-snapshot");
 mkdirSync(out, { recursive: true });
-execFileSync(hotspot("javac"), ["-d", out, join(root, "test", "snapshot", "Boot.java")]);
+execFileSync(hotspot("javac"), ["-d", out, join(root, "test", "snapshot", "Boot.java"), join(root, "test", "snapshot", "SetOrder.java")]);
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
@@ -67,6 +67,25 @@ test("a snapshot is taken on the second boot and restored on the third", async (
   const ino = age(snap);
   assert.deepEqual(await run(dir), expected);
   assert.ok(loaded(snap, ino));
+});
+
+// as on HotSpot, where ImmutableCollections picks its salt on every start
+test("Set.of iteration order still changes between starts from one snapshot", async () => {
+  const dir = cacheDir();
+  const order = async () => {
+    const chunks: Uint8Array[] = [];
+    await runNode({ classpath: [out], mainClass: "SetOrder", snapshotDir: dir, stdout: (b) => chunks.push(b) });
+    return Buffer.concat(chunks).toString("utf8");
+  };
+  await order();
+  await order();
+  const [snap] = files(dir, ".snap");
+  const ino = age(snap);
+  const orders = new Set<string>();
+  for (let i = 0; i < 4; i++) orders.add(await order());
+  assert.ok(loaded(snap, ino));
+  // four fresh salts give one order in fewer than one of 60,000 runs
+  assert.ok(orders.size > 1, `one order from every start: ${[...orders]}`);
 });
 
 test("other properties boot without the snapshot", async () => {

@@ -7,8 +7,9 @@
 import { parseClass } from "./classfile.ts";
 import type { JVM } from "./jvm.ts";
 import { platformProperties, vmProperties } from "./natives/misc.ts";
+import { nanoTime } from "./natives/lang.ts";
 import { restorePending, restoreReference } from "./natives/ref.ts";
-import { MAX_HEAP } from "./runtime.ts";
+import { INITIALIZED, MAX_HEAP } from "./runtime.ts";
 import type { WarmTrace } from "./fs.ts";
 import { reopenSnapshotFile, OpenFile, streams } from "./natives/io.ts";
 import { JArray, JClass, JField, JMethod, JObject, Monitor, dataOf, fieldsOf, hashOf, monitorOf, setData, setFields, setHash } from "./runtime.ts";
@@ -515,6 +516,17 @@ function* rewait(t: JThread, o: JObject, count: number): NativeGen {
   t.vm.setThreadStatus(t, STATUS_RUNNABLE);
 }
 
+// ImmutableCollections salts the iteration order of Set.of and Map.of with
+// System.nanoTime in <clinit>, which runs on every HotSpot start. Its sets and
+// maps hash without the salt, so the ones in the snapshot stay valid.
+function reseedImmutableCollections(vm: JVM) {
+  const c = vm.boot.get("java/util/ImmutableCollections");
+  if (!c || c.state !== INITIALIZED) return;
+  const salt = BigInt.asUintN(32, BigInt.asIntN(64, 0x243F6A8885A308D3n * nanoTime()) >> 16n);
+  vm.setStatic(c, "SALT32L", salt);
+  vm.setStatic(c, "REVERSE", salt & 1n ? 0 : 1);
+}
+
 // Puts a VM built with the snapshot's options into its state after boot.
 // main becomes the snapshot's main thread; the others are started.
 export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
@@ -556,6 +568,7 @@ export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
     }
   });
   d.flush();
+  reseedImmutableCollections(vm);
   const v = image.vm;
   const boot = d.now(v.boot) as Map<string, JClass>;
   vm.boot.clear();
