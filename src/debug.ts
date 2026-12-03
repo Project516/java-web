@@ -41,6 +41,10 @@ export class Debugger {
   private readonly bps = new Map<JMethod, Set<number>>();
   // whether a method was kept from the JIT before its first breakpoint
   private readonly noJit = new Map<JMethod, boolean>();
+  // the pc a frame stopped at a breakpoint, until the instruction there runs
+  private readonly stopped = new WeakMap<Frame, number>();
+  // bumped when the agent lets go of every thread, so invocations that end later restore nothing
+  private epoch = 0;
 
   constructor(vm: JVM, events: DebugEvents) {
     this.vm = vm;
@@ -88,9 +92,8 @@ export class Debugger {
   // Returns what is left of budget.
   atBreakpoint(t: JThread, f: Frame, budget: number): number {
     const pc = f.pc;
-    if (t.bpFrame !== f || t.bpPc !== pc) {
-      t.bpFrame = f;
-      t.bpPc = pc;
+    if (this.stopped.get(f) !== pc) {
+      this.stopped.set(f, pc);
       if (this.events.breakpoint(t, f)) return 0;
     }
     const patched = f.code;
@@ -102,14 +105,13 @@ export class Debugger {
     }
     // kept while the instruction waits to run again: a monitor, or class loading or initialization
     const top = t.top;
-    if (!(top === f && f.pc === pc) && !(top instanceof NativeFrame && top.reexec)) t.bpFrame = null;
+    if (!(top === f && f.pc === pc) && !(top instanceof NativeFrame && top.reexec)) this.stopped.delete(f);
     return budget - 1;
   }
 
   // Marks f at its pc as reported, so a breakpoint there does not report again.
-  reported(t: JThread, f: Frame) {
-    t.bpFrame = f;
-    t.bpPc = f.pc;
+  reported(f: Frame) {
+    this.stopped.set(f, f.pc);
   }
 
   hasBreakpoint(m: JMethod, pc: number): boolean {
@@ -126,6 +128,11 @@ export class Debugger {
   resume(t: JThread) {
     if (t.suspends === 0) return;
     if (--t.suspends === 0 && t.state === RUNNABLE) this.vm.wake(t);
+  }
+
+  // The agent lets every thread go: invocations still running do not suspend again when they end.
+  release() {
+    this.epoch++;
   }
 
   // ---- stepping -------------------------------------------------------------
@@ -185,8 +192,10 @@ export class Debugger {
         counts.set(x, x.suspends);
         x.suspends = 0;
       }
+      const epoch = this.epoch;
+      // suspensions made during the call stay on top of the ones taken away
       const done = (value: any, exc: JObject | null) => {
-        for (const [x, n] of counts) x.suspends = n;
+        if (this.epoch === epoch) for (const [x, n] of counts) x.suspends += n;
         if (sched.thread !== null) this.vm.endTurn();
         resolve({ value, exc });
       };

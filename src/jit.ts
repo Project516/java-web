@@ -165,6 +165,8 @@ function caught(t: JThread, f: Frame, pc: number, e: unknown): number {
     return -(at * exitCode(1, 0, 0) + EXIT_ERROR) - 2;
   };
   if (e instanceof JavaThrow) {
+    // a debugger sees the throw from the frame it happens in, through raise
+    if (t.vm.debugger !== null) return error(pc);
     const h = hooks.findHandler(t, f, pc, e.obj);
     if (h >= 0) return h;
     if (h < -1) return error(pc);
@@ -795,8 +797,9 @@ function deoptCatch(g: Gen): string {
 // branches to it break out of. Throws NoInline when it cannot be inlined.
 function genRegion(g: Gen, parent: Body, callee: JMethod, args: string[], result: string | null, callPc: number, base: number): string {
   const level = (parent.region?.level ?? 0) + 1;
-  const info = !noInline && level <= MAX_INLINE_DEPTH && (deopts.get(callee) ?? 0) < MAX_DEOPTS ? regionInfo(callee) : null;
-  if (!info || g.inlined + info.bytes > MAX_INLINED || !inlinable(callee)) throw NO_INLINE;
+  // inlinable() first: a method with breakpoints has patched bytecode to analyze
+  const info = !noInline && level <= MAX_INLINE_DEPTH && (deopts.get(callee) ?? 0) < MAX_DEOPTS && inlinable(callee) ? regionInfo(callee) : null;
+  if (!info || g.inlined + info.bytes > MAX_INLINED) throw NO_INLINE;
   for (let q: Body | null = parent; q; q = q.region?.parent ?? null) if (q.m === callee) throw NO_INLINE;
   const code = callee.code!;
   const id = g.regions.length + 1;

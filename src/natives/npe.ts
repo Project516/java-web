@@ -210,7 +210,7 @@ class Builder {
   constructor(m: JMethod, bci: number) {
     this.m = m;
     const code = m.code!;
-    this.c = code.code;
+    this.c = code.original ?? code.code;
     this.cp = m.cls.cf!.cp;
     const len = this.c.length;
     this.stacks = new Array(len + 1).fill(null);

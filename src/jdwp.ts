@@ -492,6 +492,8 @@ class Agent implements DebugEvents {
     this.steps.clear();
     this.suspendAll = 0;
     this.atEvent.clear();
+    this.dbg.release();
+    this.invoking.clear();
     for (const t of this.vm.threads) while (t.suspends > 0) this.dbg.resume(t);
     this.objects.clear();
     this.objectRefs.clear();
@@ -740,7 +742,14 @@ class Agent implements DebugEvents {
 
   private resumeThread(t: JThread) {
     this.dbg.resume(t);
-    if (t.suspends === 0) this.atEvent.delete(t);
+    if (t.suspends > 0) return;
+    this.atEvent.delete(t);
+    // frame ids are valid only while their thread is suspended
+    for (const [n, e] of this.frames) {
+      if (e.t !== t) continue;
+      this.frames.delete(n);
+      this.frameIds.delete(e.f);
+    }
   }
 
   private suspendEverything() {
@@ -895,7 +904,7 @@ class Agent implements DebugEvents {
         events.push({ kind: EV.BREAKPOINT, req: b.id, policy: b.policy, write: (o) => this.at(t, o, f) });
         policy = Math.max(policy, b.policy);
       }
-      if (events.length > 1) this.dbg.reported(t, f);
+      if (events.length > 1) this.dbg.reported(f);
     }
     return this.send(policy, t, events);
   }
