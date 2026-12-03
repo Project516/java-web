@@ -1019,7 +1019,8 @@ function insnCode(g: Gen, b: Body, pc: number) {
     const { plan } = g;
     // loops spend the thread's slice wherever they are on the stack, so a loop
     // calling others' loops still yields
-    if (target <= pc) return `{if(--t.slice<=0)${g.exit(target, b.a.depth.get(target)!, EXIT_SUSPEND)}${plan.byHeader.has(target) ? `continue L${target};` : `pc=${target};continue D;`}}`;
+    // a branch target is an entry already, and the frame resumes right there
+    if (target <= pc) return `{if(--t.slice<=0){x=${exitCode(target, b.a.depth.get(target)!, EXIT_SUSPEND)};break X;}${plan.byHeader.has(target) ? `continue L${target};` : `pc=${target};continue D;`}}`;
     return plan.owner(target) ? `break B${target};` : `{pc=${target};continue D;}`;
   };
   const idx2 = u16(c, pc + 1);
