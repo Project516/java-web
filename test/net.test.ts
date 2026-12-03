@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runNode } from "../src/node.ts";
-import { LoopbackNet, ipv4Literal } from "../src/sockets.ts";
+import { LoopbackHub, LoopbackNet, ipv4Literal } from "../src/sockets.ts";
 import { hotspot } from "../scripts/hotspot.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -15,6 +15,7 @@ const out = join(root, "build", "test-net");
 mkdirSync(out, { recursive: true });
 execFileSync(hotspot("javac"), [
   "-d", out, join(root, "test", "java", "Sockets.java"), join(root, "test", "java", "SocketEdges.java"), join(root, "test", "java", "UnixSockets.java"), join(root, "test", "java", "Http.java"), join(root, "test", "net", "HostName.java"), join(root, "test", "net", "Backlog.java"),
+  join(root, "test", "net", "EchoServer.java"), join(root, "test", "net", "EchoClient.java"),
 ]);
 
 async function run(main: string, opts: { hostName?: string } = {}) {
@@ -49,4 +50,44 @@ test("hostName sets the local host name", { timeout: TIMEOUT }, async () => {
   got = await run("HostName", { hostName: "10.10.90.200" });
   assert.equal(got.stdout, "10.10.90.200 10.10.90.200\ntrue\ntrue true\n");
   assert.equal(got.code, 0);
+});
+
+test("VMs joined by a LoopbackHub reach each other's listeners, and so does a MessagePort from outside", { timeout: TIMEOUT }, async () => {
+  const hub = new LoopbackHub();
+  const server = new LoopbackNet(), client = new LoopbackNet();
+  hub.join(server);
+  hub.join(client);
+  const text = (chunks: Uint8Array[]) => Buffer.concat(chunks).toString("utf8");
+  const serverOut: Uint8Array[] = [], clientOut: Uint8Array[] = [];
+  const serverDone = runNode({ classpath: [out], mainClass: "EchoServer", args: ["7070"], net: server, stdout: (b) => serverOut.push(b), stderr: (b) => serverOut.push(b) });
+  const clientCode = await runNode({ classpath: [out], mainClass: "EchoClient", args: ["7070"], net: client, stdout: (b) => clientOut.push(b), stderr: (b) => clientOut.push(b) });
+  assert.equal(text(clientOut), "connected to 127.0.0.1:7070\nHELLO\n3145728\n");
+  assert.equal(clientCode, 0);
+
+  // the second client is page code: bytes over a MessagePort
+  const ch = new MessageChannel();
+  const got: unknown[] = [];
+  const closed = new Promise<void>((resolve) => {
+    ch.port1.onmessage = (e) => {
+      // counts of bytes the server read
+      if (typeof e.data === "number") return;
+      got.push(e.data instanceof Uint8Array ? Buffer.from(e.data).toString("utf8") : e.data);
+      if (e.data === "close") resolve();
+    };
+  });
+  assert.equal(hub.accept(7070, ch.port2, 40000), true);
+  ch.port1.postMessage(new TextEncoder().encode("page\n"));
+  ch.port1.postMessage("eof");
+  await closed;
+  ch.port1.close();
+  assert.deepEqual(got, ["accepted", "PAGE\n", "eof", "close"]);
+  assert.equal(await serverDone, 0);
+  assert.equal(text(serverOut), "listening\naccepted from 127.0.0.1\nclient closed\naccepted from 127.0.0.1\nclient closed\n");
+
+  // nothing listens now
+  const refused = new MessageChannel();
+  const answer = new Promise((resolve) => (refused.port1.onmessage = (e) => resolve(e.data)));
+  assert.equal(hub.accept(7070, refused.port2, 40001), false);
+  assert.equal(await answer, "refused");
+  refused.port1.close();
 });

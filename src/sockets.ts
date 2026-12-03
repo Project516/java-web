@@ -302,6 +302,7 @@ export const isLoopback = (a: Uint8Array) => a[0] === 127;
 export const isWildcard = (a: Uint8Array) => a[0] === 0 && a[1] === 0 && a[2] === 0 && a[3] === 0;
 export const sameAddr = (a: Uint8Array, b: Uint8Array) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
 const WILDCARD = new Uint8Array(4);
+const LOCALHOST = Uint8Array.of(127, 0, 0, 1);
 const SOMAXCONN = 4096;
 export const backlogLimit = (backlog: number) => (backlog < 0 ? SOMAXCONN : Math.min(backlog, SOMAXCONN));
 export const overlap = (a: Uint8Array, b: Uint8Array) => isWildcard(a) || isWildcard(b) || sameAddr(a, b);
@@ -318,6 +319,131 @@ const LO: NetIf = {
 
 // Sockets that talk only to other sockets of the same VM, on 127.0.0.0/8.
 // All a page can have, since a browser has no raw sockets.
+// One end of a stream whose other end is outside the VM, in another VM or the
+// page, over a MessagePort. It carries bytes, counts of bytes read (so a
+// writer waits while a megabyte sits unread), and the words "accepted",
+// "refused", "eof" (the other end shut down writing), "close" and "reset".
+export type LinkPort = MessagePort;
+
+// Where a LoopbackNet finds listeners beyond its own VM.
+export interface LoopbackPeers {
+  // a channel to the listener on port elsewhere, which answers "accepted" or "refused"; null when there is none to ask
+  connect(port: number, from: number): LinkPort | null;
+  // a listening socket on port opened or closed
+  listening(port: number, on: boolean): void;
+}
+
+// Joins the LoopbackNets of VMs in one JS realm, so each reaches the others'
+// listeners. A port listened on in two VMs goes to the first.
+export class LoopbackHub {
+  private readonly listeners = new Map<number, LoopbackNet>();
+
+  join(net: LoopbackNet, outside: LoopbackPeers | null = null) {
+    net.peers = {
+      connect: (port, from) => {
+        const to = this.listeners.get(port);
+        if (to === undefined || to === net) return outside?.connect(port, from) ?? null;
+        const ch = new MessageChannel();
+        to.accept(port, ch.port2, from);
+        return ch.port1;
+      },
+      listening: (port, on) => {
+        if (on && !this.listeners.has(port)) this.listeners.set(port, net);
+        else if (!on && this.listeners.get(port) === net) this.listeners.delete(port);
+        else return;
+        outside?.listening(port, on);
+      },
+    };
+  }
+
+  // A connection from outside the realm to whichever VM listens on port; false when none does.
+  accept(port: number, link: LinkPort, from: number): boolean {
+    const to = this.listeners.get(port);
+    if (to === undefined) {
+      link.postMessage("refused");
+      link.close();
+      return false;
+    }
+    return to.accept(port, link, from);
+  }
+}
+
+class PortLink {
+  private readonly s: Sock;
+  private readonly port: LinkPort;
+  private unread = 0;
+  private received = 0;
+  private acked = 0;
+  // the other end closed
+  private gone = false;
+
+  constructor(s: Sock, port: LinkPort) {
+    this.s = s;
+    this.port = port;
+    s.impl = this;
+    port.onmessage = (e) => this.receive(e.data);
+  }
+
+  private receive(m: unknown) {
+    const s = this.s;
+    if (s.closed) return;
+    if (m instanceof Uint8Array) {
+      this.received += m.length;
+      s.push(m);
+    } else if (typeof m === "number") {
+      this.unread -= m;
+      if (s.wblocked && this.unread < HIGH_WATER) {
+        s.wblocked = false;
+        s.notify();
+      }
+    } else if (m === "accepted") {
+      s.connecting = false;
+      s.connected = true;
+      s.notify();
+    } else if (m === "refused") {
+      this.gone = true;
+      s.connecting = false;
+      this.port.close();
+      s.fail(ECONNREFUSED);
+    } else if (m === "eof") s.endOfFile();
+    else if (m === "close" || m === "reset") {
+      this.gone = true;
+      this.port.close();
+      if (m === "reset") s.error = ECONNRESET;
+      s.wblocked = false;
+      s.endOfFile();
+    }
+  }
+
+  write(data: Uint8Array): number {
+    if (this.gone || this.s.shutWr) return EPIPE;
+    const copy = data.slice();
+    this.port.postMessage(copy, [copy.buffer]);
+    this.unread += data.length;
+    if (this.unread >= HIGH_WATER) this.s.wblocked = true;
+    return 0;
+  }
+
+  // called by Sock.drained once bytes are read: tells the writer
+  readonly resume = () => {
+    const n = this.received - this.s.rxBytes - this.acked;
+    if (n <= 0 || this.gone) return;
+    this.acked += n;
+    this.port.postMessage(n);
+  };
+
+  shutdown() {
+    if (!this.gone) this.port.postMessage("eof");
+  }
+
+  close(reset: boolean) {
+    if (this.gone) return;
+    this.gone = true;
+    this.port.postMessage(reset ? "reset" : "close");
+    this.port.close();
+  }
+}
+
 export class LoopbackNet implements NetBackend {
   private bound: Sock[] = [];
   // sockets bound to the wildcard address, whose local address a connect then narrows
@@ -329,6 +455,8 @@ export class LoopbackNet implements NetBackend {
   private extra: Uint8Array | null;
   // when set, connecting to the HTTP proxy address reaches fetch (http-proxy.ts)
   readonly fetch: typeof fetch | null;
+  // other VMs sharing this loopback
+  peers: LoopbackPeers | null = null;
 
   constructor(extra: Uint8Array | null = null, fetchFn: typeof fetch | null = null) {
     this.extra = extra && !isLoopback(extra) && !isWildcard(extra) ? extra : null;
@@ -390,9 +518,30 @@ export class LoopbackNet implements NetBackend {
   }
 
   listen(s: Sock, backlog: number) {
+    if (!s.listening) this.peers?.listening(s.local!.port, true);
     s.listening = true;
     s.maxBacklog = backlogLimit(backlog);
     return 0;
+  }
+
+  // A connection from outside the VM to port, from port `from` there. False
+  // when nothing here listens on it or its accept queue is full.
+  accept(port: number, link: LinkPort, from: number): boolean {
+    const l = this.bound.find((o) => o.listening && o.stream && !o.closed && o.local!.port === port && overlap(o.local!.addr, LOCALHOST));
+    if (!l || l.backlog.length > l.maxBacklog) {
+      link.postMessage("refused");
+      link.close();
+      return false;
+    }
+    const b = new Sock("stream");
+    b.local = { addr: LOCALHOST.slice(), port };
+    b.remote = { addr: LOCALHOST.slice(), port: from };
+    b.connected = true;
+    new PortLink(b, link);
+    link.postMessage("accepted");
+    l.backlog.push(b);
+    l.notify();
+    return true;
   }
 
   // the source address of a socket that sends to `to`; connect narrows a wildcard bind to it, sendto does not
@@ -417,6 +566,16 @@ export class LoopbackNet implements NetBackend {
     }
     const l = this.bound.find((o) => o.listening && o.local!.port === ep.port && overlap(o.local!.addr, to));
     const proxy = !l && this.fetch !== null && ep.port === PROXY_PORT && addrKey(to) === PROXY_HOST;
+    if (!l && !proxy && this.peers !== null && isLoopback(to)) {
+      this.autobind(s, to, true);
+      const link = this.peers.connect(ep.port, s.local!.port);
+      if (link !== null) {
+        new PortLink(s, link);
+        s.remote = { addr: to.slice(), port: ep.port };
+        s.connecting = true;
+        return EINPROGRESS;
+      }
+    }
     if (!l && !proxy) {
       if (s.blocking) return ECONNREFUSED;
       // like a kernel, a non-blocking connect reports the refusal later
@@ -495,7 +654,7 @@ export class LoopbackNet implements NetBackend {
   }
 
   write(s: Sock, data: Uint8Array) {
-    return writeToPeer(s, data);
+    return s.impl instanceof PortLink ? s.impl.write(data) : writeToPeer(s, data);
   }
 
   send(s: Sock, data: Uint8Array, to: Endpoint | null) {
@@ -555,6 +714,7 @@ export class LoopbackNet implements NetBackend {
       s.shutWr = true;
       const p = s.peer;
       if (p) p.endOfFile();
+      if (s.impl instanceof PortLink) s.impl.shutdown();
     }
     s.notify();
   }
@@ -564,8 +724,12 @@ export class LoopbackNet implements NetBackend {
   close(s: Sock) {
     const i = this.bound.indexOf(s);
     if (i >= 0) this.bound.splice(i, 1);
+    if (s.listening) this.peers?.listening(s.local!.port, false);
     // a listener resets the connections nobody accepted
-    for (const b of s.backlog) closePeer(b, true);
+    for (const b of s.backlog) {
+      if (b.impl instanceof PortLink) b.impl.close(true);
+      else closePeer(b, true);
+    }
     s.backlog = [];
     for (const w of this.waiting.get(s) ?? []) {
       w.s.connecting = false;
@@ -578,7 +742,9 @@ export class LoopbackNet implements NetBackend {
     }
     for (const [path, o] of this.unixBound) if (o === s) this.unixBound.delete(path);
     // linger 0, or bytes nobody read, reset the connection
-    closePeer(s, s.stream && !s.pipe && (s.option(1, 13, -1) === 0 || s.rxBytes > 0));
+    const reset = s.stream && !s.pipe && (s.option(1, 13, -1) === 0 || s.rxBytes > 0);
+    if (s.impl instanceof PortLink) s.impl.close(reset);
+    else closePeer(s, reset);
   }
 
   readonly hostUnix = false;

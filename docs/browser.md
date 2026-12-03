@@ -55,6 +55,12 @@ and `cjFileBlob(path)` also work.
   waits until the page sends text, and text sent before Java reads it is kept.
   `javaWebWriteStdin(null)` ends the input. Nothing is echoed, so the page shows
   what the user typed itself.
+- `javaWebConnect(port)` connects the page to a TCP port a VM listens on at
+  127.0.0.1 (CheerpJ has no such call). It resolves to `{ readable, writable, close() }`:
+  a `ReadableStream` and a `WritableStream` of `Uint8Array`s, as `WebSocketStream`
+  gives. Java sees a connection from 127.0.0.1. Closing `writable` shuts down
+  the page's side of the connection, `close()` closes it. It rejects when nothing
+  listens on the port. With `sharedLoopback: true` it also reaches other frames' VMs.
 
 Library mode calls Java from JS, as in CheerpJ's library mode guide. The VM
 stays up between calls:

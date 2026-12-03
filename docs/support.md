@@ -107,8 +107,11 @@ Locales other than English need `cheerpjInit({ localeData: true })`, or
   resolve through `node:dns`, and `NetworkInterface` lists the host's IPv4
   interfaces.
 - In the browser, sockets reach other threads of the same VM on 127.0.0.0/8,
-  so a Java server and client can talk inside one page. `localhost` and
-  address literals resolve, and `lo` is the only interface.
+  so a Java server and client can talk inside one page. TCP on 127.0.0.1 also
+  reaches the other VMs in the same worker, and with
+  `cheerpjInit({ sharedLoopback: true })` the VMs of other same-origin frames
+  on the page that set it too. A port two VMs listen on goes to the first.
+  `localhost` and address literals resolve, and `lo` is the only interface.
   `cheerpjInit({ hostName })` sets what `InetAddress.getLocalHost()` reports
   (`localhost` by default).
 - In the browser, `http:` and `https:` URLs reach the network through the
