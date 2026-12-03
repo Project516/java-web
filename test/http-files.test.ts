@@ -196,7 +196,7 @@ test("a file split across image files reads each part by range, and a missing on
     else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
   });
   const pack = (): Pack => {
-    const p: Pack = { files: new Map(), index: new PackIndex(), lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map() };
+    const p: Pack = { files: new Map(), index: new PackIndex(), lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map(), dirs: new Map() };
     addIndex(p, "d /lib\nf /lib/modules 11 image:1\np /lib/modules 4 jdk.other:0\np /lib/modules 7 image:5");
     return p;
   };

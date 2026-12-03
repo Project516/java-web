@@ -3,6 +3,7 @@
 // stat/list without requests, and preloaded file contents skip the network.
 
 import type { Backend, Stat } from "../fs.ts";
+import { ModuleDirs } from "../jimage.ts";
 
 export interface Pack {
   files: Map<string, Uint8Array>;
@@ -21,6 +22,8 @@ export interface Pack {
   // path -> the lazily fetched packs with more parts of it, and their
   // [start, end) offsets in pairs
   lazyRanges: Map<string, { name: string; spans: number[] }[]>;
+  // path -> [start, end) of a jimage's directory resources
+  dirs: Map<string, [number, number]>;
 }
 
 const utf8 = new TextDecoder();
@@ -29,7 +32,9 @@ const utf8 = new TextDecoder();
 // pack, "/index.prefix" holds prefix-coded "d path" and "f path size
 // [image:offset] [pack]" lines. A file with an offset is read in ranges from
 // <image>.jar, and a "p path start image:offset" line after it says the
-// file's bytes from start on are in another image. A named pack is
+// file's bytes from start on are in another image. A "t path start end"
+// line says bytes [start, end) of a jimage are its directory resources
+// (ModuleDirs). A named pack is
 // <name>.pack next to it and is fetched whole the first time one of its files
 // is read. An entry named
 // "@<offset>:<path>" holds part of a file read in ranges, and one named
@@ -49,7 +54,7 @@ export function parsePack(buf: ArrayBuffer): Pack {
     files.set(path, u8.subarray(p + 4, p + 4 + size));
     p += 4 + size;
   }
-  const pack: Pack = { files, index: null, lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map() };
+  const pack: Pack = { files, index: null, lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map(), dirs: new Map() };
   for (const [p, data] of files) {
     if (p[0] !== "@") continue;
     files.delete(p);
@@ -177,6 +182,9 @@ export function addIndex(pack: Pack, text: string, prefix = false) {
         b = c;
       }
       pack.lazy.set(path, line.slice(b + 1));
+    } else if (line[0] === "t") {
+      const b = line.indexOf(" ", a + 1);
+      pack.dirs.set(path, [+line.slice(a + 1, b), +line.slice(b + 1)]);
     } else if (line[0] === "p") {
       const b = line.indexOf(" ", a + 1), colon = line.lastIndexOf(":");
       const name = line.slice(b + 1, colon);
@@ -245,8 +253,11 @@ export class HttpBackend implements Backend {
   private listings = new Map<string, string[] | null>();
   // the directory whose listing turns on listings for it and the directories below it
   private readonly listingRoot: string;
+  private moduleDirs: ModuleDirs | undefined;
+  // image files the server answered a HEAD request for
+  private served = new Set<string>();
 
-  constructor(base: string, pack: Pack = { files: new Map(), index: null, lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map() }, listingRoot = "/") {
+  constructor(base: string, pack: Pack = { files: new Map(), index: null, lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map(), dirs: new Map() }, listingRoot = "/") {
     this.base = base.endsWith("/") ? base.slice(0, -1) : base;
     this.pack = pack;
     this.listingRoot = listingRoot;
@@ -350,9 +361,39 @@ export class HttpBackend implements Backend {
     return data;
   }
 
+  readRange(path: string, off: number, len: number): Uint8Array | null {
+    const data = this.range(path, off, len);
+    const dirs = this.pack.dirs.get(path);
+    if (!data || !dirs || off + data.length <= dirs[0] || off >= dirs[1]) return data;
+    this.moduleDirs ??= ModuleDirs.read((o, n) => this.range(path, o, n));
+    return this.moduleDirs.hide(off, data, (m) => this.imageMissing(path, `/${m}.jar`));
+  }
+
+  // Whether the server lacks the image file of a module of the image at path,
+  // asked once.
+  private imageMissing(path: string, image: string): boolean {
+    if (!this.pack.parts.get(path)?.some((p) => p.image === image)) return false;
+    if (this.missing.has(image)) return true;
+    if (this.cache.get(image) || this.blocks.get(image)?.size || this.served.has(image)) return false;
+    const xhr = new XMLHttpRequest();
+    xhr.open("HEAD", this.base + encodePath(image), false);
+    try {
+      xhr.send();
+    } catch {
+      return false;
+    }
+    if (xhr.status !== 404) {
+      this.served.add(image);
+      return false;
+    }
+    this.missing.add(image);
+    console.warn(`java-web: ${this.base}${image} is missing, so the classes in it do not load`);
+    return true;
+  }
+
   // Fetches missing 64 KB blocks with Range requests, each run of them in
   // one request. A server that ignores Range sends the whole file instead.
-  readRange(path: string, off: number, len: number): Uint8Array | null {
+  private range(path: string, off: number, len: number): Uint8Array | null {
     const whole = this.pack.files.get(path) ?? this.cache.get(path);
     if (whole) return whole.subarray(off, off + len);
     if (len === 0) return new Uint8Array(0);
@@ -363,14 +404,14 @@ export class HttpBackend implements Backend {
       this.fetchedPacks.add(lazy);
       const xhr = this.request("GET", `/${lazy}.pack`);
       if (xhr) addPack(this.pack, parsePack(xhr.response as ArrayBuffer));
-      return this.readRange(path, off, len);
+      return this.range(path, off, len);
     }
     // has() parses the path's module first; image files themselves are not indexed
     const at = this.pack.index?.has(path) ? imagePart(this.pack, path, off) : undefined;
     if (at !== undefined) {
-      if (len <= at.len || at.len <= 0) return this.readRange(at.image, at.at, len);
-      const head = this.readRange(at.image, at.at, at.len);
-      const rest = head && this.readRange(path, off + at.len, len - at.len);
+      if (len <= at.len || at.len <= 0) return this.range(at.image, at.at, len);
+      const head = this.range(at.image, at.at, at.len);
+      const rest = head && this.range(path, off + at.len, len - at.len);
       if (!head || !rest) return null;
       const out = new Uint8Array(len);
       out.set(head);

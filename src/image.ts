@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { imagePart, listIndex, packedRange, parsePack } from "./browser/http.ts";
 import type { Pack } from "./browser/http.ts";
 import type { Backend, Stat } from "./fs.ts";
+import { ModuleDirs } from "./jimage.ts";
 
 // The JDK image is read for every boot class, so each image file stays open
 // once opened, shared by the VMs that read it. A VM keeps the descriptor it
@@ -29,6 +30,9 @@ export class ImageBackend implements Backend {
   private readonly fds = new Map<string, number>();
   private readonly dir: string;
   private readonly pack: Pack;
+  // modules of the image whose image file is not there
+  private leftOut: Set<string> | undefined;
+  private moduleDirs: ModuleDirs | undefined;
 
   // dir holds boot.pack and jdk/
   constructor(dir: string) {
@@ -51,6 +55,19 @@ export class ImageBackend implements Backend {
   }
 
   readRange(p: string, off: number, len: number): Uint8Array | null {
+    const data = this.range(p, off, len);
+    const dirs = this.pack.dirs.get(p);
+    if (!data || !dirs || off + data.length <= dirs[0] || off >= dirs[1]) return data;
+    if (this.leftOut === undefined) {
+      const images = (this.pack.parts.get(p) ?? []).map((part) => part.image.slice(1, -".jar".length));
+      this.leftOut = new Set(images.filter((m) => !fs.existsSync(path.join(this.dir, "jdk", `${m}.jar`))));
+    }
+    if (!this.leftOut.size) return data;
+    this.moduleDirs ??= ModuleDirs.read((o, n) => this.range(p, o, n));
+    return this.moduleDirs.hide(off, data, (m) => this.leftOut!.has(m));
+  }
+
+  private range(p: string, off: number, len: number): Uint8Array | null {
     const size = this.pack.index!.get(p);
     if (size === undefined || size < 0) return null;
     len = Math.max(0, Math.min(len, size - off));
