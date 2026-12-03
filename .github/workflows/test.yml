@@ -34,8 +34,9 @@ jobs:
           key: jdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-jdk.sh') }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm jdk
-      # TestNG and JUnit for the OpenJDK tests, cached from master, where every
-      # pull request's shards can restore them instead of each fetching them
+      # Saves the TestNG and JUnit jars of the OpenJDK tests on master. Pull
+      # requests run those tests in jtreg.yml, whose cache step restores this
+      # key from master, so their shards need not fetch the jars themselves.
       - if: github.event_name == 'push'
         uses: actions/cache@v6
         with:
