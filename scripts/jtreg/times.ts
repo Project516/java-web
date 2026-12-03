@@ -10,8 +10,8 @@ const parse = (text: string) => text.split("\n").filter(Boolean).map((l) => l.sp
 
 const runs = new Map<string, number[]>();
 for (const dir of process.argv.slice(2)) {
-  for (const shard of readdirSync(dir)) {
-    for (const [id, ms] of parse(readFileSync(join(dir, shard, "times.tsv"), "utf8"))) {
+  for (const shard of readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+    for (const [id, ms] of parse(readFileSync(join(dir, shard.name, "times.tsv"), "utf8"))) {
       if (!runs.has(id)) runs.set(id, []);
       runs.get(id)!.push(ms);
     }
