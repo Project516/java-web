@@ -17,7 +17,8 @@ as HotSpot does.
 - `transport=dt_socket` is the only transport.
 - `server=y` listens for a debugger. `server=n` (connect to one) is not supported.
 - `suspend=y` (the default) holds the main thread before it loads the main class until a
-  debugger attaches, and the VM starts suspended. `suspend=n` runs at once.
+  debugger attaches, and the VM starts suspended. `suspend=n` runs at once. As on HotSpot, only
+  a debugger the VM waited for gets the VM start event.
 - `address=[host:]port`: `*` listens on every interface, no host on loopback only, port 0 picks a port.
 
 The VM accepts one debugger at a time. After it leaves, the VM resumes all threads, drops the
@@ -36,5 +37,5 @@ return, instance counts and `server=n`.
 
 Stepping follows HotSpot's agent: a step ends on a new line in the frame it started in, in a
 called method that has line numbers (into), or in the caller when the frame returns.
-A thread that steps, and any method with a breakpoint, runs in the interpreter.
-Other code is not slowed while a debugger is attached.
+A thread that steps, and any method with a breakpoint, runs in the interpreter. The JIT
+stops inlining methods that have breakpoints. Without `-agentlib:jdwp` the VM does no extra work.
