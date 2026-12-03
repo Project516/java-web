@@ -350,8 +350,10 @@ export class LoopbackHub {
       },
       listening: (port, on) => {
         const nets = this.listeners.get(port) ?? [];
+        const i = nets.indexOf(net);
         if (on) nets.push(net);
-        else nets.splice(nets.indexOf(net), 1);
+        else if (i >= 0) nets.splice(i, 1);
+        else return;
         if (nets.length > 0) this.listeners.set(port, nets);
         else this.listeners.delete(port);
         if (nets.length === (on ? 1 : 0)) outside?.listening(port, on);

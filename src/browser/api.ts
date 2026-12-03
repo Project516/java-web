@@ -295,10 +295,12 @@ export function javaWebWriteStdin(data: string | null) {
   send({ type: "stdin", data: data === null ? null : new TextEncoder().encode(data) });
 }
 
-// The loopback this page's worker shares with other frames' workers: listening
-// ports in a map on the top window, each to the port of the page whose VM listens.
+// The loopback this page's worker shares with other frames' workers: by
+// listening port, in a map on the top window, the ports of the pages whose
+// VMs listen there, in the order they started. The first gets connections.
 class SharedLoopback {
-  private readonly listeners: Map<number, MessagePort>;
+  private readonly listeners: Map<number, MessagePort[]>;
+  private readonly newList: () => MessagePort[];
   // receives connections for this page's VMs
   private readonly member = new MessageChannel();
   private readonly mine = new Set<number>();
@@ -311,8 +313,9 @@ class SharedLoopback {
     } catch {
       top = globalThis;
     }
-    // made in the top window's realm, so it outlives this frame
+    // made in the top window's realm, so they outlive this frame
     this.listeners = top.__javaWebLoopback ??= new top.Map();
+    this.newList = () => new top.Array();
     this.member.port1.onmessage = (e) => send({ type: "accept", ...e.data }, [e.data.link]);
     if (inPage) addEventListener("pagehide", () => {
       for (const port of this.mine) this.listening(port, false);
@@ -320,16 +323,28 @@ class SharedLoopback {
   }
 
   listening(port: number, on: boolean) {
-    if (on && !this.listeners.has(port)) {
-      this.listeners.set(port, this.member.port2);
+    if (on === this.mine.has(port)) return;
+    const pages = this.listeners.get(port) ?? this.newList();
+    if (on) {
       this.mine.add(port);
-    } else if (!on && this.mine.delete(port)) this.listeners.delete(port);
+      pages.push(this.member.port2);
+    } else {
+      this.mine.delete(port);
+      pages.splice(pages.indexOf(this.member.port2), 1);
+    }
+    if (pages.length > 0) this.listeners.set(port, pages);
+    else this.listeners.delete(port);
+  }
+
+  // the first other page whose VM listens on port
+  private other(port: number): MessagePort | undefined {
+    return this.listeners.get(port)?.find((p) => p !== this.member.port2);
   }
 
   // Passes a connection to the page whose VM listens on port; false when none is known.
   connect(port: number, from: number, link: MessagePort): boolean {
-    const to = this.listeners.get(port);
-    if (to === undefined || to === this.member.port2) {
+    const to = this.other(port);
+    if (to === undefined) {
       link.postMessage("refused");
       link.close();
       return false;
@@ -339,7 +354,7 @@ class SharedLoopback {
   }
 
   has(port: number) {
-    return this.listeners.has(port) && !this.mine.has(port);
+    return this.other(port) !== undefined;
   }
 }
 
