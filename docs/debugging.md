@@ -12,6 +12,11 @@ The same option works on the `java-web` command, and as `jdwp: "transport=..."` 
 the options of `runNode`. The program prints `Listening for transport dt_socket at address: 5005`
 as HotSpot does.
 
+In a page, `cheerpjInit({ jdwp: "transport=dt_socket,server=y,suspend=n,address=5005" })`
+starts the agent in each `cheerpjRunMain` and `cheerpjRunJar` run (not in library mode). The
+agent listens on the VM's loopback, so a debugger reaches it from another VM on the page with
+`sharedLoopback`, or from page code with `javaWebConnect` ([browser.md](browser.md)).
+
 ## Options
 
 - `transport=dt_socket` is the only transport.
