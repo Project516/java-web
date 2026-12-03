@@ -7,6 +7,7 @@
 // returns SUSPEND, and the run loop carries on. Re-entry is by pc: branch and
 // handler targets and the pcs the code leaves at are cases of the dispatch
 // switch; a frame the interpreter left anywhere else steps to the next one.
+// Loops are JS loops inside the switch (markWriter).
 //
 // Calls from compiled code to compiled code are direct JS calls with a fresh
 // Frame on the thread's stack (so stack walks still see it). A callee that
@@ -131,10 +132,10 @@ function compile(t: JThread, m: JMethod) {
 // instruction; methods that keep doing it are recompiled later, once their
 // constant pool entries are resolved.
 const stats = typeof process !== "undefined" && process.env?.JW_JIT_STATS ? new Map<string, number>() : null;
-let regionCount = 0, deoptCount = 0;
+let regionCount = 0, deoptCount = 0, loopCount = 0;
 if (stats) process.on("exit", () => {
   const compiled = [...stats.keys()].filter((k) => k.startsWith("compiled "));
-  console.error(`-- ${compiled.length} methods compiled, ${compiled.reduce((n, k) => n + stats.get(k)!, 0)} bytes of JS, ${regionCount} regions inlined, ${deoptCount} deopts`);
+  console.error(`-- ${compiled.length} methods compiled, ${compiled.reduce((n, k) => n + stats.get(k)!, 0)} bytes of JS, ${regionCount} regions inlined, ${loopCount} loops, ${deoptCount} deopts`);
   for (const [k, v] of [...stats].sort((a, b) => b[1] - a[1]).slice(0, 40)) console.error(String(v).padStart(8), k);
 });
 
@@ -533,6 +534,86 @@ function switchTargets(c: Uint8Array, pc: number): number[] {
   return out;
 }
 
+// Targets of the branch or switch at pc, or none.
+function branchTargets(c: Uint8Array, pc: number): number[] {
+  const op = c[pc];
+  if ((op >= 0x99 && op <= 0xa7) || op === 0xc6 || op === 0xc7) return [pc + s16(c, pc + 1)];
+  if (op === 0xc8) return [pc + s32(c, pc + 1)];
+  if (op === 0xaa || op === 0xab) return switchTargets(c, pc);
+  return [];
+}
+
+// A loop of the bytecode range [h, e]: h is the target of back edges and e the
+// last of them. It is emitted as a JS loop, so control enters its body only at
+// h, in the order of its code, or through the dispatch at its start.
+interface Loop {
+  h: number;
+  e: number;
+  parent: Loop | null;
+  // forward branch targets in the body, each closing a labeled block
+  forward: Set<number>;
+  // pcs in the body where a frame can resume or a handler starts
+  ent: number[];
+}
+
+interface LoopPlan {
+  loops: Loop[];
+  byHeader: Map<number, Loop>;
+  // the innermost loop whose body holds pc: its header is before pc, its last back edge at or after
+  owner: (pc: number) => Loop | null;
+  endingAt: Map<number, Loop[]>;
+}
+
+// Picks the loops that become JS loops: no branch from outside lands in a
+// body, every back edge in a body goes to the header of a loop around it, and
+// loops nest. A loop that breaks these stays in the dispatch switch.
+function planLoops(c: Uint8Array, a: Analysis): LoopPlan {
+  const jumps: [number, number][] = [];
+  const ends = new Map<number, number>();
+  for (const pc of a.pcs) {
+    if (!a.depth.has(pc)) continue;
+    for (const t of branchTargets(c, pc)) {
+      jumps.push([pc, t]);
+      if (t <= pc && (ends.get(t) ?? -1) < pc) ends.set(t, pc);
+    }
+  }
+  const ownerOf = (t: number) => {
+    let h = -1;
+    for (const [x, e] of ends) if (x < t && t <= e && x > h) h = x;
+    return h;
+  };
+  // the header of a loop to drop, or -1
+  const violation = (): number => {
+    const hs = [...ends.keys()].sort((x, y) => x - y);
+    for (let i = 0; i < hs.length; i++) {
+      for (let j = i + 1; j < hs.length; j++) if (hs[j] <= ends.get(hs[i])! && ends.get(hs[j])! > ends.get(hs[i])!) return hs[j];
+    }
+    for (const [p, t] of jumps) {
+      const h = ownerOf(t);
+      if (h < 0) continue;
+      if (p < h || p > ends.get(h)! || (t <= p && !ends.has(t))) return h;
+    }
+    return -1;
+  };
+  for (let h = violation(); h >= 0; h = violation()) ends.delete(h);
+
+  const loops: Loop[] = [...ends].sort((x, y) => x[0] - y[0]).map(([h, e]) => ({ h, e, parent: null, forward: new Set(), ent: [] }));
+  const byHeader = new Map(loops.map((l) => [l.h, l]));
+  const owner = (pc: number) => {
+    const h = ownerOf(pc);
+    return h < 0 ? null : byHeader.get(h)!;
+  };
+  for (const l of loops) l.parent = owner(l.h);
+  for (const [p, t] of jumps) if (t > p) owner(t)?.forward.add(t);
+  const endingAt = new Map<number, Loop[]>();
+  for (const l of [...loops].reverse()) {
+    const list = endingAt.get(l.e);
+    if (list) list.push(l);
+    else endingAt.set(l.e, [l]);
+  }
+  return { loops, byHeader, owner, endingAt };
+}
+
 interface RegionInfo {
   a: Analysis;
   // basic block starts, and those of blocks that cannot reach a return
@@ -658,6 +739,7 @@ interface Gen {
   regions: Body[];
   inlined: number;
   top: Body;
+  plan: LoopPlan;
   // pcs the shared exit leaves at: the frame resumes there or at the next instruction
   resume: Set<number>;
   // leave through the shared exit, which spills the frame's state; kind is an EXIT_* value
@@ -709,8 +791,9 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
     return exitCode(pc, sp, kind);
   };
   const exit = (pc: number, sp: number, kind: number) => `{x=${xcode(pc, sp, kind)};break X;}`;
+  const plan = planLoops(code.code, a);
   const g: Gen = {
-    t, K, vars: new Set(), regions: [], inlined: 0, top, resume, exit, xcode,
+    t, K, vars: new Set(), regions: [], inlined: 0, top, plan, resume, exit, xcode,
     slow: (pc, sp) => exit(pc, sp, EXIT_FALLBACK),
     call: (pc, sp) => exit(pc, sp, EXIT_INTERPRET),
   };
@@ -722,10 +805,12 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   for (const pc of a.pcs) {
     if (pc < top.skip) continue;
     if (a.leaders.has(pc)) marks.push([pc, top.out.push("") - 1]);
-    if (!a.depth.has(pc)) continue; // unreachable
-    insn(g, top, pc);
+    if (a.depth.has(pc)) insn(g, top, pc);
+    // falling out of the last instruction leaves the loop
+    for (const l of plan.endingAt.get(pc) ?? []) top.out.push(code.code[pc] === 0xa7 || code.code[pc] === 0xc8 ? "}" : `break L${l.h};}`);
   }
   regionCount += g.regions.length;
+  loopCount += plan.loops.length;
   // A frame resumes at an exit's pc or, once the call there returns, the next
   // one. Other leaders only keep pc right for handlers and line numbers.
   for (const r of g.regions) {
@@ -733,22 +818,24 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
     while (q.region!.parent.region) q = q.region!.parent;
     resume.add(q.region!.callPc);
   }
-  const entries = new Set(a.targets);
+  const resumes = new Set<number>();
   a.pcs.forEach((pc, i) => {
     if (!resume.has(pc)) return;
-    entries.add(pc);
-    if (i + 1 < a.pcs.length) entries.add(a.pcs[i + 1]);
+    resumes.add(pc);
+    if (i + 1 < a.pcs.length) resumes.add(a.pcs[i + 1]);
   });
-  for (const [pc, i] of marks) top.out[i] = `${entries.has(pc) ? `case ${pc}:` : ""}pc=${pc};`;
+  const entries = new Set([...a.targets, ...resumes]);
+  const mark = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)));
+  for (const [pc, i] of marks) top.out[i] = mark(pc);
 
   const params = Array.from({ length: m.argSlots }, (_, i) => `a${i}`);
   const fname = `${m.cls.name}_${m.name}`.replace(/[^A-Za-z0-9_$]/g, "_");
   const out: string[] = [];
   // direct calls pass arguments as parameters and a frame without arrays
   out.push(`return (function ${fname}(t,f${params.map((p) => "," + p).join("")}){let L=f.locals,S=f.stack;const vm=t.vm,H=rt.hooks,np=rt.npe;`);
-  out.push(`let pc=f.pc,tm,cf,r,a,v,ic,ifs=0,dpc=0,dsp=0,x=0,xs=0,xe=null,${[...g.vars].join(",")};`);
+  out.push(`let pc=f.pc,tm,cf,r,a,v,ic,ifs=0,dpc=0,dsp=0,rp=0,x=0,xs=0,xe=null,${[...g.vars].join(",")};`);
   out.push(`if(L===null){${params.map((p, i) => `${L(i)}=${p};`).join("")}}else{${Array.from({ length: nl }, (_, i) => `${L(i)}=L[${i}];`).join("")}${Array.from({ length: ns }, (_, i) => `${S(i)}=S[${i}];`).join("")}}`);
-  out.push(`X:{for(;;){try{switch(pc){`);
+  out.push(`X:{D:for(;;){try{switch(pc){`);
   out.push(...top.out);
   // a frame the interpreter left elsewhere steps to the next entry
   out.push(`default:return rt.viaInterpreter(t,f);}}catch(e){`);
@@ -758,6 +845,46 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   const stack = Array.from({ length: ns }, (_, i) => `case ${ns - i}:S[${ns - i - 1}]=${S(ns - i - 1)};`).join("");
   out.push(`f.pc=x>>>13;xs=x>>>3&1023;${spillLocals()}switch(xs){${stack}}f.sp=xs;return rt.leave(t,f,x,xe);})`);
   return { src: out.join("\n"), consts };
+}
+
+// The text that starts the code of the leader at pc: it closes the block that
+// ends there, opens the loop that starts there and, outside loops, labels pc as
+// an entry of the dispatch switch.
+//
+// A loop body has no case labels, so a frame that resumes in one (after a call,
+// at a handler, at the header of an inner loop) enters at the case of the
+// outermost loop, which saves pc in rp.
+// Each loop starts with its own switch on rp, which breaks to the block that
+// ends at the resume pc, or at the header of the loop around it.
+function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resumes: Set<number>, handlers: Set<number>): (pc: number) => string {
+  // the block of l that ends at or around entry p
+  const blockOf = (l: Loop, p: number) => {
+    let o = plan.owner(p)!;
+    if (o === l) return p;
+    while (o.parent !== l) o = o.parent!;
+    return o.h;
+  };
+  const blocks = new Map<Loop, Set<number>>();
+  for (const l of plan.loops) {
+    // the run loop also enters at a header that the interpreter jumps back to
+    l.ent = marked.filter((p) => p > l.h && p <= l.e && (resumes.has(p) || handlers.has(p) || plan.byHeader.has(p)));
+    blocks.set(l, new Set([...l.forward, ...l.ent.map((p) => blockOf(l, p))]));
+  }
+  const open = (l: Loop) => {
+    // a resume pc in an inner loop leaves rp for that loop's own switch
+    const cases = l.ent.map((p) => { const b = blockOf(l, p); return `case ${p}:${b === p ? "" : "rp=xs;"}break B${b};`; });
+    return `L${l.h}:for(;;){${[...blocks.get(l)!].sort((x, y) => y - x).map((b) => `B${b}:{`).join("")}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}`;
+  };
+  return (pc) => {
+    const o = plan.owner(pc);
+    const l = plan.byHeader.get(pc);
+    let s = o && blocks.get(o)!.has(pc) ? "}" : "";
+    if (!o) {
+      if (l?.ent.length) s += `${l.ent.map((p) => `case ${p}:`).join("")}rp=pc;`;
+      if (entries.has(pc)) s += `case ${pc}:`;
+    }
+    return `${s}${l ? open(l) : ""}pc=${pc};`;
+  };
 }
 
 // An exception or deopt inside a region: give each inlined callee a real
@@ -889,10 +1016,12 @@ function insnCode(g: Gen, b: Body, pc: number) {
   const top = (k = 0) => S(d - 1 - k);
   const jump = (target: number) => {
     if (region) return `break R${region.id}_${target};`;
+    const { plan } = g;
     // loops spend the thread's slice wherever they are on the stack, so a loop
     // calling others' loops still yields
-    if (target <= pc) return `{if(--t.slice<=0)${g.exit(target, b.a.depth.get(target)!, EXIT_SUSPEND)}pc=${target};continue;}`;
-    return `{pc=${target};continue;}`;
+    // a branch target is an entry already, and the frame resumes right there
+    if (target <= pc) return `{if(--t.slice<=0){x=${exitCode(target, b.a.depth.get(target)!, EXIT_SUSPEND)};break X;}${plan.byHeader.has(target) ? `continue L${target};` : `pc=${target};continue D;`}}`;
+    return plan.owner(target) ? `break B${target};` : `{pc=${target};continue D;}`;
   };
   const idx2 = u16(c, pc + 1);
   switch (op) {
