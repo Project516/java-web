@@ -1,7 +1,7 @@
 // The JDWP agent (-agentlib:jdwp): HotSpot's jdb attaches to test/jdwp/Target.java and
 // Wait.java on java-web and on HotSpot, runs the same commands, and the sessions must match.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -269,4 +269,27 @@ test("jdb attaches to a running program, leaves, and attaches again", { timeout:
     }
   }
   assert.deepEqual(results["java-web"], results.hotspot);
+});
+
+test("agent options that fail, fail as on HotSpot", { timeout: TIMEOUT }, () => {
+  const specs = [
+    "foo",
+    "transport=dt_socket,server=y,suspend=maybe",
+    "address=5005",
+    "transport=dt_socket",
+    "transport=dt_socket,server=n",
+    "transport=dt_socket,server=y,address=x",
+    "transport=dt_socket,server=n,address=127.0.0.1:1",
+    "transport=dt_shmem,server=y,address=a",
+  ];
+  const run = (vm: Vm, spec: string) => {
+    const args = [`-agentlib:jdwp=${spec}`, "-cp", classes, "Target"];
+    const r = vm === "hotspot"
+      ? spawnSync(hotspot("java"), ["-XX:ActiveProcessorCount=2", ...args], { encoding: "utf8", timeout: 120_000 })
+      : spawnSync(process.execPath, ["--max-old-space-size=1536", join(root, "src", "node.ts"), ...args], { encoding: "utf8", timeout: 120_000 });
+    // HotSpot aborts on a missing transport library and prints its native stack to stdout
+    const stdout = vm === "hotspot" && spec.startsWith("transport=dt_shmem") ? "" : r.stdout;
+    return { spec, stdout, stderr: r.stderr, status: spec.startsWith("transport=dt_shmem") ? 2 : r.status };
+  };
+  for (const spec of specs) assert.deepEqual(run("java-web", spec), run("hotspot", spec));
 });

@@ -528,7 +528,6 @@ class Agent implements DebugEvents {
       if (!(e instanceof JdwpError)) this.vm.debug("jdwp:", e);
       this.packet(id, 0x80, e instanceof JdwpError ? e.code : E.INTERNAL, 0, new Uint8Array(0));
     };
-    if (typeof process !== "undefined" && process.env.JW_JDWP_TRACE) console.error(`jdwp ${set}/${cmd} id=${id} len=${data.length}`);
     if (!h) return error(new JdwpError(E.NOT_IMPLEMENTED));
     try {
       const r = h(new In(data));
@@ -791,38 +790,39 @@ class Agent implements DebugEvents {
 
   // ---- events -----------------------------------------------------------------
 
-  private passes(req: Req, w: Where, exc?: { obj: JObject; caught: boolean }): { ok: boolean; del: boolean } {
-    let del = false;
+  // Whether the event passes the request's filters in order (1), and whether a count ran out (2, the request is then done).
+  private passes(req: Req, w: Where, exc?: { obj: JObject; caught: boolean }): number {
+    let del = 0;
     const cls = w.cls;
     for (const m of req.mods) {
       switch (m.k) {
         case 1:
-          if (--m.count > 0) return { ok: false, del };
-          del = true;
+          if (--m.count > 0) return del;
+          del = 2;
           break;
-        case 3: if (w.t !== m.thread) return { ok: false, del }; break;
-        case 4: if (!cls || !cls.allSupers().has(m.cls)) return { ok: false, del }; break;
-        case 5: if (!cls || !patternMatch(nameOf(cls), m.pattern)) return { ok: false, del }; break;
-        case 6: if (cls && patternMatch(nameOf(cls), m.pattern)) return { ok: false, del }; break;
-        case 7: if (!(w.frame instanceof Frame) || w.frame.m !== m.m || w.frame.pc !== m.pc) return { ok: false, del }; break;
+        case 3: if (w.t !== m.thread) return del; break;
+        case 4: if (!cls || !cls.allSupers().has(m.cls)) return del; break;
+        case 5: if (!cls || !patternMatch(nameOf(cls), m.pattern)) return del; break;
+        case 6: if (cls && patternMatch(nameOf(cls), m.pattern)) return del; break;
+        case 7: if (!(w.frame instanceof Frame) || w.frame.m !== m.m || w.frame.pc !== m.pc) return del; break;
         case 8:
-          if (!exc || !(exc.caught ? m.caught : m.uncaught)) return { ok: false, del };
-          if (m.cls && !exc.obj.cls.allSupers().has(m.cls)) return { ok: false, del };
+          if (!exc || !(exc.caught ? m.caught : m.uncaught)) return del;
+          if (m.cls && !exc.obj.cls.allSupers().has(m.cls)) return del;
           break;
-        case 10: if (!this.handleStep(w, m)) return { ok: false, del }; break;
+        case 10: if (!this.handleStep(w, m)) return del; break;
         case 11: {
           const inst = this.thisOf(w.frame);
-          if (inst !== null && inst !== m.obj) return { ok: false, del };
+          if (inst !== null && inst !== m.obj) return del;
           break;
         }
         case 12: {
           const src = cls && sourceFile(cls);
-          if (!src || !patternMatch(src, m.pattern)) return { ok: false, del };
+          if (!src || !patternMatch(src, m.pattern)) return del;
           break;
         }
       }
     }
-    return { ok: true, del };
+    return del | 1;
   }
 
   // The requests of a kind that the event passes.
@@ -831,8 +831,8 @@ class Agent implements DebugEvents {
     for (const req of [...this.requests.values()]) {
       if (req.kind !== kind) continue;
       const r = this.passes(req, w, exc);
-      if (r.ok) hits.push(req);
-      if (r.del) this.removeRequest(req);
+      if (r & 1) hits.push(req);
+      if (r & 2) this.removeRequest(req);
     }
     return hits;
   }
@@ -885,8 +885,8 @@ class Agent implements DebugEvents {
     const w: Where = { t, cls: f.m.cls, frame: f };
     const req = s.req;
     const r = this.passes(req, w);
-    if (r.del) this.removeRequest(req);
-    if (!r.ok) return false;
+    if (r & 2) this.removeRequest(req);
+    if (!(r & 1)) return false;
     // a breakpoint at the same place is reported with the step, and not again
     const events: Event[] = [{ kind: EV.SINGLE_STEP, req: req.id, policy: req.policy, write: (o) => this.at(t, o, f) }];
     let policy = req.policy;
