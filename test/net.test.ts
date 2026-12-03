@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runNode } from "../src/node.ts";
-import { LoopbackHub, LoopbackNet, ipv4Literal } from "../src/sockets.ts";
+import { LoopbackHub, LoopbackNet, Sock, ipv4Literal } from "../src/sockets.ts";
 import { hotspot } from "../scripts/hotspot.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -90,4 +90,37 @@ test("VMs joined by a LoopbackHub reach each other's listeners, and so does a Me
   assert.equal(hub.accept(7070, refused.port2, 40001), false);
   assert.equal(await answer, "refused");
   refused.port1.close();
+});
+
+test("a LoopbackHub passes a port on to the next VM listening there, and shares only 127.0.0.1", () => {
+  const hub = new LoopbackHub();
+  const nets = [new LoopbackNet(), new LoopbackNet(), new LoopbackNet()];
+  for (const n of nets) hub.join(n);
+  const listener = (net: LoopbackNet, addr: number[]) => {
+    const s = new Sock("stream");
+    assert.equal(net.bind(s, { addr: Uint8Array.from(addr), port: 9000 }), 0);
+    net.listen(s, 50);
+    return s;
+  };
+  const first = listener(nets[0], [127, 0, 0, 1]);
+  const second = listener(nets[1], [0, 0, 0, 0]);
+  // not reachable at 127.0.0.1, so not shared
+  listener(nets[2], [127, 0, 0, 2]);
+  const unix = new Sock("stream");
+  unix.unix = true;
+  nets[2].bindUnix(unix, "/tmp/x.sock");
+  nets[2].listen(unix, 50);
+  const accepted = (s: Sock) => {
+    const ch = new MessageChannel();
+    const ok = hub.accept(9000, ch.port2, 40000);
+    ch.port1.close();
+    return ok && s.backlog.length === 1;
+  };
+  assert.equal(accepted(first), true);
+  nets[0].close(first);
+  assert.equal(accepted(second), true);
+  nets[1].close(second);
+  const ch = new MessageChannel();
+  assert.equal(hub.accept(9000, ch.port2, 40000), false);
+  ch.port1.close();
 });

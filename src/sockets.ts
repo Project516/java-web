@@ -334,31 +334,34 @@ export interface LoopbackPeers {
 }
 
 // Joins the LoopbackNets of VMs in one JS realm, so each reaches the others'
-// listeners. A port listened on in two VMs goes to the first.
+// listeners on 127.0.0.1. A port listened on in two VMs goes to the first.
 export class LoopbackHub {
-  private readonly listeners = new Map<number, LoopbackNet>();
+  // by port, the net of each listening socket, in the order they listened
+  private readonly listeners = new Map<number, LoopbackNet[]>();
 
   join(net: LoopbackNet, outside: LoopbackPeers | null = null) {
     net.peers = {
       connect: (port, from) => {
-        const to = this.listeners.get(port);
+        const to = this.listeners.get(port)?.[0];
         if (to === undefined || to === net) return outside?.connect(port, from) ?? null;
         const ch = new MessageChannel();
         to.accept(port, ch.port2, from);
         return ch.port1;
       },
       listening: (port, on) => {
-        if (on && !this.listeners.has(port)) this.listeners.set(port, net);
-        else if (!on && this.listeners.get(port) === net) this.listeners.delete(port);
-        else return;
-        outside?.listening(port, on);
+        const nets = this.listeners.get(port) ?? [];
+        if (on) nets.push(net);
+        else nets.splice(nets.indexOf(net), 1);
+        if (nets.length > 0) this.listeners.set(port, nets);
+        else this.listeners.delete(port);
+        if (nets.length === (on ? 1 : 0)) outside?.listening(port, on);
       },
     };
   }
 
   // A connection from outside the realm to whichever VM listens on port; false when none does.
   accept(port: number, link: LinkPort, from: number): boolean {
-    const to = this.listeners.get(port);
+    const to = this.listeners.get(port)?.[0];
     if (to === undefined) {
       link.postMessage("refused");
       link.close();
@@ -517,8 +520,13 @@ export class LoopbackNet implements NetBackend {
     return 0;
   }
 
+  // whether other VMs can reach listener s: through 127.0.0.1
+  private shared(s: Sock): boolean {
+    return s.stream && !s.unix && s.local !== null && overlap(s.local.addr, LOCALHOST);
+  }
+
   listen(s: Sock, backlog: number) {
-    if (!s.listening) this.peers?.listening(s.local!.port, true);
+    if (!s.listening && this.shared(s)) this.peers?.listening(s.local!.port, true);
     s.listening = true;
     s.maxBacklog = backlogLimit(backlog);
     return 0;
@@ -566,7 +574,7 @@ export class LoopbackNet implements NetBackend {
     }
     const l = this.bound.find((o) => o.listening && o.local!.port === ep.port && overlap(o.local!.addr, to));
     const proxy = !l && this.fetch !== null && ep.port === PROXY_PORT && addrKey(to) === PROXY_HOST;
-    if (!l && !proxy && this.peers !== null && isLoopback(to)) {
+    if (!l && !proxy && this.peers !== null && sameAddr(to, LOCALHOST)) {
       this.autobind(s, to, true);
       const link = this.peers.connect(ep.port, s.local!.port);
       if (link !== null) {
@@ -724,7 +732,7 @@ export class LoopbackNet implements NetBackend {
   close(s: Sock) {
     const i = this.bound.indexOf(s);
     if (i >= 0) this.bound.splice(i, 1);
-    if (s.listening) this.peers?.listening(s.local!.port, false);
+    if (s.listening && this.shared(s)) this.peers?.listening(s.local!.port, false);
     // a listener resets the connections nobody accepted
     for (const b of s.backlog) {
       if (b.impl instanceof PortLink) b.impl.close(true);
