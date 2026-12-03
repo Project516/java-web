@@ -53,8 +53,11 @@ export class Debugger {
 
   // ---- breakpoints ----------------------------------------------------------
 
+  // Native and abstract methods have no bytecode, so no breakpoints; the agent
+  // refuses such locations with INVALID_LOCATION before it gets here.
   setBreakpoint(m: JMethod, pc: number) {
-    const code = m.code!;
+    const code = m.code;
+    if (code === null || pc >= code.code.length) return;
     let pcs = this.bps.get(m);
     if (!pcs) {
       this.bps.set(m, (pcs = new Set()));
