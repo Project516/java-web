@@ -8,6 +8,8 @@ export interface InitMessage {
   runtime: string;
   // URL that /app/ maps to
   app: string;
+  // the directory under /app/, as "/" or "/sub", whose java-web.list turns on listings
+  listingRoot: string;
   props: Record<string, string>;
   hostName?: string;
   env: Record<string, string>;

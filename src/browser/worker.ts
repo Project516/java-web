@@ -93,7 +93,7 @@ async function init(m: InitMessage) {
   vfs = new VFS();
   vfs.mount("/", new MemoryBackend());
   vfs.mount("/jdk", new HttpBackend(new URL("jdk/", m.runtime).href, pack));
-  vfs.mount("/app", new HttpBackend(m.app));
+  vfs.mount("/app", new HttpBackend(m.app, undefined, m.listingRoot));
   vfs.mount("/files", userFiles);
   vfs.mount("/str", strFiles);
   vfs.mount("/tmp", new MemoryBackend());

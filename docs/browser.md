@@ -150,7 +150,20 @@ server has no file there, or answers with an HTML page.
 A site can publish listings. A file named `java-web.list` in a directory holds
 the names in it, one per line, with `/` after each directory name, as `ls -p`
 prints them. The VM reads listings only when the directory `/app/` maps to has
-one, so a site without listings sees one extra request per page. Then:
+one, so a site without listings sees one extra request per page.
+
+`/app/` maps to the server root, so a site served under a subpath, such as
+`https://example.org/sub/`, has its own root listing at `/app/sub/java-web.list`.
+Such a site passes that folder as `cheerpjInit({ listingRoot: "/app/sub/" })`.
+The VM then reads listings for that folder and the folders below it, only when
+it has one, and never asks for listings elsewhere. A page that knows its base
+URL can work out the folder itself:
+
+```js
+await cheerpjInit({ listingRoot: "/app" + new URL("./", document.baseURI).pathname });
+```
+
+In folders with listings:
 
 - `list()` of a directory returns the names in its listing, without
   `java-web.list` itself. A directory without a listing still lists as null.

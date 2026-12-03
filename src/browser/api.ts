@@ -38,6 +38,8 @@ export interface InitOptions {
   maxHeap?: number | string;
   // where java-web.js, the worker and jdk/ live; defaults to the script's directory
   runtime?: string;
+  // the folder under /app/ whose java-web.list turns on listings for it and the folders below it; defaults to /app/
+  listingRoot?: string;
   // receives output instead of the page console element
   onOutput?: (text: string, stream: "stdout" | "stderr") => void;
   // native methods as in CheerpJ: Java_pkg_Class_method(lib, this, ...args), may be async
@@ -162,6 +164,9 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
   const env = keyValues(options.env);
   const maxHeap = options.maxHeap === undefined ? 0 : typeof options.maxHeap === "number" ? options.maxHeap : /^\d+[kmg]?$/i.test(options.maxHeap) ? heapSize(options.maxHeap) : NaN;
   if (!(maxHeap === 0 || maxHeap >= 2 ** 21)) throw new Error(`java-web: invalid maxHeap ${options.maxHeap}`);
+  const root = options.listingRoot ?? "/app/";
+  if (!/^\/app(\/|$)/.test(root)) throw new Error(`java-web: listingRoot is not a folder under /app/: ${root}`);
+  const listingRoot = root.slice("/app".length).replace(/\/+$/, "") || "/";
   worker = new Worker(new URL("java-web-worker.js", runtime));
   ready = new Promise((resolve, reject) => {
     worker!.onmessage = (e: MessageEvent<FromWorker>) => {
@@ -194,7 +199,7 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
   });
   natives = options.natives ?? {};
   if (options.sharedLoopback) shared = new SharedLoopback();
-  send({ type: "init", runtime, app: appBase, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), progress: !!options.preloadProgress, sharedLoopback: !!options.sharedLoopback, jdwp: options.jdwp });
+  send({ type: "init", runtime, app: appBase, listingRoot, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), progress: !!options.preloadProgress, sharedLoopback: !!options.sharedLoopback, jdwp: options.jdwp });
   initStarted(ready);
   return ready;
 }

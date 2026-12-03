@@ -124,6 +124,46 @@ test("directory listings list directories and say what is in them", (t) => {
   ]);
 });
 
+test("a listing root under a subpath turns on listings below it and nowhere else", (t) => {
+  const enc = new TextEncoder();
+  const files = new Map<string, Uint8Array>([
+    // the origin root's listing belongs to another site
+    ["/java-web.list", enc.encode("other/\n")],
+    ["/sub/java-web.list", enc.encode("plugins/\n")],
+    ["/sub/plugins/java-web.list", enc.encode("a.jar\n")],
+  ]);
+  const calls: string[] = [];
+  class XHR {
+    status = 404;
+    response = new ArrayBuffer(0);
+    private method = "";
+    private url!: URL;
+    open(method: string, url: string) { this.method = method; this.url = new URL(url); }
+    getResponseHeader() { return null; }
+    send() {
+      calls.push(`${this.method} ${this.url.pathname}`);
+      const data = files.get(this.url.pathname);
+      if (!data) return;
+      this.status = 200;
+      this.response = data.slice().buffer;
+    }
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
+    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+  });
+  const backend = new HttpBackend("https://example.test/", undefined, "/sub");
+  assert.deepEqual(backend.list("/sub/plugins"), ["a.jar"]);
+  assert.deepEqual(backend.list("/sub"), ["plugins"]);
+  assert.equal(backend.stat("/sub/missing"), null);
+  assert.equal(backend.list("/"), null);
+  assert.equal(backend.list("/other"), null);
+  assert.equal(backend.list("/subway"), null);
+  assert.deepEqual(calls, ["GET /sub/java-web.list", "GET /sub/plugins/java-web.list"]);
+});
+
 test("a file split across image files reads each part by range, and a missing one warns once", (t) => {
   // /lib/modules is "HEAD" "MOD" "TAIL", the middle in jdk.other.jar, which the server lacks at first
   const files = new Map([["/jdk/image.jar", new TextEncoder().encode("xHEADTAIL")], ["/jdk/jdk.other.jar", new TextEncoder().encode("MOD")]]);
