@@ -257,6 +257,17 @@ function moduleRuns(image: Uint8Array): [string, number, number][] {
   return runs;
 }
 
+// Where a jimage's directory resources, /modules and /packages and those in
+// them, are: one span with no other resource in it.
+function directories(image: Uint8Array): [number, number] {
+  const tree = new Set(["", "modules", "packages"]);
+  const runs = moduleRuns(image);
+  const dirs = runs.filter(([m]) => tree.has(m));
+  const start = Math.min(...dirs.map(([, s]) => s)), end = Math.max(...dirs.map(([, , e]) => e));
+  if (!dirs.length || runs.some(([m, s, e]) => !tree.has(m) && s < end && e > start)) throw new Error("lib/modules has its directories in more than one place");
+  return [start, end];
+}
+
 // The java.home files go in jdk/image.jar, read in ranges, with the index
 // saying where each is, so the worker can stat and list offline. Parts a page
 // may never read go in their own files, which a host can leave out: each
@@ -296,6 +307,8 @@ const walk = (dir: string) => {
         const at = put(image, data.subarray(start, i + 1 < parts.length ? parts[i + 1][0] : data.length));
         lines.push(start ? `p ${rel} ${start} ${image}:${at}` : `f ${rel} ${st.size} ${image}:${at}`);
       });
+      const [dirStart, dirEnd] = directories(data);
+      lines.push(`t ${rel} ${dirStart} ${dirEnd}`);
     } else {
       const image = rel === "/lib/ct.sym" ? "ct.sym" : "image";
       lines.push(`f ${rel} ${st.size} ${image}:${put(image, readFileSync(p))}${inAppPack.has(rel) ? " app" : ""}`);

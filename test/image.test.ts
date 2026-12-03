@@ -3,13 +3,13 @@
 // dist/ is built.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ImageBackend } from "../src/image.ts";
-import { imagePart, listIndex, packedRange, parsePack } from "../src/browser/http.ts";
+import { HttpBackend, imagePart, listIndex, packedRange, parsePack } from "../src/browser/http.ts";
 import { hotspot } from "../scripts/hotspot.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -184,4 +184,89 @@ test("dist/node.js exports runNode, and javac runs on the packaged image", { ski
   const code = await runNode({ classpath: [out], mainClass: "Javac", stdout: (b: Uint8Array) => stdout.push(b) });
   assert.equal(Buffer.concat(stdout).toString("utf8"), ref.stdout);
   assert.equal(code, ref.status);
+});
+
+// A copy of dist/ without jdk/jdk.localedata.jar, as a host may serve it.
+function leftOut(): string {
+  const dir = join(root, "build", "test-left-out");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(join(dir, "jdk"), { recursive: true });
+  // copied, so its own directory is this one
+  for (const f of ["node.js", "boot.pack"]) copyFileSync(join(root, "dist", f), join(dir, f));
+  for (const f of readdirSync(join(root, "dist", "jdk"))) {
+    if (f.endsWith(".jar") && f !== "jdk.localedata.jar" || f.endsWith(".pack")) symlinkSync(join(root, "dist", "jdk", f), join(dir, "jdk", f));
+  }
+  return dir;
+}
+
+test("a module whose image file is left out is in no jrt:/ directory, and the rest of the image reads", { skip }, () => {
+  const classes = join(out, "jrt-walk");
+  mkdirSync(classes, { recursive: true });
+  spawnSync(hotspot("javac"), ["-d", classes, join(root, "test", "image", "JrtWalk.java")], { stdio: "inherit" });
+  const env = { ...process.env, JAVA_WEB_SNAPSHOT_DIR: "" };
+  const walk = (entry: string) => spawnSync(process.execPath, [entry, "-cp", classes, "JrtWalk"], { encoding: "utf8", env, timeout: 600_000 });
+  const expect = (listed: boolean) => [
+    `jdk.localedata in /modules: ${listed}`, `jdk.localedata in /packages: ${listed}`,
+    "modules in /packages are in /modules: true", "java.base files: true", "failed reads: 0", "",
+  ].join("\n");
+  const dir = leftOut();
+  try {
+    const got = walk(join(dir, "node.js"));
+    assert.deepEqual({ stdout: got.stdout, stderr: got.stderr, code: got.status }, { stdout: expect(false), stderr: "", code: 0 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const all = walk(node);
+  assert.deepEqual({ stdout: all.stdout, stderr: all.stderr, code: all.status }, { stdout: expect(true), stderr: "", code: 0 });
+});
+
+test("the browser backend hides a module the server lacks as the Node one does", { skip }, (t) => {
+  t.mock.method(console, "warn", () => {});
+  const dir = leftOut();
+  const calls: string[] = [];
+  // serves dir/jdk/ with Range requests
+  class XHR {
+    status = 404;
+    response = new ArrayBuffer(0);
+    private method = "";
+    private path = "";
+    private range: [number, number] | null = null;
+    open(method: string, url: string) { this.method = method; this.path = new URL(url).pathname.slice("/jdk".length); }
+    setRequestHeader(_: string, value: string) { const m = /bytes=(\d+)-(\d+)/.exec(value)!; this.range = [+m[1], +m[2] + 1]; }
+    getResponseHeader() { return null; }
+    send() {
+      calls.push(`${this.method} ${this.path}`);
+      const file = join(dir, "jdk", this.path);
+      if (!existsSync(file)) return;
+      const data = readFileSync(file);
+      this.status = this.range ? 206 : 200;
+      if (this.method === "HEAD") return;
+      const part = this.range ? data.subarray(this.range[0], this.range[1]) : data;
+      this.response = part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength);
+    }
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
+    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const boot = readFileSync(join(dir, "boot.pack"));
+  const image = parsePack(boot.buffer.slice(boot.byteOffset, boot.byteOffset + boot.byteLength));
+  const [start, end] = image.dirs.get("/lib/modules")!;
+  const backend = new HttpBackend("https://example.test/jdk/", image);
+  const http = backend.readRange("/lib/modules", start, end - start);
+  const local = new ImageBackend(dir).readRange("/lib/modules", start, end - start);
+  const full = new ImageBackend(join(root, "dist")).readRange("/lib/modules", start, end - start);
+  assert.ok(http && local && full);
+  assert.notDeepEqual(local, full);
+  assert.deepEqual(http, local);
+  // each module's image file is asked for once
+  const heads = calls.filter((c) => c.startsWith("HEAD"));
+  assert.ok(heads.includes("HEAD /jdk.localedata.jar"));
+  assert.equal(new Set(heads).size, heads.length);
+  const before = calls.length;
+  assert.deepEqual(backend.readRange("/lib/modules", start, end - start), local);
+  assert.equal(calls.length, before);
 });
