@@ -462,6 +462,8 @@ export class LoopbackNet implements NetBackend {
   readonly fetch: typeof fetch | null;
   // other VMs sharing this loopback
   peers: LoopbackPeers | null = null;
+  // streams to or from outside the VM
+  private links = new Set<Sock>();
 
   constructor(extra: Uint8Array | null = null, fetchFn: typeof fetch | null = null) {
     this.extra = extra && !isLoopback(extra) && !isWildcard(extra) ? extra : null;
@@ -548,6 +550,7 @@ export class LoopbackNet implements NetBackend {
     b.remote = { addr: LOCALHOST.slice(), port: from };
     b.connected = true;
     new PortLink(b, link);
+    this.links.add(b);
     link.postMessage("accepted");
     l.backlog.push(b);
     l.notify();
@@ -581,6 +584,7 @@ export class LoopbackNet implements NetBackend {
       const link = this.peers.connect(ep.port, s.local!.port);
       if (link !== null) {
         new PortLink(s, link);
+        this.links.add(s);
         s.remote = { addr: to.slice(), port: ep.port };
         s.connecting = true;
         return EINPROGRESS;
@@ -753,8 +757,15 @@ export class LoopbackNet implements NetBackend {
     for (const [path, o] of this.unixBound) if (o === s) this.unixBound.delete(path);
     // linger 0, or bytes nobody read, reset the connection
     const reset = s.stream && !s.pipe && (s.option(1, 13, -1) === 0 || s.rxBytes > 0);
-    if (s.impl instanceof PortLink) s.impl.close(reset);
-    else closePeer(s, reset);
+    if (s.impl instanceof PortLink) {
+      this.links.delete(s);
+      s.impl.close(reset);
+    } else closePeer(s, reset);
+  }
+
+  // The VM exited: its listeners leave the shared loopback and its streams to other VMs close.
+  closeAll() {
+    for (const s of new Set([...this.bound, ...this.links])) this.close(s);
   }
 
   readonly hostUnix = false;

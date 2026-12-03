@@ -353,8 +353,9 @@ class SharedLoopback {
     return true;
   }
 
+  // whether only other pages' VMs listen on port: this page's own come first
   has(port: number) {
-    return this.other(port) !== undefined;
+    return !this.mine.has(port) && this.other(port) !== undefined;
   }
 }
 
@@ -370,7 +371,7 @@ export interface JavaWebConnection {
 
 // bytes the page writes before it waits for the VM to read them, as a VM's writer does
 const HIGH_WATER = 1 << 20;
-let nextFrom = 50000;
+let nextFrom = 49152;
 
 // Connects to port on 127.0.0.1 in this page's VMs, or with sharedLoopback in
 // any frame's. Rejects when nothing listens there.
@@ -379,7 +380,8 @@ export function javaWebConnect(port: number): Promise<JavaWebConnection> {
   return ready.then(() => new Promise((resolve, reject) => {
     const ch = new MessageChannel();
     const link = ch.port1;
-    const from = nextFrom++;
+    const from = nextFrom;
+    nextFrom = nextFrom >= 60999 ? 49152 : nextFrom + 1;
     // chunks the reader has not taken, and the one waiting for them
     const queue: Uint8Array[] = [];
     let ended = false, failed: Error | null = null;

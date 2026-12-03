@@ -110,7 +110,9 @@ Locales other than English need `cheerpjInit({ localeData: true })`, or
   so a Java server and client can talk inside one page. TCP on 127.0.0.1 also
   reaches the other VMs in the same worker, and with
   `cheerpjInit({ sharedLoopback: true })` the VMs of other same-origin frames
-  on the page that set it too. A port two VMs listen on goes to the first.
+  on the page that set it too. A connect goes to a listener in its own VM first,
+  then to one in the same worker, then to another frame's. When two VMs listen
+  on a port, connections from elsewhere go to the one that listened first.
   `localhost` and address literals resolve, and `lo` is the only interface.
   `cheerpjInit({ hostName })` sets what `InetAddress.getLocalHost()` reports
   (`localhost` by default).

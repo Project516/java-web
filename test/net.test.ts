@@ -124,3 +124,45 @@ test("a LoopbackHub passes a port on to the next VM listening there, and shares 
   assert.equal(hub.accept(9000, ch.port2, 40000), false);
   ch.port1.close();
 });
+
+test("a stream from outside resets when Java closes it unread or never accepts it, and leaves with the VM", async () => {
+  const hub = new LoopbackHub();
+  const net = new LoopbackNet();
+  hub.join(net);
+  const l = new Sock("stream");
+  net.bind(l, { addr: Uint8Array.of(127, 0, 0, 1), port: 9001 });
+  net.listen(l, 50);
+  // the messages a link gets until it closes or resets
+  const open = () => {
+    const ch = new MessageChannel();
+    const got: unknown[] = [];
+    const done = new Promise<unknown[]>((resolve) => {
+      ch.port1.onmessage = (e) => {
+        got.push(e.data);
+        if (e.data === "close" || e.data === "reset" || e.data === "refused") resolve(got);
+      };
+    });
+    return { ch, done, accepted: hub.accept(9001, ch.port2, 40000) };
+  };
+  const unread = open();
+  assert.equal(unread.accepted, true);
+  const b = l.backlog.shift()!;
+  unread.ch.port1.postMessage(Uint8Array.of(1, 2, 3));
+  while (b.rxBytes === 0) await new Promise((r) => setTimeout(r, 1));
+  net.close(b);
+  assert.deepEqual(await unread.done, ["accepted", "reset"]);
+  const queued = open();
+  net.close(l);
+  assert.deepEqual(await queued.done, ["accepted", "reset"]);
+  for (const x of [unread, queued]) x.ch.port1.close();
+
+  // a VM that exits closes its listeners, which leave the hub
+  const l2 = new Sock("stream");
+  net.bind(l2, { addr: Uint8Array.of(127, 0, 0, 1), port: 9001 });
+  net.listen(l2, 50);
+  net.closeAll();
+  const gone = open();
+  assert.equal(gone.accepted, false);
+  assert.deepEqual(await gone.done, ["refused"]);
+  gone.ch.port1.close();
+});
