@@ -191,6 +191,13 @@ export class JThread {
   wake: (() => void) | null = null;
   // set when the bottom frame finishes
   onExit: (() => void) | null = null;
+  // debugger state (src/debug.ts): suspensions, whether it steps, the frame
+  // and pc of the breakpoint it reported last, and the exception it reported last
+  suspends = 0;
+  stepping = false;
+  bpFrame: Frame | null = null;
+  bpPc = -1;
+  excReported: JObject | null = null;
   constructor(vm: JVM) {
     this.vm = vm;
   }

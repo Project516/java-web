@@ -78,11 +78,31 @@ function namesUnloadable(v: unknown, caller: JClass): boolean {
   return c !== null && c !== caller && c.unloadable && (c.hidden || c.loader !== caller.loader);
 }
 
+// While a debugger is attached: the methods inlined into the one being
+// compiled, and compiled methods by the methods inlined into them, so a
+// breakpoint can drop the code that skips it.
+let inlining: Set<JMethod> | null = null;
+const inlinedInto = new WeakMap<JMethod, Set<JMethod>>();
+
+export function dropInlined(m: JMethod) {
+  for (const c of inlinedInto.get(m) ?? []) c.jit = null;
+  inlinedInto.delete(m);
+}
+
+function inlinable(callee: JMethod): boolean {
+  if (inlining === null) return true;
+  if (callee.code!.breakpoints > 0) return false;
+  inlining.add(callee);
+  return true;
+}
+
 function compile(t: JThread, m: JMethod) {
   if (disabled || m.noJit || !m.code || m.name === "<clinit>" || m.code.code.length > MAX_CODE) return;
   const vm = t.vm;
+  inlining = vm.debugger !== null ? new Set() : null;
   try {
-    let code = vm.keepJit ? undefined : vm.jitCode.get(m);
+    // saved code does not say what it inlined
+    let code = vm.keepJit || inlining ? undefined : vm.jitCode.get(m);
     if (code) vm.jitCode.delete(m);
     else {
       code = generate(t, m);
@@ -92,6 +112,11 @@ function compile(t: JThread, m: JMethod) {
     if (consts.some((v) => namesUnloadable(v, m.cls))) pin(m);
     if (dump && m.toString().includes(dump)) console.error(`// ${m}\n${src}`);
     m.jit = new Function("rt", "K", src)(runtime, consts) as Compiled;
+    for (const c of inlining ?? []) {
+      let callers = inlinedInto.get(c);
+      if (!callers) inlinedInto.set(c, (callers = new Set()));
+      callers.add(m);
+    }
     if (stats) stats.set(`compiled ${m}`, src.length);
     m.fallbacks = 0;
   } catch (e) {
@@ -771,7 +796,7 @@ function deoptCatch(g: Gen): string {
 function genRegion(g: Gen, parent: Body, callee: JMethod, args: string[], result: string | null, callPc: number, base: number): string {
   const level = (parent.region?.level ?? 0) + 1;
   const info = !noInline && level <= MAX_INLINE_DEPTH && (deopts.get(callee) ?? 0) < MAX_DEOPTS ? regionInfo(callee) : null;
-  if (!info || g.inlined + info.bytes > MAX_INLINED) throw NO_INLINE;
+  if (!info || g.inlined + info.bytes > MAX_INLINED || !inlinable(callee)) throw NO_INLINE;
   for (let q: Body | null = parent; q; q = q.region?.parent ?? null) if (q.m === callee) throw NO_INLINE;
   const code = callee.code!;
   const id = g.regions.length + 1;
@@ -1279,7 +1304,7 @@ function leafExpr(m: JMethod): ((args: string[]) => string) | null {
 }
 
 function trivialBody(m: JMethod): Trivial | null {
-  if (!m.code || m.isSynchronized || m.isAbstract) return null;
+  if (!m.code || m.isSynchronized || m.isAbstract || !inlinable(m)) return null;
   const c = m.code.code;
   const field = () => m.cls.rcp[(c[2] << 8) | c[3]] as JField | undefined;
   if (c.length === 1 && c[0] === 0xb1) return { kind: "empty" };

@@ -65,6 +65,17 @@ export class Code {
   get code(): Uint8Array {
     return this.view ??= this.bytes.subarray(this.codeAt, this.codeEnd);
   }
+  // the bytecode without breakpoints, once a debugger patched the method's copy
+  original: Uint8Array | null = null;
+  breakpoints = 0;
+  // Gives the method its own copy of its bytecode, for the debugger to patch.
+  ownCode(): Uint8Array {
+    if (this.original === null) {
+      this.original = this.code;
+      this.view = this.original.slice();
+    }
+    return this.view!;
+  }
   // the raw LocalVariableTable attribute body
   get localVars(): Uint8Array | null {
     return this.varsAt < 0 ? null : this.bytes.subarray(this.varsAt, this.varsEnd);
