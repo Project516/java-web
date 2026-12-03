@@ -42,6 +42,8 @@ export interface InitOptions {
   onOutput?: (text: string, stream: "stdout" | "stderr") => void;
   // native methods as in CheerpJ: Java_pkg_Class_method(lib, this, ...args), may be async
   natives?: Record<string, (lib: object, ...args: any[]) => unknown>;
+  // share 127.0.0.1 with the VMs of other same-origin frames on the page that set it too
+  sharedLoopback?: boolean;
 }
 
 const inPage = typeof document !== "undefined";
@@ -174,6 +176,8 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
         case "progress": options.preloadProgress?.(m.done, m.total); break;
         case "loadLibrary": loadLibrary(m.id, m.path, m.bytes as Uint8Array<ArrayBuffer> | undefined); break;
         case "download": download(m.name, m.data as Uint8Array<ArrayBuffer>); break;
+        case "listening": shared?.listening(m.port, m.on); break;
+        case "connect": shared?.connect(m.port, m.from, m.link); break;
         case "error": console.error("java-web:", m.message); reject(new Error(m.message)); break;
         case "native": callNative(m.vm, m.id, m.name, m.args); break;
         case "reply": {
@@ -187,7 +191,8 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
     };
   });
   natives = options.natives ?? {};
-  send({ type: "init", runtime, app: appBase, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), progress: !!options.preloadProgress });
+  if (options.sharedLoopback) shared = new SharedLoopback();
+  send({ type: "init", runtime, app: appBase, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), progress: !!options.preloadProgress, sharedLoopback: !!options.sharedLoopback });
   initStarted(ready);
   return ready;
 }
@@ -290,7 +295,176 @@ export function javaWebWriteStdin(data: string | null) {
   send({ type: "stdin", data: data === null ? null : new TextEncoder().encode(data) });
 }
 
+// The loopback this page's worker shares with other frames' workers: by
+// listening port, in a map on the top window, the ports of the pages whose
+// VMs listen there, in the order they started. The first gets connections.
+class SharedLoopback {
+  private readonly listeners: Map<number, MessagePort[]>;
+  private readonly newList: () => MessagePort[];
+  // receives connections for this page's VMs
+  private readonly member = new MessageChannel();
+  private readonly mine = new Set<number>();
+
+  constructor() {
+    let top: any = globalThis;
+    try {
+      if (inPage && window.top) top = window.top;
+      void top.document;
+    } catch {
+      top = globalThis;
+    }
+    // made in the top window's realm, so they outlive this frame
+    this.listeners = top.__javaWebLoopback ??= new top.Map();
+    this.newList = () => new top.Array();
+    this.member.port1.onmessage = (e) => send({ type: "accept", ...e.data }, [e.data.link]);
+    if (inPage) addEventListener("pagehide", () => {
+      for (const port of this.mine) this.listening(port, false);
+    });
+  }
+
+  listening(port: number, on: boolean) {
+    if (on === this.mine.has(port)) return;
+    const pages = this.listeners.get(port) ?? this.newList();
+    if (on) {
+      this.mine.add(port);
+      pages.push(this.member.port2);
+    } else {
+      this.mine.delete(port);
+      const i = pages.indexOf(this.member.port2);
+      if (i >= 0) pages.splice(i, 1);
+    }
+    if (pages.length > 0) this.listeners.set(port, pages);
+    else this.listeners.delete(port);
+  }
+
+  // the first other page whose VM listens on port
+  private other(port: number): MessagePort | undefined {
+    return this.listeners.get(port)?.find((p) => p !== this.member.port2);
+  }
+
+  // Passes a connection to the page whose VM listens on port; false when none is known.
+  connect(port: number, from: number, link: MessagePort): boolean {
+    const to = this.other(port);
+    if (to === undefined) {
+      link.postMessage("refused");
+      link.close();
+      return false;
+    }
+    to.postMessage({ port, from, link }, [link]);
+    return true;
+  }
+
+  // whether only other pages' VMs listen on port: this page's own come first
+  has(port: number) {
+    return !this.mine.has(port) && this.other(port) !== undefined;
+  }
+}
+
+let shared: SharedLoopback | null = null;
+
+// A connection from the page to a port a VM listens on: bytes read and written as streams.
+export interface JavaWebConnection {
+  readable: ReadableStream<Uint8Array>;
+  writable: WritableStream<Uint8Array>;
+  // closes both directions
+  close(): void;
+}
+
+// bytes the page writes before it waits for the VM to read them, as a VM's writer does
+const HIGH_WATER = 1 << 20;
+let nextFrom = 49152;
+
+// Connects to port on 127.0.0.1 in this page's VMs, or with sharedLoopback in
+// any frame's. Rejects when nothing listens there.
+export function javaWebConnect(port: number): Promise<JavaWebConnection> {
+  if (!ready) throw new Error("call cheerpjInit() first");
+  return ready.then(() => new Promise((resolve, reject) => {
+    const ch = new MessageChannel();
+    const link = ch.port1;
+    const from = nextFrom;
+    nextFrom = nextFrom >= 60999 ? 49152 : nextFrom + 1;
+    // chunks the reader has not taken, and the one waiting for them
+    const queue: Uint8Array[] = [];
+    let ended = false, failed: Error | null = null;
+    let wake: (() => void) | null = null;
+    // bytes written and not yet read by the VM, and the writer waiting for room
+    let unread = 0;
+    let room: (() => void) | null = null;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      link.close();
+      room?.();
+    };
+    const poke = () => {
+      const w = wake;
+      wake = null;
+      w?.();
+    };
+    link.onmessage = (e) => {
+      const m = e.data;
+      if (m instanceof Uint8Array) queue.push(m);
+      else if (typeof m === "number") {
+        unread -= m;
+        if (unread < HIGH_WATER) room?.();
+      } else if (m === "accepted") resolve({ readable, writable, close: () => { if (!done) link.postMessage("close"); finish(); ended = true; poke(); } });
+      else if (m === "refused") {
+        finish();
+        reject(new Error(`java-web: connection to port ${port} refused`));
+      } else if (m === "eof") ended = true;
+      else if (m === "close" || m === "reset") {
+        ended = true;
+        if (m === "reset") failed = new Error("java-web: connection reset");
+        finish();
+      }
+      poke();
+    };
+    // the VM's end went without a word, as when its frame unloads
+    link.addEventListener("close", () => {
+      if (done) return;
+      ended = true;
+      failed = new Error("java-web: connection reset");
+      finish();
+      poke();
+    });
+    const readable = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        while (queue.length === 0 && !ended) await new Promise<void>((r) => (wake = r));
+        const chunk = queue.shift();
+        if (chunk) {
+          controller.enqueue(chunk);
+          if (!done) link.postMessage(chunk.length);
+        } else if (failed) controller.error(failed);
+        else controller.close();
+      },
+      cancel: () => {
+        if (!done) link.postMessage("close");
+        finish();
+      },
+    });
+    const writable = new WritableStream<Uint8Array>({
+      async write(chunk) {
+        if (done) throw new Error("java-web: connection closed");
+        const copy = chunk.slice();
+        link.postMessage(copy, [copy.buffer]);
+        unread += copy.length;
+        while (unread >= HIGH_WATER && !done) await new Promise<void>((r) => (room = r));
+      },
+      close: () => {
+        if (!done) link.postMessage("eof");
+      },
+      abort: () => {
+        if (!done) link.postMessage("reset");
+        finish();
+      },
+    });
+    if (shared?.has(port)) shared.connect(port, from, ch.port2);
+    else send({ type: "accept", port, from, link: ch.port2 }, [ch.port2]);
+  }));
+}
+
 Object.assign(globalThis, {
   cheerpjInit, cheerpjRunMain, cheerpjRunJar, cheerpjRunLibrary, cheerpjCreateDisplay, cheerpOSAddStringFile,
-  cheerpjAddStringFile, cheerpOSRemoveStringFile, cjFileBlob, javaWebWriteStdin,
+  cheerpjAddStringFile, cheerpOSRemoveStringFile, cjFileBlob, javaWebWriteStdin, javaWebConnect,
 });

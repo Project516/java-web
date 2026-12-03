@@ -53,6 +53,38 @@
   await step("native with lib callback", () => cls.callsBack("x"), "java got hello x!");
   await step("hostName", () => cls.hostName(), "box.local");
   await step("loopback", () => cls.loopback(), "ECHO 200 served");
+  await step("javaWebConnect", async () => {
+    await cls.startEcho(7071);
+    const c = await javaWebConnect(7071);
+    const w = c.writable.getWriter();
+    await w.write(new TextEncoder().encode("page\n"));
+    const r = c.readable.getReader();
+    let text = "";
+    while (!text.endsWith("\n")) text += new TextDecoder().decode((await r.read()).value);
+    c.close();
+    let refused = false;
+    try { await javaWebConnect(7072); } catch { refused = true; }
+    return [text, refused];
+  }, ["PAGE\n", true]);
+  // one VM per about:blank frame, as pages that run several do
+  await step("sharedLoopback between frames", async () => {
+    const frame = async () => {
+      const f = document.createElement("iframe");
+      f.style.display = "none";
+      document.body.appendChild(f);
+      await new Promise((r) => {
+        const s = f.contentDocument.createElement("script");
+        s.src = new URL("../java-web.js", location.href).href;
+        s.onload = r;
+        f.contentDocument.head.appendChild(s);
+      });
+      await f.contentWindow.cheerpjInit({ sharedLoopback: true });
+      return (await f.contentWindow.cheerpjRunLibrary("/app/selftest/")).SelfTest;
+    };
+    const [a, b] = await Promise.all([frame(), frame()]);
+    await a.startEcho(7073);
+    return await b.echo(7073, "frames");
+  }, "FRAMES");
   // localhost and 127.* are the VM's own loopback, so this needs the page on another name, over http:
   if (location.protocol === "http:" && !/^(localhost|127\.)/.test(location.hostname)) await step("fetch", () => cls.fetch(location.origin + "/selftest/index.html"), "200 <!doctype html>");
   await step("missing", async () => {

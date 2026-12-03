@@ -20,6 +20,8 @@ export interface InitMessage {
   natives: string[];
   // report the download of the runtime
   progress: boolean;
+  // tell the page about listening ports and connect through it to other pages' VMs
+  sharedLoopback: boolean;
 }
 
 export interface RunMessage {
@@ -97,7 +99,16 @@ export interface ReadFileMessage {
   path: string;
 }
 
-export type ToWorker = InitMessage | RunMessage | FileMessage | RemoveFileMessage | LibraryLoadedMessage | StdinMessage | NativeResultMessage | LibraryMessage | CallMessage | ReleaseMessage | ReadFileMessage;
+// A connection from outside the worker to a VM listening on port, from port
+// `from`, over link (the protocol of LinkPort in sockets.ts).
+export interface AcceptMessage {
+  type: "accept";
+  port: number;
+  from: number;
+  link: MessagePort;
+}
+
+export type ToWorker = InitMessage | RunMessage | FileMessage | RemoveFileMessage | LibraryLoadedMessage | StdinMessage | NativeResultMessage | LibraryMessage | CallMessage | ReleaseMessage | ReadFileMessage | AcceptMessage;
 
 export type FromWorker =
   | { type: "ready" }
@@ -111,5 +122,9 @@ export type FromWorker =
   | { type: "progress"; done: number; total: number }
   // Java closed a file under /files/downloads/
   | { type: "download"; name: string; data: Uint8Array }
+  // with sharedLoopback: a VM opened or closed a listening socket on port
+  | { type: "listening"; port: number; on: boolean }
+  // with sharedLoopback: a connect to a port no VM in the worker listens on, for the page to pass on
+  | { type: "connect"; port: number; from: number; link: MessagePort }
   // answers a library, call or readFile message; throwable is the Handle of a Java exception
   | { type: "reply"; id: number; value?: unknown; back?: [number, ArrayBufferView][]; error?: string; throwable?: unknown };
