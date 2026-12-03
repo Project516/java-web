@@ -243,10 +243,13 @@ export class HttpBackend implements Backend {
   private missing = new Set<string>();
   // directory listings by path, null where the server has none
   private listings = new Map<string, string[] | null>();
+  // the directory whose listing turns on listings for it and the directories below it
+  private readonly listingRoot: string;
 
-  constructor(base: string, pack: Pack = { files: new Map(), index: null, lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map() }) {
+  constructor(base: string, pack: Pack = { files: new Map(), index: null, lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map() }, listingRoot = "/") {
     this.base = base.endsWith("/") ? base.slice(0, -1) : base;
     this.pack = pack;
+    this.listingRoot = listingRoot;
   }
 
   private request(method: string, path: string): XMLHttpRequest | null {
@@ -309,12 +312,13 @@ export class HttpBackend implements Backend {
 
   // The names in dir from its listing file, LISTING, as `ls -p` writes it:
   // one per line, directories ending in "/". Null when the server has none.
-  // Only a site with a listing at its root is asked for others, so other
-  // sites see no extra requests.
+  // Only a site with a listing at listingRoot is asked for others, and only
+  // for directories below it, so other sites see no extra requests.
   private listing(dir: string): string[] | null {
     let names = this.listings.get(dir);
     if (names !== undefined) return names;
-    if (dir !== "/" && this.listing("/") === null) return null;
+    const root = this.listingRoot;
+    if (dir !== root && (!dir.startsWith(root === "/" ? "/" : `${root}/`) || this.listing(root) === null)) return null;
     const xhr = this.request("GET", `${dir === "/" ? "" : dir}/${LISTING}`);
     names = null;
     if (xhr && !xhr.getResponseHeader("Content-Type")?.startsWith("text/html")) {
