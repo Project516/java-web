@@ -74,8 +74,9 @@ hello world and 19.2 s for javac, both cold.
 | AWT and Swing windows | not yet | yes |
 | License | AGPL-3.0 | free for personal, educational, hobby and evaluation use, one-person companies and non-commercial open source, with a credit and loaded from CheerpJ's CDN; business use needs a licence |
 
-With its experimental WasmGC engine (`wasmGC: true`), CheerpJ 5.0 did not
-finish the hello world within 15 minutes, so the table uses its default engine.
+CheerpJ 5.0's experimental WasmGC engine (`wasmGC: true`) stopped with an
+"illegal cast" error before it ran any Java, on Java 25 and on Java 21, so the
+table uses its default engine.
 
 CheerpJ also runs Java 8, 11, 17 and 21, applets and JNLP; java-web runs only Java 25.
 
