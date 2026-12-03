@@ -85,6 +85,52 @@
     await a.startEcho(7073);
     return await b.echo(7073, "frames");
   }, "FRAMES");
+  // a debugger's first packets to a run started with the agent, over the run's loopback
+  await step("jdwp agent in a page run", async () => {
+    const f = document.createElement("iframe");
+    f.style.display = "none";
+    document.body.appendChild(f);
+    try {
+      await new Promise((r) => {
+        const s = f.contentDocument.createElement("script");
+        s.src = new URL("../java-web.js", location.href).href;
+        s.onload = r;
+        f.contentDocument.head.appendChild(s);
+      });
+      const w = f.contentWindow;
+      await w.cheerpjInit({ jdwp: "transport=dt_socket,server=y,suspend=n,address=7090" });
+      w.cheerpjRunMain("SelfTest$Spin", "/app/selftest/");
+      let c;
+      for (let i = 0; i < 300 && !c; i++) {
+        try { c = await w.javaWebConnect(7090); } catch { await new Promise((r) => setTimeout(r, 100)); }
+      }
+      const writer = c.writable.getWriter(), reader = c.readable.getReader();
+      let got = new Uint8Array(0);
+      const take = async (n) => {
+        while (got.length < n) {
+          const { value } = await reader.read();
+          const b = new Uint8Array(got.length + value.length);
+          b.set(got);
+          b.set(value, got.length);
+          got = b;
+        }
+        const out = got.slice(0, n);
+        got = got.slice(n);
+        return out;
+      };
+      await writer.write(new TextEncoder().encode("JDWP-Handshake"));
+      const handshake = new TextDecoder().decode(await take(14));
+      // VirtualMachine.Version: length 11, id 1, flags 0, command set 1, command 1
+      await writer.write(Uint8Array.of(0, 0, 0, 11, 0, 0, 0, 1, 0, 1, 1));
+      const head = new DataView((await take(11)).buffer);
+      const body = new DataView((await take(head.getUint32(0) - 11)).buffer);
+      const major = body.getInt32(4 + body.getUint32(0));
+      c.close();
+      return [handshake, head.getUint32(4), head.getUint16(9), major];
+    } finally {
+      f.remove();
+    }
+  }, ["JDWP-Handshake", 1, 0, 25]);
   // localhost and 127.* are the VM's own loopback, so this needs the page on another name, over http:
   if (location.protocol === "http:" && !/^(localhost|127\.)/.test(location.hostname)) await step("fetch", () => cls.fetch(location.origin + "/selftest/index.html"), "200 <!doctype html>");
   await step("missing", async () => {
