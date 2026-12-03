@@ -213,11 +213,16 @@ export class JThread {
     // filled without holes, which would make V8 store it as a dictionary
     while (this.pool.length <= d) this.pool.push(this.pooled(m, this.pool.length));
     const f = this.pool[d] ?? (this.pool[d] = this.pooled(m, d));
-    // a pooled frame has nothing spilled, no monitor still to take and stays direct; a frame that changes those leaves the pool
+    // every field, since a frame can come back to the pool with its locals spilled
     f.m = m;
     f.code = m.code!.code;
     f.pc = 0;
+    f.sp = 0;
+    f.locals = null as any;
+    f.stack = null as any;
     f.lock = lock;
+    f.needLock = false;
+    f.direct = true;
     this.frames.push(f);
     return f;
   }
@@ -225,7 +230,6 @@ export class JThread {
   private pooled(m: JMethod, slot: number): Frame {
     const f = new Frame(m, true);
     f.poolSlot = slot;
-    f.direct = true;
     return f;
   }
 
