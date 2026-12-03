@@ -583,7 +583,27 @@ export const natives: Natives = {
   },
   "java/lang/ProcessHandleImpl.initNative()V": () => undefined,
   "java/lang/ProcessHandleImpl.getCurrentPid0()J": () => 42n,
-  "java/lang/ProcessHandleImpl.isAlive0(J)J": () => -1n,
+  // the start time of a live process, -1 for one that is not: only the VM's own lives
+  "java/lang/ProcessHandleImpl.isAlive0(J)J": (t, [pid]) => (pid === 42n ? BigInt(t.vm.startTime) : -1n),
   "java/lang/ProcessHandleImpl.parent0(JJ)J": () => -1n,
+  "java/lang/ProcessHandleImpl$Info.initIDs()V": () => undefined,
+  // The VM's own process, as a java launcher would have started it; the
+  // fields of other processes stay unset, as HotSpot leaves what it cannot read.
+  "java/lang/ProcessHandleImpl$Info.info0(J)V": (t, [self, pid]) => {
+    if (pid !== 42n) return;
+    const vm = t.vm, INFO = "java/lang/ProcessHandleImpl$Info";
+    // LM_JAR and LM_MODULE in jvm.ts
+    const LM_JAR = 2, LM_MODULE = 3;
+    const command = `${vm.opts.javaHome}/bin/java`;
+    const run = vm.launch;
+    const args = !run ? [] : run.mode === LM_JAR ? ["-jar", run.what, ...run.args]
+      : run.mode === LM_MODULE ? ["-m", run.what, ...run.args]
+      : [...(vm.opts.classpath?.length ? ["-cp", vm.opts.classpath.join(":")] : []), run.what, ...run.args];
+    vm.setField(self, INFO, "command", vm.str(command));
+    vm.setField(self, INFO, "commandLine", vm.str([command, ...args].join(" ")));
+    vm.setField(self, INFO, "arguments", vm.newObjectArray("java/lang/String", args.map((a) => vm.str(a))));
+    vm.setField(self, INFO, "startTime", BigInt(vm.startTime));
+    vm.setField(self, INFO, "user", vm.str(vm.props.get("user.name") ?? "user"));
+  },
   "java/io/Console.ttyStatus()I": () => 0,
 };
