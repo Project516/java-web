@@ -44,6 +44,8 @@ export function parseJdwp(spec: string): JdwpOptions {
     const eq = part.indexOf("=");
     if (eq < 0) throw syntax();
     const key = part.slice(0, eq), value = part.slice(eq + 1);
+    // an empty transport is a transport HotSpot cannot find, any other empty value bad syntax
+    if (value === "" && key !== "transport") throw syntax();
     if (key === "transport") {
       transports++;
       transport = value;

@@ -91,7 +91,7 @@ export function dropInlined(m: JMethod) {
 
 function inlinable(callee: JMethod): boolean {
   if (inlining === null) return true;
-  if (callee.code!.breakpoints > 0) return false;
+  if ((callee.code?.breakpoints ?? 0) > 0) return false;
   inlining.add(callee);
   return true;
 }

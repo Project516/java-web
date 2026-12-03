@@ -301,6 +301,9 @@ test("agent options that fail, fail as on HotSpot", { timeout: TIMEOUT }, () => 
     "transport=dt_socket",
     "transport=dt_socket,server=n",
     "transport=dt_socket,server=y,address=x",
+    "transport=dt_socket,server=y,address=",
+    "transport=dt_socket,server=y,suspend=",
+    "transport=,server=y",
     "transport=dt_socket,server=n,address=127.0.0.1:1",
     "transport=dt_shmem,server=y,address=a",
   ];
@@ -310,8 +313,9 @@ test("agent options that fail, fail as on HotSpot", { timeout: TIMEOUT }, () => 
       ? spawnSync(hotspot("java"), ["-XX:ActiveProcessorCount=2", ...args], { encoding: "utf8", timeout: 120_000 })
       : spawnSync(process.execPath, ["--max-old-space-size=1536", join(root, "src", "node.ts"), ...args], { encoding: "utf8", timeout: 120_000 });
     // HotSpot aborts on a missing transport library and prints its native stack to stdout
-    const stdout = vm === "hotspot" && spec.startsWith("transport=dt_shmem") ? "" : r.stdout;
-    return { spec, stdout, stderr: r.stderr, status: spec.startsWith("transport=dt_shmem") ? 2 : r.status };
+    const missing = /^transport=(?!dt_socket)/.test(spec);
+    const stdout = vm === "hotspot" && missing ? "" : r.stdout;
+    return { spec, stdout, stderr: r.stderr, status: missing ? 2 : r.status };
   };
   for (const spec of specs) assert.deepEqual(run("java-web", spec), run("hotspot", spec));
 });
