@@ -896,6 +896,8 @@ class Agent implements DebugEvents {
   exception(t: JThread, exc: JObject): boolean {
     const top = this.javaFrames(t)[0] ?? null;
     const found = this.dbg.catchLocation(t, exc);
+    // nothing catches it: the thread is on its way out, and its steps end
+    if (!found) this.endSteps(t);
     const w: Where = { t, cls: top?.m?.cls ?? null, frame: top };
     return this.post(this.matching(EV.EXCEPTION, w, { obj: exc, caught: found !== null }), t, EV.EXCEPTION, (o) => {
       this.at(t, o, top);
@@ -964,6 +966,10 @@ class Agent implements DebugEvents {
     s.line = top instanceof Frame && s.size !== STEP_MIN ? lineOf(top.m, top.pc) : -1;
     s.skipFrame = top;
     s.skipPc = top instanceof Frame ? top.pc : -1;
+  }
+
+  private endSteps(t: JThread) {
+    if (this.steps.delete(t)) this.dbg.setStepping(t, false);
   }
 
   private endStep(req: Req) {

@@ -1577,6 +1577,7 @@ export class JVM {
     }
     // Main must be joinable before DestroyJavaVM waits for other threads.
     yield* this.exitThread(t);
+    this.debugger?.events.threadEnd(t);
     // DestroyJavaVM: wait for the other non-daemon threads, then shut down.
     while (this.nonDaemonAlive(t)) {
       yield t.block(new Promise<void>((r) => {
