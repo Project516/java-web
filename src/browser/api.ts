@@ -165,8 +165,13 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
   const maxHeap = options.maxHeap === undefined ? 0 : typeof options.maxHeap === "number" ? options.maxHeap : /^\d+[kmg]?$/i.test(options.maxHeap) ? heapSize(options.maxHeap) : NaN;
   if (!(maxHeap === 0 || maxHeap >= 2 ** 21)) throw new Error(`java-web: invalid maxHeap ${options.maxHeap}`);
   const root = options.listingRoot ?? "/app/";
-  if (!/^\/app(\/|$)/.test(root)) throw new Error(`java-web: listingRoot is not a folder under /app/: ${root}`);
-  const listingRoot = root.slice("/app".length).replace(/\/+$/, "") || "/";
+  const segments: string[] = [];
+  for (const s of root.split("/")) {
+    if (s === "..") segments.pop();
+    else if (s && s !== ".") segments.push(s);
+  }
+  if (root[0] !== "/" || segments[0] !== "app") throw new Error(`java-web: listingRoot is not a folder under /app/: ${root}`);
+  const listingRoot = `/${segments.slice(1).join("/")}`;
   worker = new Worker(new URL("java-web-worker.js", runtime));
   ready = new Promise((resolve, reject) => {
     worker!.onmessage = (e: MessageEvent<FromWorker>) => {
