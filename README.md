@@ -55,18 +55,28 @@ Details: [docs/support.md](docs/support.md).
 ## Compared with CheerpJ
 
 [CheerpJ](https://cheerpj.com/) 5.0 takes the same page calls (`cheerpjInit`,
-`cheerpjRunMain`), so the two can be compared on one page. Medians, measured
-2026-11-08 in headless Chromium on one machine, with java-web 0.1.3 from npm
-and CheerpJ 5.0 from its CDN. Cold means an empty browser cache; the downloads
-are the runtime and JDK only, not the program's own jars.
+`cheerpjRunMain`), so the two can be compared on one page. The table gives
+medians of 10 runs, measured 2026-12-03 in headless Chrome 158 on a 4-core x64
+Linux machine. java-web was built from master at `08b233f`, and CheerpJ 5.0
+loaded from its CDN with `version: 25`. Cold means an empty browser cache, and
+warm means a reload of the same page. Downloads count the runtime and JDK
+only, not the program's own jar. The javac row compiles 26 small programs
+(2,135 lines) through `javax.tools`. The npm release, 0.1.3, takes 1.3 s for
+hello world and 19.2 s for javac, both cold.
 
-| | java-web 0.1.3 | CheerpJ 5.0 |
+| | java-web master | CheerpJ 5.0 |
 |---|---|---|
 | Java 25 | yes | preview |
-| Hello world, cold | 0.55 s, 3.7 MB | 4.3 s, 10.8 MB |
-| Hello world, warm | 0.17 s, nothing downloaded | 2.4 s, 3.8 MB |
+| Hello world, cold | 1.1 s, 2.6 MB | 5.6 s, 11.3 MB |
+| Hello world, warm | 0.5 s | 2.5 s |
+| javac, cold | 17.1 s, 13.8 MB | 21.2 s, 19.3 MB |
+| javac, warm | 16.1 s | 16.8 s |
 | AWT and Swing windows | not yet | yes |
-| License | AGPL-3.0 | free for personal, educational, evaluation and non-commercial open-source use, loaded from CheerpJ's CDN; business use needs a licence |
+| License | AGPL-3.0 | free for personal, educational, hobby and evaluation use, one-person companies and non-commercial open source, with a credit and loaded from CheerpJ's CDN; business use needs a licence |
+
+CheerpJ 5.0's experimental WasmGC engine (`wasmGC: true`) stopped with an
+"illegal cast" error before it ran any Java, on Java 25 and on Java 21, so the
+table uses its default engine.
 
 CheerpJ also runs Java 8, 11, 17 and 21, applets and JNLP; java-web runs only Java 25.
 
