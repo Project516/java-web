@@ -37,7 +37,7 @@ import { runNode } from "@project516/java-web";
 const code = await runNode({ classpath: ["classes"], mainClass: "Main" });
 ```
 
-See [docs/node.md](docs/node.md).
+See [docs/node.md](docs/node.md). To debug a program with `jdb` or an IDE, see [docs/debugging.md](docs/debugging.md).
 
 ## What runs
 

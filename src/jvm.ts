@@ -29,6 +29,8 @@ import { Library } from "./library.ts";
 import { dumpVM, restoreVM, snapshotKey, SNAPSHOT_FORMAT } from "./snapshot.ts";
 import type { SnapshotImage, WarmSnapshotImage } from "./snapshot.ts";
 import type { SavedJit } from "./jit.ts";
+import type { Debugger } from "./debug.ts";
+import { startJdwp } from "./jdwp.ts";
 import type { LibraryRequest } from "./library.ts";
 import type { HostNative } from "./hostnatives.ts";
 import { PROXY_HOST, PROXY_PORT } from "./http-proxy.ts";
@@ -103,6 +105,8 @@ export interface JvmOptions {
   };
   warmSnapshot?: boolean;
   afterBoot?: () => void;
+  // the options of -agentlib:jdwp=, to serve a debugger from the main thread on
+  jdwp?: string;
 }
 
 // what a resumed thread body yields first, before the run under it returns
@@ -196,6 +200,8 @@ export class JVM {
   // registered with runtime.ts while the VM runs
   reclaim: (() => boolean) | null = null;
   readonly net: NetBackend;
+  // the JDWP agent's hold on the VM, when one is loaded
+  debugger: Debugger | null = null;
   // pending sleeps and timed waits, cancelled on halt
   readonly timers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -420,6 +426,7 @@ export class JVM {
     c.state = LINKED;
     if (!hidden) map.set(cf.name, c);
     this.created?.push(c);
+    this.debugger?.events.classPrepare(sched.thread as JThread | null, c);
     return c;
   }
 
@@ -1074,6 +1081,7 @@ export class JVM {
     let live = 0;
     for (const x of this.threads) if (x.state !== TERMINATED) live++;
     if (live > this.peakThreads) this.peakThreads = live;
+    this.debugger?.events.threadStart(t);
     this.wake(t);
   }
 
@@ -1124,7 +1132,7 @@ export class JVM {
         const t = this.next();
         if (t === undefined) break;
         this.queued.delete(t);
-        if (t.state !== RUNNABLE) continue;
+        if (t.state !== RUNNABLE || t.suspends > 0) continue;
         sched.thread = t;
         const q = t.quantum || SLICE;
         // only a thread that stayed runnable is timed, so hand-offs read no clock
@@ -1176,6 +1184,7 @@ export class JVM {
   halt(code: number) {
     if (this.exitCode !== null) return;
     this.exitCode = code;
+    this.debugger?.events.vmDeath();
     if (this.reclaim) removeReclaim(this.reclaim);
     this.lib?.close();
     for (const timer of this.timers) clearTimeout(timer);
@@ -1533,6 +1542,10 @@ export class JVM {
     const boot = (n: string) => this.loadBootOrFail(n);
     yield* this.startGen(t, restored);
     if (this.exitCode !== null) return;
+    if (this.opts.jdwp !== undefined) {
+      yield* startJdwp(this, t, this.opts.jdwp);
+      if (this.exitCode !== null) return;
+    }
     let code = 0;
     try {
       const helper = boot("sun/launcher/LauncherHelper");
@@ -1564,6 +1577,7 @@ export class JVM {
     }
     // Main must be joinable before DestroyJavaVM waits for other threads.
     yield* this.exitThread(t);
+    this.debugger?.events.threadEnd(t);
     // DestroyJavaVM: wait for the other non-daemon threads, then shut down.
     while (this.nonDaemonAlive(t)) {
       yield t.block(new Promise<void>((r) => {

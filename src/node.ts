@@ -21,6 +21,7 @@ import { ImageBackend, imageFd } from "./image.ts";
 import { NodeNet } from "./net-node.ts";
 import { ENV_CHANNEL, javaChild, processNatives } from "./process-node.ts";
 import { PendingThrow } from "./thread.ts";
+import { JdwpOptionError, parseJdwp } from "./jdwp.ts";
 import { heapSize } from "./heapsize.ts";
 import { clearAllocationCheck, collector, hasMaxHeap, MAX_HEAP, resetAllocationCheck, setAllocationCheck, setGc, setMaxHeap } from "./runtime.ts";
 import type { NetBackend } from "./sockets.ts";
@@ -367,6 +368,8 @@ export interface NodeRunOptions {
   snapshotDir?: string | null;
   // save and restore the library VM after its first idle call
   warmSnapshot?: boolean;
+  // the options of -agentlib:jdwp=: serve a JDWP debugger from the start (docs/debugging.md)
+  jdwp?: string;
 }
 
 // what the java-web command adds
@@ -658,6 +661,7 @@ export function nodeVm(o: LauncherOptions): JVM {
       process.stdin.resume();
     }),
     afterBoot: resetAllocationCheck,
+    jdwp: o.jdwp,
     onOutOfMemory: o.onOutOfMemoryError && ((message) => runOnOutOfMemory(o.onOutOfMemoryError!, message, o.vmOutputToStderr ? o.stderr : o.stdout, o.vmOutputToStderr ? 2 : 1, javaChild(fileURLToPath(import.meta.url), jdk, packaged))),
   });
   vm.registerNatives(processNatives(fileURLToPath(import.meta.url), jdk, packaged, o.input === undefined));
@@ -781,6 +785,17 @@ export function main(argv: string[]) {
     // HotSpot options with no meaning here; module flags take a value
     else if (moduleFlag(o, a, argv[i + 1])) i += a.includes("=") ? 0 : 1;
     else if (isAssertionFlag(a)) (o.assertions ??= []).push(a);
+    else if (a.startsWith("-agentlib:jdwp=") || a === "-agentlib:jdwp" || a.startsWith("-Xrunjdwp:")) {
+      const spec = a.startsWith("-Xrunjdwp:") ? a.slice(10) : a.slice(15);
+      try {
+        parseJdwp(spec);
+      } catch (e) {
+        if (!(e instanceof JdwpOptionError)) throw e;
+        console.error(e.message);
+        process.exit(e.exit);
+      }
+      o.jdwp = spec;
+    }
     else if (a === "--enable-preview") o.enablePreview = true;
     else if (a === "--finalization=enabled" || a === "--finalization=disabled") o.finalization = a === "--finalization=enabled";
     else if (a === "--locale-data") o.localeData = true;

@@ -44,6 +44,8 @@ export interface InitOptions {
   natives?: Record<string, (lib: object, ...args: any[]) => unknown>;
   // share 127.0.0.1 with the VMs of other same-origin frames on the page that set it too
   sharedLoopback?: boolean;
+  // the options of -agentlib:jdwp=, to serve a debugger in each program run
+  jdwp?: string;
 }
 
 const inPage = typeof document !== "undefined";
@@ -192,7 +194,7 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
   });
   natives = options.natives ?? {};
   if (options.sharedLoopback) shared = new SharedLoopback();
-  send({ type: "init", runtime, app: appBase, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), progress: !!options.preloadProgress, sharedLoopback: !!options.sharedLoopback });
+  send({ type: "init", runtime, app: appBase, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), progress: !!options.preloadProgress, sharedLoopback: !!options.sharedLoopback, jdwp: options.jdwp });
   initStarted(ready);
   return ready;
 }

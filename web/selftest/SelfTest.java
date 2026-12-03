@@ -128,6 +128,13 @@ public class SelfTest {
     }
   }
 
+  // Runs until its frame goes, for a debugger to attach to.
+  public static class Spin {
+    public static void main(String[] args) throws Exception {
+      while (true) Thread.sleep(50);
+    }
+  }
+
   // Serves connections to port on a daemon thread, answering each line in upper case.
   public static void startEcho(int port) throws Exception {
     ServerSocket server = new ServerSocket(port, 50, InetAddress.getLoopbackAddress());

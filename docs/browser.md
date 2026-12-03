@@ -45,6 +45,7 @@ and `cjFileBlob(path)` also work.
 - `preloadProgress(done, total)` reports the bytes of the runtime downloaded at start.
   `total` is 0 while the server has not sent a length; the last call has `done === total`.
 - `cheerpjInit({ warmSnapshot: true })` saves a library VM once its calls have warmed it up (see below).
+- `cheerpjInit({ jdwp: "transport=dt_socket,server=y,suspend=n,address=5005" })` serves a Java debugger in each program run, as `-agentlib:jdwp=` does ([debugging.md](debugging.md)).
 - `cheerpjInit({ debug: true })` logs VM events to the console, such as whether a warm snapshot was saved, skipped as busy (and why) or restored.
 - `cheerpjInit({ maxHeap: "256m" })` sets what `Runtime.maxMemory()` reports and caps live Java memory (see below). It takes bytes or a size with `k`, `m` or `g`, as `-Xmx` does. CheerpJ has no such option.
 - A file Java closes under `/files/downloads/` is downloaded by the browser.

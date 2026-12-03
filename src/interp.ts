@@ -533,6 +533,10 @@ export function interpret(t: JThread, f: Frame, budget: number): number {
         case 0xc7: if (stack[--sp] !== null) { v = s16(code, pc); pc += v; if (v < 0 && backedge(t, f, pc, sp)) return budget; } else pc += 3; break;
         case 0xc8: pc += s32(code, pc + 1); break;
         case 0xc9: stack[sp++] = pc + 5; pc += s32(code, pc + 1); break;
+        case 0xca:
+          f.pc = ipc;
+          f.sp = sp;
+          return vm.debugger!.atBreakpoint(t, f, budget);
         default:
           throw new Error(`unknown opcode 0x${code[pc].toString(16)} at ${m}:${pc}`);
       }
@@ -654,11 +658,14 @@ export function deliver(t: JThread, v: any, ret: string, reexec: boolean) {
     c.stack[c.sp++] = normalize(v, ret);
     if (ret === "J" || ret === "D") c.stack[c.sp++] = undefined;
   }
-  c.pc += c.code[c.pc] >= 0xb9 ? 5 : 3;
+  let op = c.code[c.pc];
+  if (op === 0xca) op = c.m.code!.original![c.pc];
+  c.pc += op >= 0xb9 ? 5 : 3;
 }
 
 // Unwinds to the nearest handler for exc.
 export function raise(t: JThread, exc: JObject) {
+  if (t.vm.debugger !== null && t.vm.debugger.thrown(t, exc)) return;
   while (t.frames.length > 0) {
     const f = t.top;
     if (f instanceof NativeFrame) {
@@ -672,6 +679,7 @@ export function raise(t: JThread, exc: JObject) {
     }
     if (h >= 0) {
       if (t.frames.length < MAX_FRAMES - 500) t.stackLimit = MAX_FRAMES;
+      t.excReported = null;
       f.sp = 0;
       f.stack[f.sp++] = exc;
       f.pc = h;
@@ -726,6 +734,7 @@ function* resolveHandler(t: JThread, f: Frame, exc: JObject, start: number): Nat
       }
     }
     if (t.frames.length < MAX_FRAMES - 500) t.stackLimit = MAX_FRAMES;
+    t.excReported = null;
     f.sp = 1;
     f.stack[0] = exc;
     f.pc = h.handler;
@@ -885,7 +894,12 @@ export function runThread(t: JThread, budget: number): number {
       f.needLock = false;
     }
     const jit = f.m.jit;
-    if (jit !== null) {
+    if (t.stepping) {
+      // one instruction at a time, each checked by the debugger first
+      if (t.vm.debugger!.events.step(t, f)) return 0;
+      interpret(t, f, 1);
+      budget--;
+    } else if (jit !== null) {
       if (entryStats) countEntry(t, f);
       t.base = t.frames.length;
       t.slice = budget;
@@ -903,6 +917,7 @@ export function runThread(t: JThread, budget: number): number {
 
 // The VM forgets a finished thread, so its Thread object and thread locals can be collected.
 function terminate(t: JThread) {
+  t.vm.debugger?.events.threadEnd(t);
   t.state = TERMINATED;
   t.vm.threads.delete(t);
   t.onExit?.();

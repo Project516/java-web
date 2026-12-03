@@ -200,6 +200,8 @@ function newVm(classpath: string[], vmId: number, library = false): JVM {
   loopback.join(net, config!.sharedLoopback ? pagePeers : null);
   return new JVM({
     net,
+    // library VMs have no main thread for the agent to start on
+    jdwp: library ? undefined : config!.jdwp,
     snapshots: snapshotCache,
     ...(library && config!.warmSnapshot ? { warmSnapshot: true, warmSnapshots: warmSnapshotCache } : {}),
     fs: vfs!,

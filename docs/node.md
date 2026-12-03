@@ -55,6 +55,7 @@ resolves to the exit code. Its options:
 - `hostName` (what `InetAddress.getLocalHost()` reports), `maxRssMb`, `jdk`, `debug`
 - `maxDirectMemory` (`-XX:MaxDirectMemorySize`, in bytes), `onOutOfMemoryError` (`-XX:OnOutOfMemoryError` commands),
   `vmOutputToStderr` (`-XX:+DisplayVMOutputToStderr`)
+- `jdwp`: the options of `-agentlib:jdwp=`, to serve a debugger ([debugging.md](debugging.md))
 - `fetch`: sockets stay inside the VM, and `http:` requests go to this `fetch`, as in the browser
 
 - `snapshotDir`: where boot snapshots are kept, or `null` for none (see below)
