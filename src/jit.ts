@@ -173,8 +173,10 @@ function viaInterpreter(t: JThread, f: Frame) {
 }
 
 class Unsupported extends Error {}
-// a callee that cannot be inlined at this call site
-class NoInline extends Error {}
+// a callee that cannot be inlined at this call site; one shared object, as
+// it is thrown often and its stack is never read
+class NoInline {}
+const NO_INLINE = new NoInline();
 
 function npeAt(pc: number): never {
   throw at(new PendingThrow("java/lang/NullPointerException"), pc);
@@ -604,7 +606,6 @@ interface Region {
   // value of ifs while the region runs
   id: number;
   level: number;
-  pcVar: string;
   // variable that takes the return value
   result: string | null;
   parent: Body;
@@ -736,11 +737,14 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
 // frame, so stack traces and handlers see them, then continue from the
 // innermost one in the run loop.
 function deoptCatch(g: Gen): string {
-  const cases = g.regions.map((r) => {
+  // regions that rebuild the same frames share a case; the exit comes from a table
+  const cases = new Map<string, number[]>();
+  const exits = [0];
+  for (const r of g.regions) {
     const chain: Body[] = [];
     for (let q: Body = r; q.region; q = q.region.parent) chain.unshift(q);
     const outer = chain[0].region!;
-    let s = `case ${r.region!.id}:`;
+    let s = "";
     chain.forEach((q, k) => {
       const code = q.m.code!;
       const inner = chain[k + 1]?.region;
@@ -749,29 +753,33 @@ function deoptCatch(g: Gen): string {
       const at = inner ? `${inner.callPc},${inner.base}` : "dpc,dsp";
       s += `t.frames.push(rt.frame(${g.K(q.m)},[${locals}],[${stack}],${at}));`;
     });
-    return s + `x=${exitCode(outer.callPc, outer.base, 0)};break;`;
-  });
+    exits.push(exitCode(outer.callPc, outer.base, 0));
+    const ids = cases.get(s);
+    if (ids) ids.push(r.region!.id);
+    else cases.set(s, [r.region!.id]);
+  }
+  const body = [...cases].map(([s, ids]) => `${ids.map((id) => `case ${id}:`).join("")}${s}break;`).join("");
   const callee = `${g.K(g.regions.map((r) => r.m))}[ifs-1]`;
   return `if(ifs!==0){if(e!==rt.DEOPT){dpc=e instanceof rt.PendingThrow&&e.pc!==undefined?e.pc:0;dsp=0;}` +
-    `rt.deopted(${callee},f.m);${stats ? `rt.noteDeopt(${callee},e);` : ""}switch(ifs){${cases.join("")}}ifs=0;if(f.direct)f.direct=false;` +
+    `rt.deopted(${callee},f.m);${stats ? `rt.noteDeopt(${callee},e);` : ""}switch(ifs){${body}}x=${g.K(exits)}[ifs];ifs=0;if(f.direct)f.direct=false;` +
     `x+=e===rt.DEOPT?${EXIT_SUSPEND}:e instanceof rt.JavaThrow?${EXIT_RETHROW}:${EXIT_ERROR};xe=e;break X;}`;
 }
 
-// Inlines callee at an invoke in parent, as a labeled block (or a loop over
-// its blocks) on variables of its own. Throws NoInline when it cannot be.
+// Inlines callee at an invoke in parent on variables of its own. Its branches
+// only go forward, so each block start closes a labeled block that the
+// branches to it break out of. Throws NoInline when it cannot be inlined.
 function genRegion(g: Gen, parent: Body, callee: JMethod, args: string[], result: string | null, callPc: number, base: number): string {
   const level = (parent.region?.level ?? 0) + 1;
   const info = !noInline && level <= MAX_INLINE_DEPTH && (deopts.get(callee) ?? 0) < MAX_DEOPTS ? regionInfo(callee) : null;
-  if (!info || g.inlined + info.bytes > MAX_INLINED) throw new NoInline();
-  for (let q: Body | null = parent; q; q = q.region?.parent ?? null) if (q.m === callee) throw new NoInline();
+  if (!info || g.inlined + info.bytes > MAX_INLINED) throw NO_INLINE;
+  for (let q: Body | null = parent; q; q = q.region?.parent ?? null) if (q.m === callee) throw NO_INLINE;
   const code = callee.code!;
   const id = g.regions.length + 1;
   const p = `i${level}_`;
   const label = `R${id}`;
-  const single = info.starts.size === 1;
   const b: Body = {
     m: callee, a: info.a, L: (i) => `${p}l${i}`, S: (i) => `${p}s${i}`, out: [],
-    region: { id, level, pcVar: `${p}pc`, result, parent, callPc, base }, skip: 0, nn: new Set(),
+    region: { id, level, result, parent, callPc, base }, skip: 0, nn: new Set(),
   };
   const mark = g.regions.length, inlined = g.inlined;
   g.regions.push(b);
@@ -779,21 +787,21 @@ function genRegion(g: Gen, parent: Body, callee: JMethod, args: string[], result
   try {
     for (let i = 0; i < code.maxLocals; i++) g.vars.add(b.L(i));
     for (let i = 0; i < code.maxStack + 2; i++) g.vars.add(b.S(i));
-    if (!single) g.vars.add(`${p}pc`);
     for (let i = 0; i < args.length; i++) b.out.push(`${b.L(i)}=${args[i]};`);
-    b.out.push(`ifs=${id};`, single ? `${label}:{` : `${p}pc=0;${label}:for(;;){switch(${p}pc){`);
+    const starts = [...info.starts].filter((s) => s !== 0).sort((x, y) => y - x);
+    b.out.push(`ifs=${id};${label}:{`, ...starts.map((s) => `${label}_${s}:{`));
     let cold = false;
     for (const pc of info.a.pcs) {
       if (pc < b.skip) continue;
       if (info.starts.has(pc)) {
-        if (!single) b.out.push(`case ${pc}:`);
+        if (pc !== 0) b.out.push("}");
         cold = info.cold.has(pc);
         if (cold) b.out.push(`dpc=${pc};dsp=${info.a.depth.get(pc) ?? 0};throw rt.DEOPT;`);
       }
       if (cold || !info.a.depth.has(pc)) continue;
       insn(g, b, pc);
     }
-    b.out.push(single ? "}" : `default:throw new Error("jit: bad region pc");}}`, `ifs=${parent.region?.id ?? 0};`);
+    b.out.push("}", `ifs=${parent.region?.id ?? 0};`);
     return b.out.join("");
   } catch (e) {
     g.regions.length = mark;
@@ -844,7 +852,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
   const emit = (s: string) => b.out.push(s);
   // instructions that leave compiled code cannot be inlined
   const slow = (pc: number, sp: number) => {
-    if (region) throw new NoInline();
+    if (region) throw NO_INLINE;
     return g.slow(pc, sp);
   };
   let d = b.a.depth.get(pc)!;
@@ -852,7 +860,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
   const next = pc + insnLength(c, pc);
   const top = (k = 0) => S(d - 1 - k);
   const jump = (target: number) => {
-    if (region) return `{${region.pcVar}=${target};continue R${region.id};}`;
+    if (region) return `break R${region.id}_${target};`;
     // loops spend the thread's slice wherever they are on the stack, so a loop
     // calling others' loops still yields
     if (target <= pc) return `{if(--t.slice<=0)${g.exit(target, b.a.depth.get(target)!, EXIT_SUSPEND)}pc=${target};continue;}`;
@@ -1069,7 +1077,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
     }
     case 0xbe: emit(`if(${top()}===null)np(${pc});${top()}=${top()}.a.length;`); break;
     case 0xbf:
-      if (region) throw new NoInline();
+      if (region) throw NO_INLINE;
       emit(`if(${top()}===null)np(${pc});throw new rt.JavaThrow(${top()});`);
       break;
     case 0xc0: case 0xc1: {
@@ -1085,12 +1093,12 @@ function insnCode(g: Gen, b: Body, pc: number) {
       break;
     }
     case 0xc2:
-      if (region) throw new NoInline();
+      if (region) throw NO_INLINE;
       // an idle or own monitor is taken inline, so the object's shape is seen by this site alone
       emit(`if(${top()}===null)np(${pc});{const mo=${top()}.s;if(mo!==null&&typeof mo==="object"&&mo.owner===null&&t.mounted===null&&!t.blockedOnMonitor){mo.owner=t;mo.count=1}else if(mo!==null&&typeof mo==="object"&&mo.owner===t)mo.count++;else if(!vm.monitorEnter(t,${top()}))${g.exit(pc, d, EXIT_SUSPEND)}}`);
       break;
     case 0xc3:
-      if (region) throw new NoInline();
+      if (region) throw NO_INLINE;
       emit(`if(${top()}===null)np(${pc});{const mo=${top()}.s;if(mo!==null&&typeof mo==="object"&&mo.owner===t){if(mo.count>1)mo.count--;else if(mo.entry===null&&t.mounted===null){mo.owner=null;mo.count=0}else vm.monitorExit(t,${top()})}else vm.monitorExit(t,${top()})}`);
       break;
     case 0xc4: {
@@ -1151,16 +1159,16 @@ function fuseConcat(g: Gen, b: Body, pc: number): { pieces: string[]; end: numbe
 // An invoke inside a region: the target must be fixed and inlinable itself, or a
 // virtual call to the receiver class seen last here, which deoptimizes on any other.
 function regionInvoke(g: Gen, b: Body, op: number, pc: number, d: number, target: JMethod | undefined, known: boolean): string {
-  if (!target || target.polymorphic || (op === 0xb8 && target.cls.state !== INITIALIZED)) throw new NoInline();
+  if (!target || target.polymorphic || (op === 0xb8 && target.cls.state !== INITIALIZED)) throw NO_INLINE;
   let callee = op === 0xb7 ? g.t.vm.specialTarget(b.m.cls, target) : target;
   let guard: JClass | null = null;
   if (op === 0xb9 || !isFixed(op, callee)) {
     const site = b.m.cache?.[pc];
-    if (!site?.m?.code || site.m.isAbstract || site.m.polymorphic) throw new NoInline();
+    if (!site?.m?.code || site.m.isAbstract || site.m.polymorphic) throw NO_INLINE;
     callee = site.m;
     guard = site.c;
   }
-  if (!callee.code || callee.isAbstract) throw new NoInline();
+  if (!callee.code || callee.isAbstract) throw NO_INLINE;
   const n = target.argSlots;
   const base = d - n;
   const args = Array.from({ length: n }, (_, i) => b.S(base + i));

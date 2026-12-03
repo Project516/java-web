@@ -209,7 +209,24 @@ function imageString(t: JThread, args: any[]): JObject {
   return vm.str(text);
 }
 
+// StringLatin1.equals and compareTo, intrinsics in HotSpot too; bytes compare unsigned.
+function latin1Equals(_t: JThread, [a, b]: JArray[]): number {
+  const x = a.a as Int8Array, y = b.a as Int8Array;
+  if (x.length !== y.length) return 0;
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return 0;
+  return 1;
+}
+
+function latin1CompareTo(_t: JThread, [a, b]: JArray[]): number {
+  const x = a.a as Int8Array, y = b.a as Int8Array;
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return (x[i] & 0xff) - (y[i] & 0xff);
+  return x.length - y.length;
+}
+
 export const intrinsics: Natives = {
+  "java/lang/StringLatin1.equals([B[B)Z": latin1Equals,
+  "java/lang/StringLatin1.compareTo([B[B)I": latin1CompareTo,
   "jdk/internal/jimage/ImageStringsReader.stringFromByteBuffer(Ljava/nio/ByteBuffer;I)Ljava/lang/String;": imageString,
   [`${ASB}.append(Ljava/lang/String;)L${ASB};`]: appendString,
   "java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;": appendString,

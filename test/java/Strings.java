@@ -38,5 +38,9 @@ public class Strings {
         byte[] utf8 = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         System.out.println(utf8.length + " " + new String(utf8, java.nio.charset.StandardCharsets.UTF_8).equals(s));
         System.out.println(String.CASE_INSENSITIVE_ORDER.compare("ABC", "abd"));
+        String[] latin1 = {"", "a", "ab", "abc", "abd", "\u00e9t\u00e9", "\u00e9", "z", "\u00ff", "ab\u0080"};
+        StringBuilder order = new StringBuilder();
+        for (String x : latin1) for (String y : latin1) order.append(x.compareTo(y)).append(x.equals(y) ? "=" : " ");
+        System.out.println(order);
     }
 }
