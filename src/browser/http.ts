@@ -207,6 +207,9 @@ export function imagePart(pack: Pack, path: string, off: number): { image: strin
 
 const BLOCK = 64 << 10;
 
+// the file in a directory on the server that lists it, for list() and stat()
+export const LISTING = "java-web.list";
+
 function encodePath(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
 }
@@ -238,6 +241,8 @@ export class HttpBackend implements Backend {
   private blocks = new Map<string, Map<number, Uint8Array>>();
   // files read in ranges that the server does not have
   private missing = new Set<string>();
+  // directory listings by path, null where the server has none
+  private listings = new Map<string, string[] | null>();
 
   constructor(base: string, pack: Pack = { files: new Map(), index: null, lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map() }) {
     this.base = base.endsWith("/") ? base.slice(0, -1) : base;
@@ -266,25 +271,58 @@ export class HttpBackend implements Backend {
     if (this.stats.has(path)) return this.stats.get(path)!;
     const known = this.cache.get(path);
     let st: Stat | null = null;
+    const slash = path.lastIndexOf("/");
+    const siblings = known || path.endsWith(".class") ? null : this.listing(path.slice(0, slash) || "/");
     if (known) st = { dir: false, size: known.length, mtime: 0 };
-    else if (path.endsWith(".class")) {
+    else if (siblings) {
+      // the listing of the parent says what is there
+      const name = path.slice(slash + 1);
+      if (siblings.includes(name + "/")) st = { dir: true, size: 0, mtime: 0 };
+      else if (siblings.includes(name)) st = this.fileStat(path);
+    } else if (path.endsWith(".class")) {
       const data = this.read(path);
       if (data) st = { dir: false, size: data.length, mtime: 0 };
     } else {
       // HTTP cannot tell us about directories. An extensionless path that is
       // missing, or answered with an HTML page (a server's directory index),
       // is taken to be one, so class folders work on the classpath.
-      const xhr = this.request("HEAD", path);
-      const bare = !path.slice(path.lastIndexOf("/") + 1).includes(".");
-      if (bare && (!xhr || xhr.getResponseHeader("Content-Type")?.startsWith("text/html"))) st = { dir: true, size: 0, mtime: 0 };
-      else if (xhr && compressed(xhr)) {
-        // the length is of the compressed body, so read the file to size it
-        const data = this.read(path);
-        if (data) st = { dir: false, size: data.length, mtime: 0 };
-      } else if (xhr) st = { dir: false, size: Number(xhr.getResponseHeader("Content-Length") ?? 0), mtime: 0 };
+      const bare = !path.slice(slash + 1).includes(".");
+      st = this.fileStat(path, bare);
     }
     this.stats.set(path, st);
     return st;
+  }
+
+  // A file's size from a HEAD request. With bare, a missing path or an HTML
+  // page (a server's directory index) is taken for a directory.
+  private fileStat(path: string, bare = false): Stat | null {
+    const xhr = this.request("HEAD", path);
+    if (bare && (!xhr || xhr.getResponseHeader("Content-Type")?.startsWith("text/html"))) return { dir: true, size: 0, mtime: 0 };
+    if (!xhr) return null;
+    if (compressed(xhr)) {
+      // the length is of the compressed body, so read the file to size it
+      const data = this.read(path);
+      return data && { dir: false, size: data.length, mtime: 0 };
+    }
+    return { dir: false, size: Number(xhr.getResponseHeader("Content-Length") ?? 0), mtime: 0 };
+  }
+
+  // The names in dir from its listing file, LISTING, as `ls -p` writes it:
+  // one per line, directories ending in "/". Null when the server has none.
+  // Only a site with a listing at its root is asked for others, so other
+  // sites see no extra requests.
+  private listing(dir: string): string[] | null {
+    let names = this.listings.get(dir);
+    if (names !== undefined) return names;
+    if (dir !== "/" && this.listing("/") === null) return null;
+    const xhr = this.request("GET", `${dir === "/" ? "" : dir}/${LISTING}`);
+    names = null;
+    if (xhr && !xhr.getResponseHeader("Content-Type")?.startsWith("text/html")) {
+      names = new TextDecoder().decode(xhr.response as ArrayBuffer).split("\n")
+        .map((n) => n.replace(/\r$/, "")).filter((n) => n !== "" && n !== LISTING);
+    }
+    this.listings.set(dir, names);
+    return names;
   }
 
   read(path: string): Uint8Array | null {
@@ -394,7 +432,8 @@ export class HttpBackend implements Backend {
   }
 
   list(path: string): string[] | null {
-    return this.pack.index ? listIndex(this.pack.index, path) : null;
+    if (this.pack.index) return listIndex(this.pack.index, path);
+    return this.listing(path)?.map((n) => (n.endsWith("/") ? n.slice(0, -1) : n)) ?? null;
   }
 }
 
