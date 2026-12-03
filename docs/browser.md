@@ -134,6 +134,31 @@ array argument is a copy; what the native writes to it goes back to Java when it
 returns. Output goes to the element with id `console`, or to the display. `/files/`
 is writable storage, kept in IndexedDB.
 
+## Directories under /app/
+
+HTTP cannot list a directory, so `File.list()` of a directory under `/app/`
+returns null. A path is taken for a directory when its name has no dot and the
+server has no file there, or answers with an HTML page.
+
+A site can publish listings. A file named `java-web.list` in a directory holds
+the names in it, one per line, with `/` after each directory name, as `ls -p`
+prints them. The VM reads listings only when the directory `/app/` maps to has
+one, so a site without listings sees one extra request per page. Then:
+
+- `list()` of a directory returns the names in its listing, without
+  `java-web.list` itself. A directory without a listing still lists as null.
+- In a directory with a listing, a name with `/` is a directory, dots in it or
+  not, and a name the listing lacks is missing without asking the server. A
+  file's size still comes from a `HEAD` request. Class files are fetched
+  directly, listing or not.
+
+A build can write them all at once (add `-A` to `ls` to list names that start
+with a dot):
+
+```sh
+find site -type d -exec sh -c 'ls -p "$1" > "$1/java-web.list"' _ {} \;
+```
+
 ## Memory limit
 
 Without `maxHeap`, a browser page caps only a single array (at 1 GB). A Java
