@@ -59,22 +59,33 @@ function launch(vm: Vm, main: string, suspend: boolean) {
     ? spawn(hotspot("java"), ["-XX:ActiveProcessorCount=2", ...args])
     : spawn(globalThis.process.execPath, ["--max-old-space-size=1536", join(root, "src", "node.ts"), ...args]);
   alive.add(process);
-  let seen = "", taken = 0;
-  const waiting: ((port: number) => void)[] = [];
+  let seen = "", taken = 0, exited = false;
+  const waiting: { resolve: (port: number) => void; reject: (e: Error) => void }[] = [];
   const ports: number[] = [];
   process.stdout!.on("data", (d: Buffer) => {
     seen += d;
     for (const m of [...seen.matchAll(/address: (\d+)/g)].slice(ports.length)) ports.push(Number(m[1]));
-    while (waiting.length && taken < ports.length) waiting.shift()!(ports[taken++]);
+    while (waiting.length && taken < ports.length) waiting.shift()!.resolve(ports[taken++]);
+  });
+  // a program that exits without listening fails the test at once
+  const gone = () => new Error(`${vm} exited before listening: ${seen}`);
+  process.once("exit", () => {
+    exited = true;
+    for (const w of waiting.splice(0)) w.reject(gone());
   });
   return {
     process,
-    port: () => new Promise<number>((resolve) => {
-      waiting.push(resolve);
-      if (taken < ports.length) waiting.shift()!(ports[taken++]);
+    port: () => new Promise<number>((resolve, reject) => {
+      if (taken < ports.length) resolve(ports[taken++]);
+      else if (exited) reject(gone());
+      else waiting.push({ resolve, reject });
     }),
   };
 }
+
+// commands that let the program run, so their output ends when it stops again or ends
+const RESUMES = /^(cont|run|step|next|stepi|step up)$/;
+const STOPPED = /Breakpoint hit|Step completed|Exception occurred|The application exited/;
 
 const PROMPT = /(?:^|\n)(?:(?:> )+|(?:[\w-]+\[\d+\] )+)$|The application exited\n*$/;
 
@@ -90,8 +101,9 @@ class Jdb {
     this.process.stdout!.on("data", (d) => (this.text += d));
     this.process.once("exit", () => (this.done = true));
   }
-  // what jdb printed since the last call, once it has printed its prompt and then stayed quiet
-  settle(): Promise<string[]> {
+  // what jdb printed since the last call, once it has printed its prompt and then stayed
+  // quiet; with stop, also once the program stopped again or exited
+  settle(stop = false): Promise<string[]> {
     return new Promise((resolve) => {
       let last = Date.now(), len = -1;
       const started = Date.now();
@@ -108,14 +120,16 @@ class Jdb {
           return;
         }
         const quiet = Date.now() - last > QUIET;
-        if (quiet && (PROMPT.test(this.text.slice(this.mark)) || this.done)) finish();
+        const since = this.text.slice(this.mark);
+        const stopped = !stop || STOPPED.test(since);
+        if (quiet && ((stopped && PROMPT.test(since)) || this.done)) finish();
         else if (Date.now() - started > 60_000) finish("\n<no prompt>");
       }, 50);
     });
   }
-  async say(command: string): Promise<string[]> {
+  async say(command: string, stop: boolean): Promise<string[]> {
     this.process.stdin!.write(command + "\n");
-    return this.settle();
+    return this.settle(stop);
   }
   end() {
     this.process.stdin!.end();
@@ -124,10 +138,10 @@ class Jdb {
 }
 
 // Runs the commands one at a time and returns the output of each, with the attach first.
-async function converse(jdb: Jdb, commands: string[]): Promise<string[][]> {
+async function converse(jdb: Jdb, script: Script): Promise<string[][]> {
   const out: string[][] = [await jdb.settle()];
-  for (const c of commands) {
-    out.push(await jdb.say(c));
+  for (const [c, , stop] of script) {
+    out.push(await jdb.say(c, stop ?? RESUMES.test(c)));
     const last = out[out.length - 1].join("\n");
     if (last.includes("<no prompt>") || last.includes("The application exited")) break;
   }
@@ -135,9 +149,12 @@ async function converse(jdb: Jdb, commands: string[]): Promise<string[][]> {
 }
 
 // the thread list also names VM threads, and pads its columns to the longest name
-const ours = (out: string[]) => out.filter((l) => /\b(main|worker)\b/.test(l)).map((l) => l.replace(/\)#\d+/, ")#").replace(/\s+/g, " "));
+// and main may or may not have reached join(), so states are left out
+const ours = (out: string[]) => out.filter((l) => /\b(main|worker)\b/.test(l)).map((l) => l.trim().split(/\s+/).slice(0, 2).join(" ").replace(/\)#\d+/, ")#"));
 
-type Script = [string, ((out: string[]) => string[])?][];
+// a command, what to compare of its output, and whether its output ends with a stop
+// (by default, when the command lets the program run)
+type Script = [string, ((out: string[]) => string[])?, boolean?][];
 
 const sorted = (out: string[]) => [...out].sort();
 
@@ -185,10 +202,10 @@ const debugTarget: Script = [
   ["down"],
   ["print v"],
   ["print this.x"],
-  ["next"],
-  ["next"],
   ["clear Target.twice"],
   ["eval this.twice(5)"],
+  ["next"],
+  ["next"],
   ["eval Target.sum(3)"],
   ["eval new Target().name"],
   ["catch IllegalStateException"],
@@ -208,7 +225,7 @@ const debugTarget: Script = [
 // attached while the program runs: stops at a breakpoint, leaves, and attaches again
 const attachToRunning: [Script, Script] = [
   [
-    ["stop in Wait.tick"],
+    ["stop in Wait.tick", undefined, true],
     ["where"],
     ["print Wait.counter > 0"],
     ["next"],
@@ -217,15 +234,15 @@ const attachToRunning: [Script, Script] = [
     ["cont"],
     ["where"],
     ["clear Wait.step"],
-    ["cont"],
+    ["cont", undefined, false],
     ["quit"],
   ],
   [
-    ["stop in Wait.tick"],
+    ["stop in Wait.tick", undefined, true],
     ["where"],
     ["locals"],
     ["clear Wait.tick"],
-    ["cont"],
+    ["cont", undefined, false],
     ["quit"],
   ],
 ];
@@ -239,7 +256,7 @@ test("jdb sees the same on java-web as on HotSpot", { timeout: TIMEOUT }, async 
     const target = launch(vm, "Target", true);
     const jdb = new Jdb(await target.port());
     try {
-      results[vm] = await converse(jdb, debugTarget.map(([c]) => c));
+      results[vm] = await converse(jdb, debugTarget);
     } finally {
       jdb.end();
       target.process.kill("SIGKILL");
@@ -262,11 +279,11 @@ test("jdb attaches to a running program, leaves, and attaches again", { timeout:
     const target = launch(vm, "Wait", false);
     try {
       const first = new Jdb(await target.port());
-      const a = await converse(first, attachToRunning[0].map(([c]) => c));
+      const a = await converse(first, attachToRunning[0]);
       first.end();
       // the VM runs on, and listens again
       const second = new Jdb(await target.port());
-      const b = await converse(second, attachToRunning[1].map(([c]) => c));
+      const b = await converse(second, attachToRunning[1]);
       second.end();
       results[vm] = [...a, ["(second attach)"], ...b];
     } finally {

@@ -103,9 +103,11 @@ export class Debugger {
     } finally {
       f.code = patched;
     }
-    // kept while the instruction waits to run again: a monitor, or class loading or initialization
+    // kept while the instruction waits to run again: a monitor, or class loading or
+    // initialization. A branch back to the same pc ran, so it stops there again.
     const top = t.top;
-    if (!(top === f && f.pc === pc) && !(top instanceof NativeFrame && top.reexec)) this.stopped.delete(f);
+    const waits = top === f && f.pc === pc && t.state !== RUNNABLE;
+    if (!waits && !(top instanceof NativeFrame && top.reexec)) this.stopped.delete(f);
     return budget - 1;
   }
 
