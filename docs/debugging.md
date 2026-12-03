@@ -1,0 +1,46 @@
+# Debugging
+
+java-web serves the Java Debug Wire Protocol, so `jdb`, IDEs and any JDI client
+attach to a program as they do to HotSpot. The agent is in `src/jdwp.ts`.
+
+```sh
+node src/node.ts -agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*:5005 -cp classes Main
+jdb -attach 5005
+```
+
+The same option works on the `java-web` command, and as `jdwp: "transport=..."` in
+the options of `runNode`. The program prints `Listening for transport dt_socket at address: 5005`
+as HotSpot does.
+
+In a page, `cheerpjInit({ jdwp: "transport=dt_socket,server=y,suspend=n,address=5005" })`
+starts the agent in each `cheerpjRunMain` and `cheerpjRunJar` run (not in library mode). The
+agent listens on the VM's loopback, so a debugger reaches it from another VM on the page with
+`sharedLoopback`, or from page code with `javaWebConnect` ([browser.md](browser.md)).
+
+## Options
+
+- `transport=dt_socket` is the only transport.
+- `server=y` listens for a debugger. `server=n` (connect to one) is not supported.
+- `suspend=y` (the default) holds the main thread before it loads the main class until a
+  debugger attaches, and the VM starts suspended. `suspend=n` runs at once. As on HotSpot, only
+  a debugger the VM waited for gets the VM start event.
+- `address=[host:]port`: `*` listens on every interface, no host on loopback only, port 0 picks a port.
+
+The VM accepts one debugger at a time. After it leaves, the VM resumes all threads, drops the
+debugger's breakpoints and requests, and listens again.
+
+## What works
+
+Breakpoints, single steps (into, over, out, by line or instruction, with the class filters
+`jdb` sets), exceptions caught and uncaught, thread start and death, class prepare, VM start
+and death, thread suspension, stack frames and their locals, fields, arrays, strings,
+and calls of methods and constructors in a suspended thread (`jdb`'s `eval`).
+
+Not supported, and reported as such in the capabilities: field watchpoints, method entry and exit
+events, monitor events and monitor information, class redefinition, popping frames, forcing a
+return, instance counts and `server=n`.
+
+Stepping follows HotSpot's agent: a step ends on a new line in the frame it started in, in a
+called method that has line numbers (into), or in the caller when the frame returns.
+A thread that steps, and any method with a breakpoint, runs in the interpreter. The JIT
+stops inlining methods that have breakpoints. Without `-agentlib:jdwp` the VM does no extra work.

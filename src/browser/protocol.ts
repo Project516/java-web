@@ -22,6 +22,8 @@ export interface InitMessage {
   progress: boolean;
   // tell the page about listening ports and connect through it to other pages' VMs
   sharedLoopback: boolean;
+  // -agentlib:jdwp= options for runs
+  jdwp?: string;
 }
 
 export interface RunMessage {

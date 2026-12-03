@@ -257,7 +257,7 @@ function syncBlocks(m: JMethod): Block[] {
   let blocks = blockCache.get(m);
   if (blocks) return blocks;
   blocks = [];
-  const code = m.code!.code;
+  const code = m.code!.original ?? m.code!.code;
   const slotAt = (pc: number, base: number, op: number): [number, number] | null =>
     code[pc] >= base && code[pc] <= base + 3 ? [code[pc] - base, 1] : code[pc] === op ? [code[pc + 1], 2] : null;
   for (const h of m.code!.handlers) {

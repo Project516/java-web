@@ -45,6 +45,8 @@ export interface NodeRunOptions {
   snapshotDir?: string | null;
   /** Save and restore the library VM after its first idle call. */
   warmSnapshot?: boolean;
+  /** The options of `-agentlib:jdwp=`: serve a JDWP debugger from the start. */
+  jdwp?: string;
 }
 
 // A running VM, as startLibrary returns it.
