@@ -330,7 +330,8 @@ class SharedLoopback {
       pages.push(this.member.port2);
     } else {
       this.mine.delete(port);
-      pages.splice(pages.indexOf(this.member.port2), 1);
+      const i = pages.indexOf(this.member.port2);
+      if (i >= 0) pages.splice(i, 1);
     }
     if (pages.length > 0) this.listeners.set(port, pages);
     else this.listeners.delete(port);
