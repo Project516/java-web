@@ -63,6 +63,7 @@ jobs:
             ~/.cache/java-web/dejavu-*
           key: jdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-jdk.sh') }}
       # TestNG and JUnit, which scripts/jtreg/run.ts fetches from Maven Central
+      # when missing; restored from the cache test.yml saves on master
       - uses: actions/cache@v6
         with:
           path: build/jtreg/lib
