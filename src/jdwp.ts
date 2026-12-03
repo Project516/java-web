@@ -460,19 +460,20 @@ class Agent implements DebugEvents {
     this.raw(o.done());
   }
 
-  // The debugger finished its handshake.
+  // The debugger finished its handshake. Only one that the VM waited for gets the
+  // start event, as in HotSpot, which drops events nobody is connected for.
   private connected() {
     const attached = this.attached;
     this.attached = null;
-    attached?.();
-    this.send(this.opts.suspend ? POLICY_ALL : POLICY_NONE, this.main, [{
+    if (!attached) return;
+    attached();
+    this.send(POLICY_ALL, this.main, [{
       kind: EV.VM_START, req: 0, policy: 0, write: (o) => o.u8(this.objectId(this.main.obj!)),
     }]);
   }
 
   // Waits for a debugger, as suspend=y has the VM do before it starts main.
-  waitForDebugger(t: JThread): Promise<void> | null {
-    if (this.shaken) return null;
+  waitForDebugger(): Promise<void> {
     return new Promise((r) => (this.attached = r));
   }
 
@@ -667,7 +668,13 @@ class Agent implements DebugEvents {
     return c.state >= LINKED ? 3 : 0;
   }
 
-  private signatureOf(c: JClass): string { return c.desc; }
+  // a hidden class's name ends in /0x..., which a signature spells .0x...
+  private signatureOf(c: JClass): string {
+    const d = c.desc;
+    if (!c.hidden) return d;
+    const at = d.lastIndexOf("/");
+    return `${d.slice(0, at)}.${d.slice(at + 1)}`;
+  }
 
   private genericOf(c: JClass): string {
     const raw = c.cf?.attrs.get("Signature");
@@ -1335,9 +1342,13 @@ class Agent implements DebugEvents {
     const variables = (generic: boolean) => (i: In) => {
       const m = code(i);
       const raw = m.code?.localVars;
-      if (!raw) fail(E.ABSENT_INFORMATION);
+      // as JVMTI: a method with no table has an empty one when another method of its class has one
+      if (!raw) {
+        if (!m.cls.methods.some((x) => x.code?.localVars)) fail(E.ABSENT_INFORMATION);
+        return new Out().u4(m.argSlots).u4(0);
+      }
       const cp = m.cls.cf!.cp;
-      const n = (raw![0] << 8) | raw![1];
+      const n = (raw[0] << 8) | raw[1];
       const o = new Out().u4(m.argSlots).u4(n);
       for (let k = 0, p = 2; k < n; k++, p += 10) {
         const u2 = (at: number) => (raw![at] << 8) | raw![at + 1];
@@ -1642,6 +1653,5 @@ export function* startJdwp(vm: JVM, t: JThread, spec: string): NativeGen {
     vm.halt(e.exit);
     return;
   }
-  const wait = agent.waitForDebugger(t);
-  if (wait && agent.opts.suspend) yield t.block(wait);
+  if (agent.opts.suspend) yield t.block(agent.waitForDebugger());
 }
