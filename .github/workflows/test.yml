@@ -39,6 +39,26 @@ jobs:
       - run: pnpm build
       - name: Node entry on the built dist/
         run: node --expose-gc --test test/image.test.ts
+      # Saves the TestNG and JUnit jars of the OpenJDK tests on master. Pull
+      # requests run those tests in jtreg.yml, whose cache step restores this
+      # key from master, so their shards need not fetch the jars themselves.
+      - if: github.event_name == 'push'
+        id: jtreg-lib
+        uses: actions/cache/restore@v6
+        with:
+          path: build/jtreg/lib
+          key: jtreg-lib-${{ hashFiles('scripts/jtreg/run.ts') }}
+      # Maven Central being down must not fail master's own checks
+      - if: github.event_name == 'push' && steps.jtreg-lib.outputs.cache-hit != 'true'
+        id: fetch-frameworks
+        continue-on-error: true
+        run: node scripts/jtreg/run.ts --fetch-frameworks
+      # only complete downloads, so a failed one does not take the key
+      - if: steps.fetch-frameworks.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: build/jtreg/lib
+          key: jtreg-lib-${{ hashFiles('scripts/jtreg/run.ts') }}
 
   # master only takes up-to-date pull requests, so this already ran on the merged code
   jtreg:
