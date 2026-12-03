@@ -213,8 +213,7 @@ export class JThread {
     // filled without holes, which would make V8 store it as a dictionary
     while (this.pool.length <= d) this.pool.push(this.pooled(m, this.pool.length));
     const f = this.pool[d] ?? (this.pool[d] = this.pooled(m, d));
-    // every field, since a call that a JS error (such as a JS stack overflow)
-    // cut short can leave its frame here spilled or no longer direct
+    // every field, since a frame can come back to the pool with its locals spilled
     f.m = m;
     f.code = m.code!.code;
     f.pc = 0;
