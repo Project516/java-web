@@ -187,6 +187,8 @@ export class JVM {
   private exitResolve!: (code: number) => void;
   readonly exited: Promise<number>;
   readonly startTime = Date.now();
+  // what run() started, for the command line ProcessHandle reports
+  launch: { mode: number; what: string; args: string[] } | null = null;
   // System properties from the embedder, merged into vmProperties
   readonly props: Map<string, string>;
   // per-VM state natives keep (open files, etc.)
@@ -1247,6 +1249,7 @@ export class JVM {
   // Starts the VM and runs a main class (mode LM_CLASS) or jar (LM_JAR).
   // Resolves to the exit code.
   run(mode: number, what: string, args: string[]): Promise<number> {
+    this.launch = { mode, what, args };
     // as the java launcher sets it
     if (!this.props.has("sun.java.command")) this.props.set("sun.java.command", [what, ...args].join(" "));
     const t = new JThread(this);
