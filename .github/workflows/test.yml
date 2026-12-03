@@ -34,6 +34,15 @@ jobs:
           key: jdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-jdk.sh') }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm jdk
+      # TestNG and JUnit for the OpenJDK tests, cached from master, where every
+      # pull request's shards can restore them instead of each fetching them
+      - if: github.event_name == 'push'
+        uses: actions/cache@v6
+        with:
+          path: build/jtreg/lib
+          key: jtreg-lib-${{ hashFiles('scripts/jtreg/run.ts') }}
+      - if: github.event_name == 'push'
+        run: node scripts/jtreg/run.ts --fetch-frameworks
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build

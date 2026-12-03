@@ -3,6 +3,7 @@
 //   node scripts/jtreg/run.ts <jdk-source-checkout> [dir or file filters...]
 //        [--jobs 1] [--timeout 120] [--rerun] [--only-passing] [--shard 1/4] [--vm path/to/node.ts] [--cool 75]
 //        [--locale-data] [--library-dirs] [--coverage dir]
+//   node scripts/jtreg/run.ts --fetch-frameworks
 //
 // Each test is compiled the way jtreg does it, run on HotSpot first (only
 // tests that pass there count), then on java-web in a child process.
@@ -15,6 +16,7 @@
 // writes, for each test that passes on java-web, the blocks of the VM's code it
 // ran to <dir>/<test>.txt, for scripts/jtreg/prune.ts; with --only-passing it
 // runs the tests in test/jtreg/redundant.txt too. Those stay out of passing.txt.
+// --fetch-frameworks only fetches TestNG and JUnit into build/jtreg/lib, for a CI cache.
 
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
@@ -55,6 +57,7 @@ const onlyPassing = has("--only-passing");
 // --locale-data runs every test with the locale data, to find the tests that need it
 const localeData = has("--locale-data");
 const printLibraryDirs = has("--library-dirs");
+const fetchOnly = has("--fetch-frameworks");
 const coverageDir = flag("--coverage", "");
 const coverage = coverageDir && resolve(coverageDir);
 if (coverage) mkdirSync(coverage, { recursive: true });
@@ -67,7 +70,7 @@ if (!Number.isInteger(shardK) || !Number.isInteger(shardN) || shardK < 1 || shar
 const vm = resolve(flag("--vm", join(root, "src", "node.ts")));
 const src = resolve(argv.shift() ?? "");
 const testRoot = join(src, "test", "jdk");
-if (!existsSync(testRoot)) {
+if (!fetchOnly && !existsSync(testRoot)) {
   console.error("usage: node scripts/jtreg/run.ts <jdk-source-checkout> [filters...]");
   process.exit(2);
 }
@@ -368,6 +371,11 @@ async function fetchFrameworks(): Promise<string[]> {
   const r = spawnSync(hotspot("javac"), ["-d", runnerDir, "-cp", jars.join(":"), join(import.meta.dirname, "TestRunner.java")], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(r.stderr);
   return [...jars, runnerDir];
+}
+
+if (fetchOnly) {
+  await frameworkPath();
+  process.exit(0);
 }
 
 // ---- compile and run --------------------------------------------------------
