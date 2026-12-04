@@ -131,6 +131,8 @@ function compile(t: JThread, m: JMethod) {
 // Called by compiled code each time it falls back to the interpreter for an
 // instruction; methods that keep doing it are recompiled later, once their
 // constant pool entries are resolved.
+const f64 = new Float64Array(1), i64 = new BigInt64Array(f64.buffer);
+const f32 = new Float32Array(1), i32 = new Int32Array(f32.buffer);
 const stats = typeof process !== "undefined" && process.env?.JW_JIT_STATS ? new Map<string, number>() : null;
 let regionCount = 0, deoptCount = 0, loopCount = 0;
 if (stats) process.on("exit", () => {
@@ -381,6 +383,10 @@ const runtime = {
     if (v <= -9223372036854775808) return LONG_MIN;
     return BigInt(Math.trunc(v));
   },
+  dbits(v: number) { f64[0] = v; return i64[0]; },
+  bitsd(v: bigint) { i64[0] = v; return f64[0]; },
+  fbits(v: number) { f32[0] = v; return i32[0]; },
+  bitsf(v: number) { i32[0] = v; return f32[0]; },
   fcmp(a: number, b: number, nan: number) { return a > b ? 1 : a < b ? -1 : a === b ? 0 : nan; },
   lcmp(a: bigint, b: bigint) { return a > b ? 1 : a < b ? -1 : 0; },
   // cell: the inline cache, [receiver class, method, method key, registered by pin]
@@ -1435,7 +1441,21 @@ function leafExpr(m: JMethod): ((args: string[]) => string) | null {
   }
 }
 
+// natives HotSpot intrinsifies that cannot throw or call back, as JS expressions
+const PURE: Record<string, (args: string[]) => string> = {
+  "java/lang/Math.abs(D)D": (a) => `Math.abs(${a[0]})`,
+  "java/lang/Math.abs(F)F": (a) => `Math.abs(${a[0]})`,
+  "java/lang/Double.doubleToRawLongBits(D)J": (a) => `rt.dbits(${a[0]})`,
+  "java/lang/Double.longBitsToDouble(J)D": (a) => `rt.bitsd(${a[0]})`,
+  "java/lang/Float.floatToRawIntBits(F)I": (a) => `rt.fbits(${a[0]})`,
+  "java/lang/Float.intBitsToFloat(I)F": (a) => `rt.bitsf(${a[0]})`,
+};
+
 function trivialBody(m: JMethod): Trivial | null {
+  if (m.isNative) {
+    const build = m.cls.loader === null ? PURE[`${m.cls.name}.${m.key}`] : undefined;
+    return build ? { kind: "expr", build } : null;
+  }
   if (!m.code || m.isSynchronized || m.isAbstract || !inlinable(m)) return null;
   const c = m.code.code;
   const field = () => m.cls.rcp[(c[2] << 8) | c[3]] as JField | undefined;

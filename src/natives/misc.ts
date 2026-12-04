@@ -199,6 +199,9 @@ for (const [name, k, desc] of [["Int", "I", "I"], ["Long", "J", "J"], ["Referenc
 export const intrinsics: Natives = {
   [`${U}compareAndExchangeByte(Ljava/lang/Object;JBB)B`]: (t, [, o, off, e, v]) => cas(t, o, off, "B", e, v),
   [`${U}compareAndExchangeShort(Ljava/lang/Object;JSS)S`]: (t, [, o, off, e, v]) => cas(t, o, off, "S", e, v),
+  // as bytecode, they go through the BigInt of the value's bits
+  "java/lang/Math.abs(D)D": (_t, [v]) => Math.abs(v),
+  "java/lang/Math.abs(F)F": (_t, [v]) => Math.abs(v),
 };
 
 // The ordered accessors and read-modify-write methods that Unsafe builds from
