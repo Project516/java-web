@@ -32,6 +32,13 @@ jobs:
             ~/.cache/java-web/jdk-*
             ~/.cache/java-web/dejavu-*
           key: jdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-jdk.sh') }}
+      # the image pnpm jdk builds, which it keeps while its inputs are unchanged
+      - uses: actions/cache@v6
+        with:
+          path: |
+            build/jdk
+            build/jdk.inputs
+          key: image-${{ hashFiles('scripts/build-jdk.sh', 'scripts/*.java', 'scripts/tls/**') }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm jdk
       - run: pnpm typecheck

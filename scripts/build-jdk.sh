@@ -48,6 +48,16 @@ JAVA_HOME=$(jdk_home "$host")
 mkdir -p build
 ln -sfn "$JAVA_HOME" build/hotspot
 
+# An image built from the same inputs is kept
+stamp=build/jdk.inputs
+inputs=$(cat "$0" scripts/*.java $(find scripts/tls -type f | LC_ALL=C sort) <(echo "$modules") |
+  (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1)
+if [ -f "$out/lib/image.sha256" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$inputs" ]; then
+  echo "$out is up to date"
+  exit 0
+fi
+rm -f "$stamp"
+
 # The image comes from the Linux x64 JDK on every host, since the natives are
 # the Linux ones. Extract its modules for jlink and restore their original
 # contents before linking.
@@ -152,3 +162,4 @@ process.stdout.write(h.digest("hex") + "\n");
 mv "$out/lib/image.sha256.tmp" "$out/lib/image.sha256"
 
 echo "built $out ($(du -sh "$out" | cut -f1)) with $modules from JDK $release"
+echo "$inputs" > "$stamp"
