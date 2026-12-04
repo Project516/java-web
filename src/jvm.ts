@@ -497,7 +497,7 @@ export class JVM {
   classRef(t: JThread, cls: JClass, idx: number): JClass | undefined {
     const name = className(cls.cf!.cp, idx);
     // hidden classes are not registered, so their self references resolve here
-    const c = name === cls.cf!.name || name === cls.cf!.renamedFrom ? cls : this.resolveClass(t, cls.loader, name);
+    const c = name === cls.cf!.name || name === cls.cf!.renamedFrom ? cls.viewOf ?? cls : this.resolveClass(t, cls.loader, name);
     if (c) cls.rcp[idx] = c;
     return c;
   }

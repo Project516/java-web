@@ -5,7 +5,7 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,6 +18,21 @@ const src = join(root, "test", "jdi");
 const classes = join(root, "build", "test-jdi");
 mkdirSync(classes, { recursive: true });
 execFileSync(hotspot("javac"), ["-g", "-d", classes, ...readdirSync(src).filter((f) => f.endsWith(".java")).map((f) => join(src, f))]);
+
+// new versions of Hot for the hot code replace session, each in a directory of its own
+const versions = join(root, "build", "test-jdi-hot");
+const HOT = readFileSync(join(src, "Hot.java"), "utf8");
+for (const [version, edit] of Object.entries({
+  field: (s: string) => s.replace("public class Hot {", "public class Hot {\n  static int added;"),
+  method: (s: string) => s.replace("public class Hot {", "public class Hot {\n  static int added() { return 0; }"),
+  body: (s: string) => s.replace("n + 1", "n * 10"),
+  both: (s: string) => s.replace("n + 1", "n * 100").replace("return value(n);", "return value(n) + 1000;"),
+})) {
+  const dir = join(versions, version);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "Hot.java"), edit(HOT));
+  execFileSync(hotspot("javac"), ["-g", "-d", dir, join(dir, "Hot.java")]);
+}
 
 const TIMEOUT = 10 * 60_000;
 const AGENT = "transport=dt_socket,server=y,suspend=y,address=127.0.0.1:5005";
@@ -124,5 +139,9 @@ for (const jdi of ["jdk", "eclipse"]) {
 
   test(`restart frame as java-debug does it, with the ${jdi} JDI, as on HotSpot`, { timeout: TIMEOUT }, async () => {
     await sameAsHotSpot("Frames", "Restart", (port) => [jdi, port], await cp());
+  });
+
+  test(`hot code replace as java-debug does it, with the ${jdi} JDI, as on HotSpot`, { timeout: TIMEOUT }, async () => {
+    await sameAsHotSpot("Hot", "Hcr", (port) => [jdi, port, versions], await cp());
   });
 }

@@ -446,7 +446,6 @@ test("the commands jdb does not send work on the wire", { timeout: TIMEOUT }, as
     assert.match(r.str(), /^Java Debug Wire Protocol \(Reference Implementation\) version 25\.0/);
     assert.equal(r.u4(), 25);
     assert.equal((await w.send(1, 21)).error, 99);
-    assert.equal((await w.send(1, 18)).error, 99);
     assert.equal((await w.send(2, 16, new Pack().u8(0))).error, 99);
     assert.equal((await w.send(2, 1, new Pack().u8(0))).error, 21);
 

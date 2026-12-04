@@ -702,7 +702,7 @@ function findHandler(vm: JVM, f: Frame, exc: JObject): number {
     const cls = f.m.cls;
     const name = vm.cpClassName(cls, h.catchType);
     const self = name === cls.cf?.name || name === cls.cf?.renamedFrom;
-    const target = cls.rcp[h.catchType] ?? (self ? cls : vm.findLoaded(cls.loader, name) ?? (cls.loader === null ? vm.loadBoot(name) : null));
+    const target = cls.rcp[h.catchType] ?? (self ? cls.viewOf ?? cls : vm.findLoaded(cls.loader, name) ?? (cls.loader === null ? vm.loadBoot(name) : null));
     if (!target) return -i - 2;
     cls.rcp[h.catchType] = target;
     if (exc.cls.isSubclassOf(target)) return h.handler;
@@ -720,7 +720,7 @@ function* resolveHandler(t: JThread, f: Frame, exc: JObject, start: number): Nat
       try {
         const name = t.vm.cpClassName(cls, h.catchType);
         const self = name === cls.cf?.name || name === cls.cf?.renamedFrom;
-        const target = cls.rcp[h.catchType] ?? (self ? cls : yield* t.vm.loadClassGen(t, cls.loader, name));
+        const target = cls.rcp[h.catchType] ?? (self ? cls.viewOf ?? cls : yield* t.vm.loadClassGen(t, cls.loader, name));
         cls.rcp[h.catchType] = target;
         if (!exc.cls.isSubclassOf(target)) continue;
       } catch (e) {

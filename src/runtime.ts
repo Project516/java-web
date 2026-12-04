@@ -96,6 +96,10 @@ export class JField {
     return typeof a === "number" ? this.attrsRaw = memberAttrs(this.cls.cf!.cp, a) : a;
   }
   get isStatic() { return (this.access & ACC_STATIC) !== 0; }
+  // takes the attributes of the field in a redefined class (src/redefine.ts)
+  redefine(m: Member) {
+    this.attrsRaw = m.attrs;
+  }
 }
 
 export type NativeFn = (t: JThread, args: any[]) => any;
@@ -162,6 +166,17 @@ export class JMethod {
   get attrs(): Map<string, Uint8Array> {
     const a = this.attrsRaw;
     return typeof a === "number" ? this.attrsRaw = memberAttrs(this.cls.cf!.cp, a) : a;
+  }
+  // takes the body of the method in a redefined class (src/redefine.ts), and starts over in the interpreter
+  redefine(m: Member) {
+    (this as { code: Code | null }).code = m.code;
+    this.attrsRaw = m.attrs;
+    this.jit = null;
+    this.hot = 0;
+    this.fallbacks = 0;
+    this.recompiles = 0;
+    this.noJit = false;
+    this.cache = null;
   }
   toString() { return `${this.cls.name}.${this.name}${this.desc}`; }
   lineAt(pc: number): number {
@@ -581,12 +596,22 @@ export class JClass {
   // values of ldc constants, by constant pool index
   ldc: any[] = [];
   private supers: Set<JClass> | null = null;
+  // set on the view of a class that versions of its redefined methods run with: the class it shows (src/redefine.ts)
+  declare viewOf?: JClass;
   constructor(name: string, loader: JObject | null, cf: ClassFile | null, access: number) {
     this.name = name;
     this.loader = loader;
     this.cf = cf;
     this.access = access;
     this.unloadable = dropsWithLoader(loader);
+  }
+
+  // takes a new version of the class file, whose constants resolve again (src/redefine.ts)
+  redefine(cf: ClassFile, bytes: Uint8Array) {
+    (this as { cf: ClassFile | null }).cf = cf;
+    this.rcp = [];
+    this.ldc = [];
+    if (this.bytes) this.bytes = bytes;
   }
 
   get isInterface() { return (this.access & ACC_INTERFACE) !== 0; }
