@@ -1,21 +1,26 @@
 // What a debugger agent needs from the VM, as JVMTI gives it to HotSpot's
-// JDWP agent: breakpoints, single steps, thread suspension, events, frames
-// and method invocation in a suspended thread. src/jdwp.ts speaks JDWP over it.
+// JDWP agent: breakpoints, field watches, single steps, thread suspension,
+// events, frames and method invocation in a suspended thread. src/jdwp.ts
+// speaks JDWP over it.
 //
 // A breakpoint replaces its instruction's opcode with 0xca (the JVM spec's
 // reserved breakpoint opcode) in the method's own copy of its bytecode, so
-// methods without breakpoints run as before. A method with a breakpoint runs
-// in the interpreter, and compiled code that inlined it is dropped. A thread
-// that steps runs every frame in the interpreter, one instruction at a time.
+// methods without breakpoints run as before. A field watch patches the same
+// way every getfield, putfield, getstatic and putstatic whose constant names a
+// field of the watched field's name and type, and checks the resolved field
+// when the instruction runs. A method with a patched instruction runs in the
+// interpreter, and compiled code that inlined it is dropped. A thread that
+// steps runs every frame in the interpreter, one instruction at a time.
 // Threads stop between scheduler turns, when compiled code has spilled its
 // state into ordinary frames, so a suspended thread's frames hold its locals.
 
 import { Frame, JavaThrow, NativeFrame, RUNNABLE } from "./thread.ts";
 import type { AnyFrame, JThread, NativeGen } from "./thread.ts";
-import type { JClass, JMethod, JObject } from "./runtime.ts";
+import type { JClass, JField, JMethod, JObject } from "./runtime.ts";
 import { INITIALIZED, sched } from "./runtime.ts";
 import type { JVM } from "./jvm.ts";
-import { dropInlined, hooks } from "./jit.ts";
+import { Tag, cpA, cpB, cpTag, utf8 } from "./classfile.ts";
+import { dropInlined, hooks, insnLength } from "./jit.ts";
 
 export const BREAKPOINT = 0xca;
 
@@ -25,6 +30,10 @@ export interface DebugEvents {
   breakpoint(t: JThread, f: Frame): boolean;
   // before each instruction of a stepping thread, in f, its top frame
   step(t: JThread, f: Frame): boolean;
+  // t is about to read field of obj (null for a static field) in f, its top frame
+  fieldAccess(t: JThread, f: Frame, field: JField, obj: JObject | null): boolean;
+  // t is about to write value into field of obj
+  fieldModification(t: JThread, f: Frame, field: JField, obj: JObject | null, value: any): boolean;
   // exc is thrown and about to unwind t's stack from its top frame
   exception(t: JThread, exc: JObject): boolean;
   // c is defined, by t when a Java thread runs
@@ -37,12 +46,21 @@ export interface DebugEvents {
 export class Debugger {
   readonly vm: JVM;
   readonly events: DebugEvents;
-  // breakpoint pcs by method
+  // patched pcs by method, for breakpoints and field watch sites
+  private readonly patched = new Map<JMethod, Set<number>>();
   private readonly bps = new Map<JMethod, Set<number>>();
-  // whether a method was kept from the JIT before its first breakpoint
+  // the get and put instructions whose constant may name a watched field
+  private sites = new Map<JMethod, Set<number>>();
+  // watched fields, with the number of watches on each
+  private readonly access = new Map<JField, number>();
+  private readonly modify = new Map<JField, number>();
+  // name and type of watched fields, with 1 when read and 2 when written are watched
+  private keys = new Map<string, number>();
+  // whether a method was kept from the JIT before its first patch
   private readonly noJit = new Map<JMethod, boolean>();
-  // the pc a frame stopped at a breakpoint, until the instruction there runs
+  // the pc a frame stopped at a breakpoint, and reported a field event at, until the instruction there runs
   private readonly stopped = new WeakMap<Frame, number>();
+  private readonly watched = new WeakMap<Frame, number>();
   // bumped when the agent lets go of every thread, so invocations that end later restore nothing
   private epoch = 0;
 
@@ -51,16 +69,13 @@ export class Debugger {
     this.events = events;
   }
 
-  // ---- breakpoints ----------------------------------------------------------
+  // ---- patches ----------------------------------------------------------------
 
-  // Native and abstract methods have no bytecode, so no breakpoints; the agent
-  // refuses such locations with INVALID_LOCATION before it gets here.
-  setBreakpoint(m: JMethod, pc: number) {
-    const code = m.code;
-    if (code === null || pc >= code.code.length) return;
-    let pcs = this.bps.get(m);
+  private patch(m: JMethod, pc: number) {
+    const code = m.code!;
+    let pcs = this.patched.get(m);
     if (!pcs) {
-      this.bps.set(m, (pcs = new Set()));
+      this.patched.set(m, (pcs = new Set()));
       this.noJit.set(m, m.noJit);
       m.noJit = true;
       m.jit = null;
@@ -74,33 +89,60 @@ export class Debugger {
     code.code[pc] = BREAKPOINT;
   }
 
-  clearBreakpoint(m: JMethod, pc: number) {
-    const pcs = this.bps.get(m);
+  // restores the instruction at pc once no breakpoint or watch needs it
+  private unpatch(m: JMethod, pc: number) {
+    if (this.bps.get(m)?.has(pc) || this.sites.get(m)?.has(pc)) return;
+    const pcs = this.patched.get(m);
     if (!pcs?.delete(pc)) return;
     const code = m.code!;
     code.code[pc] = code.original![pc];
     code.breakpoints = pcs.size;
     if (pcs.size > 0) return;
-    this.bps.delete(m);
+    this.patched.delete(m);
     m.noJit = this.noJit.get(m)!;
     this.noJit.delete(m);
+  }
+
+  // ---- breakpoints ----------------------------------------------------------
+
+  // Native and abstract methods have no bytecode, so no breakpoints; the agent
+  // refuses such locations with INVALID_LOCATION before it gets here.
+  setBreakpoint(m: JMethod, pc: number) {
+    const code = m.code;
+    if (code === null || pc >= code.code.length) return;
+    addPc(this.bps, m, pc);
+    this.patch(m, pc);
+  }
+
+  clearBreakpoint(m: JMethod, pc: number) {
+    const pcs = this.bps.get(m);
+    if (!pcs?.delete(pc)) return;
+    if (pcs.size === 0) this.bps.delete(m);
+    this.unpatch(m, pc);
   }
 
   clearAllBreakpoints() {
     for (const [m, pcs] of [...this.bps]) for (const pc of [...pcs]) this.clearBreakpoint(m, pc);
   }
 
-  // The interpreter met a breakpoint at f.pc. Reports it unless this is the
-  // same frame and pc it stopped at last, then runs the original instruction.
-  // Returns what is left of budget.
+  // The interpreter met a patched instruction at f.pc. Reports a breakpoint
+  // there, then a field event, each unless this frame reported it at this pc
+  // last, then runs the original instruction. Returns what is left of budget.
   atBreakpoint(t: JThread, f: Frame, budget: number): number {
-    const pc = f.pc;
+    const m = f.m, pc = f.pc;
     if (this.stopped.get(f) !== pc) {
       this.stopped.set(f, pc);
-      if (this.events.breakpoint(t, f)) return 0;
+      if (this.bps.get(m)?.has(pc) && this.events.breakpoint(t, f)) return 0;
+    }
+    if (this.watched.get(f) !== pc && this.sites.get(m)?.has(pc)) {
+      const r = this.fieldEvent(t, f);
+      // the field is resolved or its class initialized first; the instruction comes again
+      if (r === null) return budget;
+      this.watched.set(f, pc);
+      if (r) return 0;
     }
     const patched = f.code;
-    f.code = f.m.code!.original!;
+    f.code = m.code!.original!;
     try {
       hooks.interpret(t, f, 1);
     } finally {
@@ -110,7 +152,10 @@ export class Debugger {
     // initialization. A branch back to the same pc ran, so it stops there again.
     const top = t.top;
     const waits = top === f && f.pc === pc && t.state !== RUNNABLE;
-    if (!waits && !(top instanceof NativeFrame && top.reexec)) this.stopped.delete(f);
+    if (!waits && !(top instanceof NativeFrame && top.reexec)) {
+      this.stopped.delete(f);
+      this.watched.delete(f);
+    }
     return budget - 1;
   }
 
@@ -121,6 +166,79 @@ export class Debugger {
 
   hasBreakpoint(m: JMethod, pc: number): boolean {
     return this.bps.get(m)?.has(pc) ?? false;
+  }
+
+  // ---- field watches ----------------------------------------------------------
+
+  // Adds a watch on reads or writes of field, or removes one. classes are the loaded classes, whose
+  // field instructions are patched again when the set of watched fields changes.
+  watchField(field: JField, write: boolean, on: boolean, classes: Iterable<JClass>) {
+    const counts = write ? this.modify : this.access;
+    const had = counts.has(field);
+    const n = (counts.get(field) ?? 0) + (on ? 1 : -1);
+    if (n > 0) counts.set(field, n);
+    else counts.delete(field);
+    if (counts.has(field) === had) return;
+    this.keys = new Map();
+    for (const [fields, bit] of [[this.access, 1], [this.modify, 2]] as const) {
+      for (const f of fields.keys()) {
+        const k = `${f.name}:${f.desc}`;
+        this.keys.set(k, (this.keys.get(k) ?? 0) | bit);
+      }
+    }
+    const old = this.sites;
+    this.sites = new Map();
+    for (const c of classes) this.scan(c);
+    for (const [m, pcs] of old) for (const pc of pcs) this.unpatch(m, pc);
+  }
+
+  // c is defined: patches its watch sites
+  prepared(c: JClass) {
+    if (this.keys.size > 0) this.scan(c);
+  }
+
+  // Patches the field instructions of c whose constant names a field with the name and type of a watched one.
+  private scan(c: JClass) {
+    const cp = c.cf?.cp;
+    if (!cp) return;
+    const refs = new Map<number, number>();
+    for (let i = 1; i < cp.length; i++) {
+      if (cpTag(cp, i) !== Tag.Fieldref) continue;
+      const nat = cpB(cp, i);
+      const bits = this.keys.get(`${utf8(cp, cpA(cp, nat))}:${utf8(cp, cpB(cp, nat))}`);
+      if (bits) refs.set(i, bits);
+    }
+    if (refs.size === 0) return;
+    for (const m of c.methods) {
+      const code = m.code;
+      if (!code) continue;
+      const b = code.original ?? code.code;
+      for (let pc = 0; pc < b.length; pc += insnLength(b, pc)) {
+        const op = b[pc];
+        if (op < 0xb2 || op > 0xb5) continue;
+        const bits = refs.get((b[pc + 1] << 8) | b[pc + 2]) ?? 0;
+        if ((bits & (op === 0xb3 || op === 0xb5 ? 2 : 1)) === 0) continue;
+        addPc(this.sites, m, pc);
+        this.patch(m, pc);
+      }
+    }
+  }
+
+  // The field instruction at f.pc is about to run: reports it when the field it resolves to is watched,
+  // as the interpreter would, after resolution and the class's initialization. Null when those
+  // must run first, true when the agent stopped t.
+  private fieldEvent(t: JThread, f: Frame): boolean | null {
+    const b = f.m.code!.original!, op = b[f.pc];
+    const cls = f.m.cls, idx = (b[f.pc + 1] << 8) | b[f.pc + 2];
+    const field: JField | undefined = cls.rcp[idx] ?? this.vm.fieldRef(t, cls, idx);
+    if (field === undefined) return null;
+    const write = op === 0xb3 || op === 0xb5, isStatic = op === 0xb2 || op === 0xb3;
+    if (!(write ? this.modify : this.access).has(field)) return false;
+    if (isStatic && field.cls.state !== INITIALIZED && !this.vm.initialize(t, field.cls)) return null;
+    // the value to write, after the object for a putfield
+    const at = f.sp - (write ? (field.wide ? 2 : 1) : 0);
+    const obj = isStatic ? null : f.stack[at - 1];
+    return write ? this.events.fieldModification(t, f, field, obj, f.stack[at]) : this.events.fieldAccess(t, f, field, obj);
   }
 
   // ---- suspension -----------------------------------------------------------
@@ -225,6 +343,12 @@ function* call(vm: JVM, t: JThread, m: JMethod, args: any[], done: (value: any, 
     exc = e.obj;
   }
   done(value, exc);
+}
+
+function addPc(map: Map<JMethod, Set<number>>, m: JMethod, pc: number) {
+  let pcs = map.get(m);
+  if (!pcs) map.set(m, (pcs = new Set()));
+  pcs.add(pc);
 }
 
 function isNamed(c: JClass | null, name: string): boolean {
