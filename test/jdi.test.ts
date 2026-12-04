@@ -121,4 +121,8 @@ for (const jdi of ["jdk", "eclipse"]) {
   test(`data breakpoints as java-debug sets them, with the ${jdi} JDI, as on HotSpot`, { timeout: TIMEOUT }, async () => {
     await sameAsHotSpot("Points", "Watch", (port) => [jdi, port], await cp());
   });
+
+  test(`restart frame as java-debug does it, with the ${jdi} JDI, as on HotSpot`, { timeout: TIMEOUT }, async () => {
+    await sameAsHotSpot("Frames", "Restart", (port) => [jdi, port], await cp());
+  });
 }

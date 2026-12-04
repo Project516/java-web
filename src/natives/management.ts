@@ -248,13 +248,14 @@ interface Block {
   slot: number;
 }
 
-const blockCache = new WeakMap<JMethod, Block[]>();
+// by bytecode, which a redefined method replaces
+const blockCache = new WeakMap<object, Block[]>();
 
 // The synchronized blocks of a method, as compilers emit them: a catch-any
 // handler that starts with "astore; aload slot; monitorexit", where slot holds
 // the lock object from the monitorenter until the monitorexit.
-function syncBlocks(m: JMethod): Block[] {
-  let blocks = blockCache.get(m);
+export function syncBlocks(m: JMethod): Block[] {
+  let blocks = blockCache.get(m.code!);
   if (blocks) return blocks;
   blocks = [];
   const code = m.code!.original ?? m.code!.code;
@@ -267,7 +268,7 @@ function syncBlocks(m: JMethod): Block[] {
     if (!load || code[h.handler + store![1] + load[1]] !== 0xc3) continue;
     blocks.push({ start: h.start, end: h.end, slot: load[0] });
   }
-  blockCache.set(m, blocks);
+  blockCache.set(m.code!, blocks);
   return blocks;
 }
 
