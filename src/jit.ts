@@ -18,9 +18,9 @@
 import { cpB, cpTag, cpValue, Tag, utf8 } from "./classfile.ts";
 import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf, evalBlocked } from "./runtime.ts";
 import { memberTarget } from "./natives/invoke.ts";
-import { unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
+import { WIDTH, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
 import { concatStrings } from "./natives/strings.ts";
-import { WIDTH } from "./natives/misc.ts";
+import { arraycopy } from "./natives/lang.ts";
 import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./thread.ts";
 import type { JThread } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
@@ -143,6 +143,7 @@ function compile(t: JThread, m: JMethod) {
 // Called by compiled code each time it falls back to the interpreter for an
 // instruction; methods that keep doing it are recompiled later, once their
 // constant pool entries are resolved.
+const ARRAYCOPY = "java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V";
 const f64 = new Float64Array(1), i64 = new BigInt64Array(f64.buffer);
 const f32 = new Float32Array(1), i32 = new Int32Array(f32.buffer);
 const stats = typeof process !== "undefined" && process.env?.JW_JIT_STATS ? new Map<string, number>() : null;
@@ -400,6 +401,17 @@ const runtime = {
   ucas: unsafeCas,
   uswap: unsafeSwap,
   uadd: unsafeAdd,
+  arraycopy(t: JThread, s: JObject | null, sp: number, d: JObject | null, dp: number, n: number, pc: number) {
+    try {
+      arraycopy(t, s, sp, d, dp, n);
+    } catch (e) {
+      if (e instanceof PendingThrow) {
+        e.native ??= t.vm.findLoaded(null, "java/lang/System")!.methodMap.get(ARRAYCOPY.slice(17))!;
+        e.pc = pc;
+      }
+      throw e;
+    }
+  },
   dbits(v: number) { f64[0] = v; return i64[0]; },
   bitsd(v: bigint) { i64[0] = v; return f64[0]; },
   fbits(v: number) { f32[0] = v; return i32[0]; },
@@ -1378,7 +1390,7 @@ function numLit(v: number): string {
 // Bodies that can be inlined at a call site: they neither call nor throw.
 type Trivial =
   | { kind: "empty" } | { kind: "get"; key: string } | { kind: "set"; key: string } | { kind: "const"; value: string }
-  | { kind: "expr"; build: (args: string[]) => string };
+  | { kind: "expr"; build: (args: string[], pc: number) => string };
 
 // Pure arithmetic on parameters, as one JS expression, or null. Only
 // operations that cannot throw, so the missing frame is never observable.
@@ -1460,7 +1472,7 @@ function leafExpr(m: JMethod): ((args: string[]) => string) | null {
 
 // Natives HotSpot intrinsifies that cannot throw or call back, as JS
 // expressions over their argument values (the receiver first).
-const PURE: Record<string, (args: string[]) => string> = {
+const PURE: Record<string, (args: string[], pc: number) => string> = {
   "java/lang/Math.abs(D)D": (a) => `Math.abs(${a[0]})`,
   "java/lang/Math.abs(F)F": (a) => `Math.abs(${a[0]})`,
   "java/lang/Double.doubleToRawLongBits(D)J": (a) => `rt.dbits(${a[0]})`,
@@ -1493,12 +1505,14 @@ const PURE: Record<string, (args: string[]) => string> = {
     }
   }
 }
+// throws as the native does, with its frame on top of the stack trace
+PURE[ARRAYCOPY] = (a, pc) => `rt.arraycopy(t,${a.join(",")},${pc})`;
 PURE["java/lang/Class.isInstance(Ljava/lang/Object;)Z"] = (a) => `(${a[1]}!==null&&${a[1]}.cls.isAssignableTo(t.vm.classOf(${a[0]}))?1:0)`;
 
 function trivialBody(m: JMethod): Trivial | null {
   if (m.isNative) {
     const pure = m.cls.loader === null ? PURE[`${m.cls.name}.${m.key}`] : undefined;
-    return pure ? { kind: "expr", build: (args) => pure(nativeArgs(m, args)) } : null;
+    return pure ? { kind: "expr", build: (args, pc) => pure(nativeArgs(m, args), pc) } : null;
   }
   if (!m.code || m.isSynchronized || m.isAbstract || !inlinable(m)) return null;
   const c = m.code.code;
@@ -1532,7 +1546,7 @@ function genInline(body: Trivial, res: string, args: string[], pc: number, check
     case "const": return `${nullCheck}${res}=${body.value};`;
     case "get": return `${nullCheck}${res}=${args[0]}.${body.key};`;
     case "set": return `${nullCheck}${args[0]}.${body.key}=${args[1]};`;
-    case "expr": return `${nullCheck}${res}=${body.build(args)};`;
+    case "expr": return `${nullCheck}${res}=${body.build(args, pc)};`;
   }
 }
 
