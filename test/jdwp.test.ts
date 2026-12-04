@@ -251,17 +251,22 @@ test("jdb sees the same on java-web as on HotSpot", { timeout: TIMEOUT }, async 
   const names = ["(attach)", ...debugTarget.map(([c]) => c)];
   const filters = [undefined, ...debugTarget.map(([, f]) => f)];
   const view = (out: string[][]) => names.map((command, i) => ({ command, out: out[i] ? (filters[i] ?? ((o: string[]) => o))(out[i]) : ["<none>"] }));
-  const results: Record<Vm, string[][]> = { hotspot: [], "java-web": [] };
-  for (const vm of ["hotspot", "java-web"] as const) {
+  const session = async (vm: Vm) => {
     const target = launch(vm, "Target", true);
-    const jdb = new Jdb(await target.port());
     try {
-      results[vm] = await converse(jdb, debugTarget);
+      const jdb = new Jdb(await target.port());
+      try {
+        return await converse(jdb, debugTarget);
+      } finally {
+        jdb.end();
+      }
     } finally {
-      jdb.end();
       target.process.kill("SIGKILL");
     }
-  }
+  };
+  // each session waits on jdb's output most of the time, so both run at once
+  const [hotspotOut, ours] = await Promise.all([session("hotspot"), session("java-web")]);
+  const results: Record<Vm, string[][]> = { hotspot: hotspotOut, "java-web": ours };
   // JDWP_TRANSCRIPTS=dir keeps both transcripts, to diff them
   const keep = process.env.JDWP_TRANSCRIPTS;
   if (keep) {
@@ -274,8 +279,7 @@ test("jdb sees the same on java-web as on HotSpot", { timeout: TIMEOUT }, async 
 });
 
 test("jdb attaches to a running program, leaves, and attaches again", { timeout: TIMEOUT }, async () => {
-  const results: Record<Vm, string[][]> = { hotspot: [], "java-web": [] };
-  for (const vm of ["hotspot", "java-web"] as const) {
+  const session = async (vm: Vm) => {
     const target = launch(vm, "Wait", false);
     try {
       const first = new Jdb(await target.port());
@@ -285,12 +289,13 @@ test("jdb attaches to a running program, leaves, and attaches again", { timeout:
       const second = new Jdb(await target.port());
       const b = await converse(second, attachToRunning[1]);
       second.end();
-      results[vm] = [...a, ["(second attach)"], ...b];
+      return [...a, ["(second attach)"], ...b];
     } finally {
       target.process.kill("SIGKILL");
     }
-  }
-  assert.deepEqual(results["java-web"], results.hotspot);
+  };
+  const [hotspotOut, ours] = await Promise.all([session("hotspot"), session("java-web")]);
+  assert.deepEqual(ours, hotspotOut);
 });
 
 test("agent options that fail, fail as on HotSpot", { timeout: TIMEOUT }, () => {
