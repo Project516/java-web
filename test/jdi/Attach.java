@@ -14,6 +14,8 @@ import com.sun.jdi.connect.Connector;
 import com.sun.jdi.event.BreakpointEvent;
 import com.sun.jdi.event.ClassPrepareEvent;
 import com.sun.jdi.event.Event;
+import com.sun.jdi.event.MethodEntryEvent;
+import com.sun.jdi.event.MethodExitEvent;
 import com.sun.jdi.event.EventSet;
 import com.sun.jdi.event.StepEvent;
 import com.sun.jdi.event.VMDeathEvent;
@@ -23,12 +25,14 @@ import com.sun.jdi.request.BreakpointRequest;
 import com.sun.jdi.request.ClassPrepareRequest;
 import com.sun.jdi.request.EventRequest;
 import com.sun.jdi.request.StepRequest;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
 // A debugger on JDI: attaches to 127.0.0.1:<port>, stops at <class>:<line>, reads the locals,
-// steps over a line, calls a static method, and lets the program finish.
+// steps over a line while watching method entries and exits on the thread (as IDE debuggers do
+// to show return values), calls a static method, and lets the program finish.
 public class Attach {
   public static void main(String[] args) throws Exception {
     String port = args[0], cls = args[1];
@@ -65,22 +69,42 @@ public class Attach {
           System.out.println("locals " + locals(t.frame(0)));
           if (!stepped) {
             stepped = true;
-            StepRequest step = vm.eventRequestManager().createStepRequest(t, StepRequest.STEP_LINE, StepRequest.STEP_OVER);
+            var erm = vm.eventRequestManager();
+            StepRequest step = erm.createStepRequest(t, StepRequest.STEP_LINE, StepRequest.STEP_OVER);
             step.addCountFilter(1);
             step.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
             step.enable();
+            var entry = erm.createMethodEntryRequest();
+            entry.addThreadFilter(t);
+            entry.addClassFilter(cls);
+            entry.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+            entry.enable();
+            var exit = erm.createMethodExitRequest();
+            exit.addThreadFilter(t);
+            exit.addClassFilter(b.location().declaringType());
+            exit.setSuspendPolicy(EventRequest.SUSPEND_NONE);
+            exit.enable();
           }
+        } else if (e instanceof MethodEntryEvent me) {
+          System.out.println("method entry " + where(me.location()));
+        } else if (e instanceof MethodExitEvent mx) {
+          System.out.println("method exit " + where(mx.location()) + " returned " + mx.returnValue());
         } else if (e instanceof StepEvent s) {
           ThreadReference t = s.thread();
           System.out.println("step " + where(s.location()));
+          // gone before the call below, which would stop at the method entry it makes
+          var erm = vm.eventRequestManager();
+          erm.deleteEventRequest(s.request());
+          // copies: a JDI may hand out its live lists
+          erm.deleteEventRequests(new ArrayList<>(erm.methodEntryRequests()));
+          erm.deleteEventRequests(new ArrayList<>(erm.methodExitRequests()));
           System.out.println("locals " + locals(t.frame(0)));
           ClassType type = (ClassType) s.location().declaringType();
           var square = type.methodsByName("square").get(0);
           var r = (IntegerValue) type.invokeMethod(t, square, List.of(vm.mirrorOf(7)), ClassType.INVOKE_SINGLE_THREADED);
           System.out.println("square(7) = " + r.value());
           System.out.println("total = " + type.getValue(type.fieldByName("total")));
-          vm.eventRequestManager().deleteEventRequest(s.request());
-          vm.eventRequestManager().deleteAllBreakpoints();
+          erm.deleteAllBreakpoints();
         } else if (e instanceof VMStartEvent) {
           System.out.println("vm start");
         } else if (e instanceof VMDeathEvent) {

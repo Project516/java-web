@@ -91,8 +91,9 @@ const E = {
 
 const EV = {
   SINGLE_STEP: 1, BREAKPOINT: 2, FRAME_POP: 3, EXCEPTION: 4, THREAD_START: 6, THREAD_DEATH: 7, CLASS_PREPARE: 8,
-  CLASS_UNLOAD: 9, VM_START: 90, VM_DEATH: 99,
+  CLASS_UNLOAD: 9, METHOD_ENTRY: 40, METHOD_EXIT: 41, METHOD_EXIT_WITH_RETURN_VALUE: 42, VM_START: 90, VM_DEATH: 99,
 };
+const METHOD_EVENTS = [EV.METHOD_ENTRY, EV.METHOD_EXIT, EV.METHOD_EXIT_WITH_RETURN_VALUE];
 
 const POLICY_NONE = 0, POLICY_EVENT_THREAD = 1, POLICY_ALL = 2;
 const STEP_MIN = 0, STEP_INTO = 0, STEP_OVER = 1, STEP_OUT = 2;
@@ -347,6 +348,11 @@ class Agent implements DebugEvents {
   private nextRequest = 1;
   private breakpoints = new Map<JMethod, Map<number, number>>();
   private steps = new Map<JThread, Step>();
+  // method entry and exit requests, whose threads run stepped so each call and return is seen,
+  // and the frames already reported as entered and as returning
+  private methodReqs = new Set<Req>();
+  private entered = new WeakSet<Frame>();
+  private returning = new WeakSet<Frame>();
   private suspendAll = 0;
   // threads an event stopped, which can run invocations
   private atEvent = new Set<JThread>();
@@ -490,8 +496,8 @@ class Agent implements DebugEvents {
     for (const req of [...this.requests.values()]) this.removeRequest(req);
     this.dbg.clearAllBreakpoints();
     this.breakpoints.clear();
-    for (const t of this.steps.keys()) this.dbg.setStepping(t, false);
     this.steps.clear();
+    this.watchAll();
     this.suspendAll = 0;
     this.atEvent.clear();
     this.dbg.release();
@@ -889,26 +895,59 @@ class Agent implements DebugEvents {
 
   step(t: JThread, f: Frame): boolean {
     const s = this.steps.get(t);
-    if (!s) {
+    if (!s && this.methodReqs.size === 0) {
       this.dbg.setStepping(t, false);
       return false;
     }
     const w: Where = { t, cls: f.m.cls, frame: f };
+    const events = this.methodEvents(t, f, w);
+    let policy = Math.max(POLICY_NONE, ...events.map((e) => e.policy));
+    // a method event that stops the thread goes alone: the step is decided when the instruction comes again
+    if (policy !== POLICY_NONE || !s) return events.length > 0 && this.send(policy, t, events);
     const req = s.req;
     const r = this.passes(req, w);
     if (r & 2) this.removeRequest(req);
-    if (!(r & 1)) return false;
-    // a breakpoint at the same place is reported with the step, and not again
-    const events: Event[] = [{ kind: EV.SINGLE_STEP, req: req.id, policy: req.policy, write: (o) => this.at(t, o, f) }];
-    let policy = req.policy;
-    if (this.dbg.hasBreakpoint(f.m, f.pc)) {
-      for (const b of this.matching(EV.BREAKPOINT, w)) {
-        events.push({ kind: EV.BREAKPOINT, req: b.id, policy: b.policy, write: (o) => this.at(t, o, f) });
-        policy = Math.max(policy, b.policy);
+    if (r & 1) {
+      // a breakpoint at the same place is reported with the step, and not again
+      events.push({ kind: EV.SINGLE_STEP, req: req.id, policy: req.policy, write: (o) => this.at(t, o, f) });
+      policy = Math.max(policy, req.policy);
+      if (this.dbg.hasBreakpoint(f.m, f.pc)) {
+        const bps = this.matching(EV.BREAKPOINT, w);
+        for (const b of bps) {
+          events.push({ kind: EV.BREAKPOINT, req: b.id, policy: b.policy, write: (o) => this.at(t, o, f) });
+          policy = Math.max(policy, b.policy);
+        }
+        if (bps.length > 0) this.dbg.reported(f);
       }
-      if (events.length > 1) this.dbg.reported(f);
     }
-    return this.send(policy, t, events);
+    return events.length > 0 && this.send(policy, t, events);
+  }
+
+  // Method entry at a frame's first instruction, and method exit at the return instruction it is about
+  // to run (with the value it returns), each reported once per frame. Exits by an exception are not.
+  private methodEvents(t: JThread, f: Frame, w: Where): Event[] {
+    const events: Event[] = [];
+    if (this.methodReqs.size === 0) return events;
+    const add = (kind: number, write: (o: Out) => void) => {
+      for (const r of this.matching(kind, w)) events.push({ kind, req: r.id, policy: r.policy, write });
+    };
+    if (f.pc === 0 && !this.entered.has(f)) {
+      this.entered.add(f);
+      add(EV.METHOD_ENTRY, (o) => this.at(t, o, f));
+    }
+    const code = f.m.code!;
+    const op = (code.original ?? code.code)[f.pc];
+    if (op >= 0xac && op <= 0xb1 && !this.returning.has(f)) {
+      this.returning.add(f);
+      add(EV.METHOD_EXIT, (o) => this.at(t, o, f));
+      const ret = f.m.ret;
+      const value = ret === "V" ? undefined : f.stack[f.sp - (ret === "J" || ret === "D" ? 2 : 1)];
+      add(EV.METHOD_EXIT_WITH_RETURN_VALUE, (o) => {
+        this.at(t, o, f);
+        this.putTagged(o, ret, value);
+      });
+    }
+    return events;
   }
 
   exception(t: JThread, exc: JObject): boolean {
@@ -937,6 +976,7 @@ class Agent implements DebugEvents {
 
   threadStart(t: JThread): void {
     if (!this.conn || !t.obj) return;
+    if (this.methodReqs.size > 0) this.watch(t);
     for (let n = this.suspendAll; n > 0; n--) this.suspendThread(t);
     const reqs = this.matching(EV.THREAD_START, { t, cls: t.obj.cls, frame: null });
     this.post(reqs, t, EV.THREAD_START, (o) => o.u8(this.objectId(t.obj)));
@@ -975,6 +1015,21 @@ class Agent implements DebugEvents {
     this.dbg.setStepping(t, true);
   }
 
+  // A thread runs stepped while it has a step request or a method event request covers it.
+  private watch(t: JThread) {
+    let on = this.steps.has(t);
+    for (const r of this.methodReqs) {
+      if (on) break;
+      const only = r.mods.find((m) => m.k === 3);
+      on = !only || only.thread === t;
+    }
+    this.dbg.setStepping(t, on);
+  }
+
+  private watchAll() {
+    for (const t of this.vm.threads) this.watch(t);
+  }
+
   // where the step counts from: the thread's top Java frame
   private initStep(t: JThread, s: Step) {
     const top = this.javaFrames(t)[0] ?? null;
@@ -987,14 +1042,14 @@ class Agent implements DebugEvents {
   }
 
   private endSteps(t: JThread) {
-    if (this.steps.delete(t)) this.dbg.setStepping(t, false);
+    if (this.steps.delete(t)) this.watch(t);
   }
 
   private endStep(req: Req) {
     for (const [t, s] of this.steps) {
       if (s.req !== req) continue;
       this.steps.delete(t);
-      this.dbg.setStepping(t, false);
+      this.watch(t);
     }
   }
 
@@ -1040,6 +1095,7 @@ class Agent implements DebugEvents {
   private removeRequest(req: Req) {
     this.requests.delete(req.id);
     if (req.kind === EV.SINGLE_STEP) this.endStep(req);
+    if (this.methodReqs.delete(req)) this.watchAll();
     if (req.kind !== EV.BREAKPOINT) return;
     for (const m of req.mods) if (m.k === 7) this.unsetBreakpoint(m.m, m.pc);
   }
@@ -1100,7 +1156,7 @@ class Agent implements DebugEvents {
 
   private setRequest(i: In): Out {
     const kind = i.u1(), policy = i.u1(), n = i.u4();
-    if (kind === EV.FRAME_POP || kind === 30 || (kind >= 20 && kind <= 46 && kind !== 30 && kind !== EV.CLASS_UNLOAD)) fail(E.NOT_IMPLEMENTED);
+    if (kind === EV.FRAME_POP || (kind >= 20 && kind <= 46 && !METHOD_EVENTS.includes(kind))) fail(E.NOT_IMPLEMENTED);
     if (!Object.values(EV).includes(kind)) fail(E.INVALID_EVENT_TYPE);
     if (policy > POLICY_ALL) fail(E.ILLEGAL_ARGUMENT);
     const mods: Mod[] = [];
@@ -1113,6 +1169,10 @@ class Agent implements DebugEvents {
     this.requests.set(req.id, req);
     if (bp) this.setBreakpoint(bp.m, bp.pc);
     if (step) this.beginStep(req, step.thread, step.size, step.depth);
+    if (METHOD_EVENTS.includes(kind)) {
+      this.methodReqs.add(req);
+      this.watchAll();
+    }
     return new Out().u4(req.id);
   }
 
