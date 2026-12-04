@@ -941,7 +941,9 @@ class Agent implements DebugEvents {
       this.returning.add(f);
       add(EV.METHOD_EXIT, (o) => this.at(t, o, f));
       const ret = f.m.ret;
-      const value = ret === "V" ? undefined : f.stack[f.sp - (ret === "J" || ret === "D" ? 2 : 1)];
+      // the value on top of the operand stack; a long or double takes two slots
+      const at = f.sp - (ret === "J" || ret === "D" ? 2 : 1);
+      const value = ret === "V" || at < 0 ? undefined : f.stack[at];
       add(EV.METHOD_EXIT_WITH_RETURN_VALUE, (o) => {
         this.at(t, o, f);
         this.putTagged(o, ret, value);
