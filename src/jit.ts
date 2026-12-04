@@ -428,7 +428,7 @@ function s16(c: Uint8Array, p: number) { return (((c[p] << 8) | c[p + 1]) << 16)
 function s32(c: Uint8Array, p: number) { return (c[p] << 24) | (c[p + 1] << 16) | (c[p + 2] << 8) | c[p + 3]; }
 function u16(c: Uint8Array, p: number) { return (c[p] << 8) | c[p + 1]; }
 
-function insnLength(c: Uint8Array, pc: number): number {
+export function insnLength(c: Uint8Array, pc: number): number {
   const op = c[pc];
   if (op === 0xaa) {
     const p = (pc + 4) & ~3;

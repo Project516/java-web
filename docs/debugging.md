@@ -38,17 +38,18 @@ debugger's breakpoints and requests, and listens again.
 
 Breakpoints, single steps (into, over, out, by line or instruction, with the class filters
 `jdb` sets), exceptions caught and uncaught, thread start and death, class prepare, VM start
-and death, method entry and exit with the returned value, thread suspension, stack frames and
-their locals, fields, arrays, strings, and calls of methods and constructors in a suspended
-thread (`jdb`'s `eval`).
+and death, method entry and exit with the returned value, field watchpoints (reads and writes of
+a field by bytecode, with the value to be written), thread suspension, stack frames and their
+locals, fields, arrays, strings, and calls of methods and constructors in a suspended thread
+(`jdb`'s `eval`).
 
-Not supported, and reported as such in the capabilities: field watchpoints, monitor events and
-monitor information, class redefinition, popping frames, forcing a return, instance counts and
+Not supported, and reported as such in the capabilities: monitor events and monitor
+information, class redefinition, popping frames, forcing a return, instance counts and
 `server=n`. Method entry and exit events cover methods with bytecode, and a method left by an
 exception reports no exit.
 
 Stepping follows HotSpot's agent: a step ends on a new line in the frame it started in, in a
 called method that has line numbers (into), or in the caller when the frame returns.
-A thread that steps or that a method entry or exit request covers, and any method with a
-breakpoint, runs in the interpreter. The JIT
-stops inlining methods that have breakpoints. Without `-agentlib:jdwp` the VM does no extra work.
+A thread that steps or that a method entry or exit request covers runs in the interpreter, and
+so does any method with a breakpoint or with an instruction that may read or write a watched
+field. The JIT stops inlining those methods. Without `-agentlib:jdwp` the VM does no extra work.

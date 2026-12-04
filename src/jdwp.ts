@@ -91,9 +91,11 @@ const E = {
 
 const EV = {
   SINGLE_STEP: 1, BREAKPOINT: 2, FRAME_POP: 3, EXCEPTION: 4, THREAD_START: 6, THREAD_DEATH: 7, CLASS_PREPARE: 8,
-  CLASS_UNLOAD: 9, METHOD_ENTRY: 40, METHOD_EXIT: 41, METHOD_EXIT_WITH_RETURN_VALUE: 42, VM_START: 90, VM_DEATH: 99,
+  CLASS_UNLOAD: 9, FIELD_ACCESS: 20, FIELD_MODIFICATION: 21, METHOD_ENTRY: 40, METHOD_EXIT: 41,
+  METHOD_EXIT_WITH_RETURN_VALUE: 42, VM_START: 90, VM_DEATH: 99,
 };
 const METHOD_EVENTS = [EV.METHOD_ENTRY, EV.METHOD_EXIT, EV.METHOD_EXIT_WITH_RETURN_VALUE];
+const FIELD_EVENTS = [EV.FIELD_ACCESS, EV.FIELD_MODIFICATION];
 
 const POLICY_NONE = 0, POLICY_EVENT_THREAD = 1, POLICY_ALL = 2;
 const STEP_MIN = 0, STEP_INTO = 0, STEP_OVER = 1, STEP_OUT = 2;
@@ -229,7 +231,7 @@ type Mod =
   | { k: 5 | 6 | 12; pattern: string }
   | { k: 7; m: JMethod; pc: number }
   | { k: 8; cls: JClass | null; caught: boolean; uncaught: boolean }
-  | { k: 9; field: JField }
+  | { k: 9; cls: JClass; field: JField }
   | { k: 10; thread: JThread; size: number; depth: number }
   | { k: 11; obj: JObject }
   | { k: 13 };
@@ -261,6 +263,9 @@ interface Where {
   cls: JClass | null;
   // the frame the event is in
   frame: AnyFrame | null;
+  // a field event's field, and the object whose field it is (null when static)
+  field?: JField;
+  obj?: JObject | null;
 }
 
 interface Event {
@@ -822,13 +827,15 @@ class Agent implements DebugEvents {
         case 5: if (!cls || !patternMatch(nameOf(cls), m.pattern)) return del; break;
         case 6: if (cls && patternMatch(nameOf(cls), m.pattern)) return del; break;
         case 7: if (!(w.frame instanceof Frame) || w.frame.m !== m.m || w.frame.pc !== m.pc) return del; break;
+        // the field's own class, as JVMTI names it in the event
+        case 9: if (w.field !== m.field || m.cls !== m.field.cls) return del; break;
         case 8:
           if (!exc || !(exc.caught ? m.caught : m.uncaught)) return del;
           if (m.cls && !exc.obj.cls.allSupers().has(m.cls)) return del;
           break;
         case 10: if (!this.handleStep(w, m)) return del; break;
         case 11: {
-          const inst = this.thisOf(w.frame);
+          const inst = w.field ? w.obj ?? null : this.thisOf(w.frame);
           if (inst !== null && inst !== m.obj) return del;
           break;
         }
@@ -842,10 +849,10 @@ class Agent implements DebugEvents {
     return del | 1;
   }
 
-  // The requests of a kind that the event passes.
+  // The requests of a kind that the event passes, newest first as libjdwp lists them in the event set.
   private matching(kind: number, w: Where, exc?: { obj: JObject; caught: boolean }): Req[] {
     const hits: Req[] = [];
-    for (const req of [...this.requests.values()]) {
+    for (const req of [...this.requests.values()].reverse()) {
       if (req.kind !== kind) continue;
       const r = this.passes(req, w, exc);
       if (r & 1) hits.push(req);
@@ -955,6 +962,25 @@ class Agent implements DebugEvents {
     return events;
   }
 
+  fieldAccess(t: JThread, f: Frame, field: JField, obj: JObject | null): boolean {
+    const w: Where = { t, cls: f.m.cls, frame: f, field, obj };
+    return this.post(this.matching(EV.FIELD_ACCESS, w), t, EV.FIELD_ACCESS, (o) => this.fieldEvent(o, t, f, field, obj));
+  }
+
+  fieldModification(t: JThread, f: Frame, field: JField, obj: JObject | null, value: any): boolean {
+    const w: Where = { t, cls: f.m.cls, frame: f, field, obj };
+    return this.post(this.matching(EV.FIELD_MODIFICATION, w), t, EV.FIELD_MODIFICATION, (o) => {
+      this.fieldEvent(o, t, f, field, obj);
+      this.putTagged(o, field.desc, value);
+    });
+  }
+
+  private fieldEvent(o: Out, t: JThread, f: Frame, field: JField, obj: JObject | null) {
+    this.at(t, o, f);
+    o.u1(typeTag(field.cls)).u8(this.typeId(field.cls)).u8(this.fieldId(field));
+    this.tagged(o, obj);
+  }
+
   exception(t: JThread, exc: JObject): boolean {
     const top = this.javaFrames(t)[0] ?? null;
     const found = this.dbg.catchLocation(t, exc);
@@ -971,6 +997,7 @@ class Agent implements DebugEvents {
 
   classPrepare(t: JThread | null, c: JClass): void {
     this.prepared.add(new WeakRef(c));
+    this.dbg.prepared(c);
     if (!this.conn) return;
     const th = t ?? this.main;
     const reqs = this.matching(EV.CLASS_PREPARE, { t: th, cls: c, frame: null });
@@ -1102,8 +1129,11 @@ class Agent implements DebugEvents {
     this.requests.delete(req.id);
     if (req.kind === EV.SINGLE_STEP) this.endStep(req);
     if (this.methodReqs.delete(req)) this.watchAll();
-    if (req.kind !== EV.BREAKPOINT) return;
-    for (const m of req.mods) if (m.k === 7) this.unsetBreakpoint(m.m, m.pc);
+    // only the first field or location filter set a watch or a breakpoint, as in libjdwp
+    const watch = FIELD_EVENTS.includes(req.kind) ? req.mods.find((m) => m.k === 9) : undefined;
+    if (watch) this.dbg.watchField(watch.field, req.kind === EV.FIELD_MODIFICATION, false, this.allClasses());
+    const bp = req.kind === EV.BREAKPOINT ? req.mods.find((m) => m.k === 7) : undefined;
+    if (bp) this.unsetBreakpoint(bp.m, bp.pc);
   }
 
   private setBreakpoint(m: JMethod, pc: number) {
@@ -1147,7 +1177,10 @@ class Agent implements DebugEvents {
         const cls = id === 0 ? null : this.types.get(id) ?? fail(E.INVALID_CLASS);
         return { k, cls, caught: i.bool(), uncaught: i.bool() };
       }
-      case 9: i.u8(); return { k, field: this.field(i) };
+      case 9: {
+        if (!FIELD_EVENTS.includes(kind)) fail(E.ILLEGAL_ARGUMENT);
+        return { k, cls: this.cls(i), field: this.field(i) };
+      }
       case 10: {
         if (kind !== EV.SINGLE_STEP) fail(E.ILLEGAL_ARGUMENT);
         const thread = this.thread(i), size = i.i4(), depth = i.i4();
@@ -1162,7 +1195,8 @@ class Agent implements DebugEvents {
 
   private setRequest(i: In): Out {
     const kind = i.u1(), policy = i.u1(), n = i.u4();
-    if (kind === EV.FRAME_POP || (kind >= 20 && kind <= 46 && !METHOD_EVENTS.includes(kind))) fail(E.NOT_IMPLEMENTED);
+    const supported = METHOD_EVENTS.includes(kind) || FIELD_EVENTS.includes(kind);
+    if (kind === EV.FRAME_POP || (kind >= 20 && kind <= 46 && !supported)) fail(E.NOT_IMPLEMENTED);
     if (!Object.values(EV).includes(kind)) fail(E.INVALID_EVENT_TYPE);
     if (policy > POLICY_ALL) fail(E.ILLEGAL_ARGUMENT);
     const mods: Mod[] = [];
@@ -1170,11 +1204,16 @@ class Agent implements DebugEvents {
     const req: Req = { id: this.nextRequest++, kind, policy, mods };
     const bp = mods.find((m) => m.k === 7);
     const step = mods.find((m) => m.k === 10);
+    const watch = mods.find((m) => m.k === 9);
     if (kind === EV.BREAKPOINT && !bp) fail(E.ILLEGAL_ARGUMENT);
     if (kind === EV.SINGLE_STEP && !step) fail(E.ILLEGAL_ARGUMENT);
+    // libjdwp sets no watch without a field and answers INTERNAL
+    if (FIELD_EVENTS.includes(kind) && !watch) fail(E.INTERNAL);
     this.requests.set(req.id, req);
-    if (bp) this.setBreakpoint(bp.m, bp.pc);
+    // a location filter on another kind of request only filters
+    if (bp && kind === EV.BREAKPOINT) this.setBreakpoint(bp.m, bp.pc);
     if (step) this.beginStep(req, step.thread, step.size, step.depth);
+    if (watch) this.dbg.watchField(watch.field, kind === EV.FIELD_MODIFICATION, true, this.allClasses());
     if (METHOD_EVENTS.includes(kind)) {
       this.methodReqs.add(req);
       this.watchAll();
@@ -1247,7 +1286,7 @@ class Agent implements DebugEvents {
       queueMicrotask(() => vm.halt(code));
     });
     def(1, 11, (i) => new Out().u8(this.objectId(vm.str(i.str()))));
-    def(1, 12, () => new Out().bytes(Uint8Array.of(0, 0, 1, 1, 0, 0, 0)));
+    def(1, 12, () => new Out().bytes(Uint8Array.of(1, 1, 1, 1, 0, 0, 0)));
     def(1, 13, () => {
       const cp = vm.opts.classpath ?? [];
       const o = new Out().str(vm.opts.cwd ?? "/").u4(cp.length);
@@ -1274,8 +1313,8 @@ class Agent implements DebugEvents {
       for (const f of held ?? []) this.raw(f);
     });
     def(1, 17, () => {
-      // watchpoints, owned and contended monitors, monitor info, redefinition, pop frames, early return: no
-      const caps = [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0];
+      // owned and contended monitors, monitor info, redefinition, pop frames, early return: no
+      const caps = [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0];
       return new Out().bytes(Uint8Array.from([...caps, ...new Array(32 - caps.length).fill(0)]));
     });
     def(1, 18, () => fail(E.NOT_IMPLEMENTED));
