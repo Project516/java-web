@@ -40,13 +40,18 @@ Breakpoints, single steps (into, over, out, by line or instruction, with the cla
 `jdb` sets), exceptions caught and uncaught, thread start and death, class prepare, VM start
 and death, method entry and exit with the returned value, field watchpoints (reads and writes of
 a field by bytecode, with the value to be written), thread suspension, stack frames and their
-locals, fields, arrays, strings, and calls of methods and constructors in a suspended thread
-(`jdb`'s `eval`).
+locals, fields, arrays, strings, calls of methods and constructors in a suspended thread
+(`jdb`'s `eval`), and popping frames (an IDE's restart frame).
 
 Not supported, and reported as such in the capabilities: monitor events and monitor
-information, class redefinition, popping frames, forcing a return, instance counts and
-`server=n`. Method entry and exit events cover methods with bytecode, and a method left by an
+information, class redefinition, forcing a return, instance counts and `server=n`. Method entry and exit events cover methods with bytecode, and a method left by an
 exception reports no exit.
+
+Popping frames follows HotSpot: the caller of the last popped frame stands before its invoke
+again with the arguments as the popped frame left them, the locks the popped frames took are
+released, and `finally` blocks do not run. A native frame, a frame whose caller is native or VM
+code, and a thread blocked on a monitor cannot be popped (`OPAQUE_FRAME`); a frame with no Java
+caller answers `NO_MORE_FRAMES`.
 
 Stepping follows HotSpot's agent: a step ends on a new line in the frame it started in, in a
 called method that has line numbers (into), or in the caller when the frame returns.

@@ -16,13 +16,17 @@
 
 import { Frame, JavaThrow, NativeFrame, RUNNABLE } from "./thread.ts";
 import type { AnyFrame, JThread, NativeGen } from "./thread.ts";
-import type { JClass, JField, JMethod, JObject } from "./runtime.ts";
-import { INITIALIZED, sched } from "./runtime.ts";
+import type { JClass, JField, JMethod } from "./runtime.ts";
+import { INITIALIZED, JObject, isWide, monitorOf, parseMethodDesc, sched } from "./runtime.ts";
 import type { JVM } from "./jvm.ts";
 import { Tag, cpA, cpB, cpTag, utf8 } from "./classfile.ts";
 import { dropInlined, hooks, insnLength } from "./jit.ts";
+import { syncBlocks } from "./natives/management.ts";
 
 export const BREAKPOINT = 0xca;
+
+// the JDWP errors popFrame answers with, as HotSpot's PopFrame does
+export const NO_MORE_FRAMES = 31, OPAQUE_FRAME = 32;
 
 // The agent's side. A handler that returns true has suspended the thread
 // (with suspend()), which then stops before running further.
@@ -61,6 +65,8 @@ export class Debugger {
   // the pc a frame stopped at a breakpoint, and reported a field event at, until the instruction there runs
   private readonly stopped = new WeakMap<Frame, number>();
   private readonly watched = new WeakMap<Frame, number>();
+  // the frame that throws the exception an event stopped its thread at, when the thread goes on
+  private readonly rethrows = new WeakMap<JThread, AnyFrame>();
   // bumped when the agent lets go of every thread, so invocations that end later restore nothing
   private epoch = 0;
 
@@ -273,7 +279,44 @@ export class Debugger {
     t.excReported = exc;
     if (!this.events.exception(t, exc)) return false;
     t.pushNative(rethrow(exc), null, "V", false);
+    this.rethrows.set(t, t.top!);
     return true;
+  }
+
+  // ---- popping frames ---------------------------------------------------------
+
+  // Pops t's top Java frame as JVMTI's PopFrame does. Its caller stands at the invoke again with
+  // the arguments the popped frame holds now, the locks the popped frame took are released, and
+  // an exception it was throwing is dropped. Returns the frame, or the JDWP error when HotSpot
+  // would refuse: a native frame on either side, a VM frame between, or a thread blocked on a monitor.
+  popFrame(t: JThread): Frame | number {
+    if (t.state !== RUNNABLE) return OPAQUE_FRAME;
+    const frames = t.frames;
+    let k = frames.length - 1;
+    const rethrowing = k >= 0 && frames[k] === this.rethrows.get(t);
+    if (rethrowing) k--;
+    const f = frames[k], caller = frames[k - 1];
+    if (!(f instanceof Frame) || f.locals === null) return OPAQUE_FRAME;
+    if (!(caller instanceof Frame)) {
+      for (let i = k - 1; i >= 0; i--) {
+        const x = frames[i];
+        if (x instanceof Frame || (x.m !== null && x.entry === null)) return OPAQUE_FRAME;
+      }
+      return NO_MORE_FRAMES;
+    }
+    const n = argSlots(caller);
+    // an invokedynamic passes its call site's appendix after the arguments
+    const fits = n >= 0 && (f.m.argSlots === n || (f.m.argSlots === n + 1 && invokeOp(caller) === 0xba));
+    if (!fits || caller.locals === null) return OPAQUE_FRAME;
+    if (f.lock !== null && !f.needLock) this.vm.monitorExit(t, f.lock);
+    for (const o of blockLocks(t, f)) this.vm.monitorExit(t, o);
+    frames.length = k;
+    for (let i = 0; i < n; i++) caller.stack[caller.sp++] = f.locals[i];
+    if (rethrowing) {
+      this.rethrows.delete(t);
+      t.excReported = null;
+    }
+    return f;
   }
 
   // ---- frames ---------------------------------------------------------------
@@ -343,6 +386,34 @@ function* call(vm: JVM, t: JThread, m: JMethod, args: any[], done: (value: any, 
     exc = e.obj;
   }
   done(value, exc);
+}
+
+// the operand stack slots the invoke at f.pc takes, or -1 when it is not an invoke
+function argSlots(f: Frame): number {
+  const op = invokeOp(f);
+  if (op < 0) return -1;
+  const b = f.m.code!.original ?? f.m.code!.code;
+  const cp = f.m.cls.cf!.cp;
+  const nat = cpB(cp, (b[f.pc + 1] << 8) | b[f.pc + 2]);
+  let n = op === 0xb8 || op === 0xba ? 0 : 1;
+  for (const p of parseMethodDesc(utf8(cp, cpB(cp, nat))).params) n += isWide(p) ? 2 : 1;
+  return n;
+}
+
+function invokeOp(f: Frame): number {
+  const op = (f.m.code!.original ?? f.m.code!.code)[f.pc];
+  return op >= 0xb6 && op <= 0xba ? op : -1;
+}
+
+// the objects of the synchronized blocks f is in that t holds
+function blockLocks(t: JThread, f: Frame): JObject[] {
+  const slots = new Set(syncBlocks(f.m).filter((b) => b.start <= f.pc && f.pc < b.end).map((b) => b.slot));
+  const held: JObject[] = [];
+  for (const slot of slots) {
+    const o = f.locals[slot];
+    if (o instanceof JObject && monitorOf(o)?.owner === t) held.push(o);
+  }
+  return held;
 }
 
 function addPc(map: Map<JMethod, Set<number>>, m: JMethod, pc: number) {

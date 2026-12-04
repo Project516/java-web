@@ -3,7 +3,7 @@
 // are 8 bytes. A debugger attaches to one session at a time.
 
 import { className, decodeMutf8, encodeMutf8, utf8 } from "./classfile.ts";
-import { Debugger } from "./debug.ts";
+import { Debugger, OPAQUE_FRAME } from "./debug.ts";
 import type { DebugEvents } from "./debug.ts";
 import type { JVM } from "./jvm.ts";
 import { sourceFile } from "./natives/util.ts";
@@ -84,7 +84,7 @@ const initFailed = (detail: string) =>
 const E = {
   NONE: 0, INVALID_THREAD: 10, INVALID_THREAD_GROUP: 11, THREAD_NOT_SUSPENDED: 13, INVALID_OBJECT: 20, INVALID_CLASS: 21,
   CLASS_NOT_PREPARED: 22, INVALID_METHODID: 23, INVALID_LOCATION: 24, INVALID_FIELDID: 25, INVALID_FRAMEID: 30,
-  OPAQUE_FRAME: 32, TYPE_MISMATCH: 34, INVALID_SLOT: 35, NOT_IMPLEMENTED: 99, NULL_POINTER: 100, ABSENT_INFORMATION: 101,
+  OPAQUE_FRAME, TYPE_MISMATCH: 34, INVALID_SLOT: 35, NOT_IMPLEMENTED: 99, NULL_POINTER: 100, ABSENT_INFORMATION: 101,
   INVALID_EVENT_TYPE: 102, ILLEGAL_ARGUMENT: 103, VM_DEAD: 112, INTERNAL: 113, INVALID_MODULE: 42, ALREADY_INVOKING: 502,
   INVALID_INDEX: 503, INVALID_LENGTH: 504, INVALID_STRING: 506, INVALID_ARRAY: 508, NATIVE_METHOD: 511, INVALID_COUNT: 512,
 };
@@ -757,7 +757,11 @@ class Agent implements DebugEvents {
     this.dbg.resume(t);
     if (t.suspends > 0) return;
     this.atEvent.delete(t);
-    // frame ids are valid only while their thread is suspended
+    this.dropFrameIds(t);
+  }
+
+  // frame ids are valid only while their thread is suspended and its frames stay
+  private dropFrameIds(t: JThread) {
     for (const [n, e] of this.frames) {
       if (e.t !== t) continue;
       this.frames.delete(n);
@@ -1313,8 +1317,8 @@ class Agent implements DebugEvents {
       for (const f of held ?? []) this.raw(f);
     });
     def(1, 17, () => {
-      // owned and contended monitors, monitor info, redefinition, pop frames, early return: no
-      const caps = [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0];
+      // owned and contended monitors, monitor info, redefinition, early return: no
+      const caps = [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0];
       return new Out().bytes(Uint8Array.from([...caps, ...new Array(32 - caps.length).fill(0)]));
     });
     def(1, 18, () => fail(E.NOT_IMPLEMENTED));
@@ -1690,7 +1694,20 @@ class Agent implements DebugEvents {
       const self = this.thisOf(this.frame(i).f);
       return new Out().u1(this.tagOf(self)).u8(this.objectId(self));
     });
-    def(16, 4, () => fail(E.NOT_IMPLEMENTED));
+    def(16, 4, (i) => {
+      const t = this.thread(i);
+      const e = this.frames.get(i.u8());
+      if (!e || e.t !== t || !t.frames.includes(e.f)) fail(E.INVALID_FRAMEID);
+      this.suspended(t);
+      // one frame at a time as libjdwp pops them, so an error keeps the frames above popped
+      let popped: Frame | number;
+      do popped = this.dbg.popFrame(t);
+      while (popped instanceof Frame && popped !== e!.f && t.frames.includes(e!.f));
+      this.dropFrameIds(t);
+      const s = this.steps.get(t);
+      if (s) this.initStep(t, s);
+      if (!(popped instanceof Frame)) fail(popped);
+    });
 
     // ClassObjectReference, ModuleReference
     def(17, 1, (i) => {
