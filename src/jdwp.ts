@@ -903,24 +903,27 @@ class Agent implements DebugEvents {
     const events = this.methodEvents(t, f, w);
     let policy = Math.max(POLICY_NONE, ...events.map((e) => e.policy));
     // a method event that stops the thread goes alone: the step is decided when the instruction comes again
-    if (policy !== POLICY_NONE || !s) return events.length > 0 && this.send(policy, t, events);
-    const req = s.req;
-    const r = this.passes(req, w);
-    if (r & 2) this.removeRequest(req);
-    if (r & 1) {
-      // a breakpoint at the same place is reported with the step, and not again
-      events.push({ kind: EV.SINGLE_STEP, req: req.id, policy: req.policy, write: (o) => this.at(t, o, f) });
-      policy = Math.max(policy, req.policy);
-      if (this.dbg.hasBreakpoint(f.m, f.pc)) {
-        const bps = this.matching(EV.BREAKPOINT, w);
-        for (const b of bps) {
-          events.push({ kind: EV.BREAKPOINT, req: b.id, policy: b.policy, write: (o) => this.at(t, o, f) });
-          policy = Math.max(policy, b.policy);
-        }
-        if (bps.length > 0) this.dbg.reported(f);
+    if (policy !== POLICY_NONE) return this.send(policy, t, events);
+    if (s) {
+      const req = s.req;
+      const r = this.passes(req, w);
+      if (r & 2) this.removeRequest(req);
+      if (r & 1) {
+        events.push({ kind: EV.SINGLE_STEP, req: req.id, policy: req.policy, write: (o) => this.at(t, o, f) });
+        policy = Math.max(policy, req.policy);
       }
     }
-    return events.length > 0 && this.send(policy, t, events);
+    if (events.length === 0) return false;
+    // a breakpoint at the same place is reported with these events, and not again
+    if (this.dbg.hasBreakpoint(f.m, f.pc)) {
+      const bps = this.matching(EV.BREAKPOINT, w);
+      for (const b of bps) {
+        events.push({ kind: EV.BREAKPOINT, req: b.id, policy: b.policy, write: (o) => this.at(t, o, f) });
+        policy = Math.max(policy, b.policy);
+      }
+      if (bps.length > 0) this.dbg.reported(f);
+    }
+    return this.send(policy, t, events);
   }
 
   // Method entry at a frame's first instruction, and method exit at the return instruction it is about
@@ -1018,12 +1021,13 @@ class Agent implements DebugEvents {
   }
 
   // A thread runs stepped while it has a step request or a method event request covers it.
+  // A count before the thread filter counts every thread's events, so they all run stepped.
   private watch(t: JThread) {
     let on = this.steps.has(t);
     for (const r of this.methodReqs) {
       if (on) break;
-      const only = r.mods.find((m) => m.k === 3);
-      on = !only || only.thread === t;
+      const first = r.mods.find((m) => m.k === 1 || m.k === 3);
+      on = first?.k !== 3 || first.thread === t;
     }
     this.dbg.setStepping(t, on);
   }
