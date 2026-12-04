@@ -17,6 +17,7 @@ execFileSync(hotspot("javac"), ["-d", extra, join(root, "test", "agent", "extra"
 execFileSync(hotspot("javac"), ["-d", agentClasses, join(root, "test", "agent", "Agent.java")]);
 writeFileSync(join(out, "agent.mf"), "Premain-Class: Agent\n");
 writeFileSync(join(out, "plain.mf"), "Main-Class: Agent\n");
+execFileSync(hotspot("jar"), ["cfM", join(out, "nomanifest.jar"), "-C", agentClasses, "."]);
 execFileSync(hotspot("jar"), ["cfm", join(out, "agent.jar"), join(out, "agent.mf"), "-C", agentClasses, "."]);
 execFileSync(hotspot("jar"), ["cfm", join(out, "plain.jar"), join(out, "plain.mf"), "-C", agentClasses, "."]);
 
@@ -38,5 +39,5 @@ test("a Java agent's premain runs before main and its transformer rewrites class
 });
 
 test("agents that cannot start fail as on HotSpot", { timeout: TIMEOUT }, () => {
-  for (const agent of ["missing.jar", "plain.jar"]) assert.deepEqual(run("java-web", agent), run("hotspot", agent));
+  for (const agent of ["missing.jar", "nomanifest.jar", "plain.jar"]) assert.deepEqual(run("java-web", agent), run("hotspot", agent));
 });

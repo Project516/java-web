@@ -47,25 +47,33 @@ function method(c: JClass, key: string): JMethod {
 
 // The main attributes of a jar's manifest, by name; null when the jar or its manifest cannot be read.
 function* manifest(vm: JVM, t: JThread, jar: string, names: string[]): NativeGen {
+  const jarFile = vm.loadBootOrFail("java/util/jar/JarFile");
+  let jf: JObject | null = null;
   try {
-    const jarFile = vm.loadBootOrFail("java/util/jar/JarFile");
     if (jarFile.state !== INITIALIZED) yield* vm.initGen(t, jarFile);
-    const jf = vm.newObject(jarFile);
-    yield t.call(method(jarFile, "<init>(Ljava/lang/String;)V"), jf, vm.str(jar));
-    const mf = yield t.callVirtual(jf, "getManifest", "()Ljava/util/jar/Manifest;");
+    const opened = vm.newObject(jarFile);
+    yield t.call(method(jarFile, "<init>(Ljava/lang/String;)V"), opened, vm.str(jar));
+    jf = opened;
+    const mf = yield t.callVirtual(opened, "getManifest", "()Ljava/util/jar/Manifest;");
+    if (!mf) return null;
+    const attrs = yield t.callVirtual(mf, "getMainAttributes", "()Ljava/util/jar/Attributes;");
     const values: (string | null)[] = [];
-    if (mf) {
-      const attrs = yield t.callVirtual(mf, "getMainAttributes", "()Ljava/util/jar/Attributes;");
-      for (const n of names) {
-        const v = yield t.callVirtual(attrs, "getValue", "(Ljava/lang/String;)Ljava/lang/String;", vm.str(n));
-        values.push(v === null ? null : vm.jsString(v));
-      }
+    for (const n of names) {
+      const v = yield t.callVirtual(attrs, "getValue", "(Ljava/lang/String;)Ljava/lang/String;", vm.str(n));
+      values.push(v === null ? null : vm.jsString(v));
     }
-    yield t.callVirtual(jf, "close", "()V");
-    return mf ? values : null;
+    return values;
   } catch (e) {
     if (e instanceof JavaThrow) return null;
     throw e;
+  } finally {
+    if (jf) {
+      try {
+        yield t.callVirtual(jf, "close", "()V");
+      } catch (e) {
+        if (!(e instanceof JavaThrow)) throw e;
+      }
+    }
   }
 }
 
