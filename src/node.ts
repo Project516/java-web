@@ -22,6 +22,7 @@ import { NodeNet } from "./net-node.ts";
 import { ENV_CHANNEL, javaChild, processNatives } from "./process-node.ts";
 import { PendingThrow } from "./thread.ts";
 import { JdwpOptionError, parseJdwp } from "./jdwp.ts";
+import { parseJavaAgent } from "./agents.ts";
 import { heapSize } from "./heapsize.ts";
 import { clearAllocationCheck, collector, hasMaxHeap, MAX_HEAP, resetAllocationCheck, setAllocationCheck, setGc, setMaxHeap } from "./runtime.ts";
 import type { NetBackend } from "./sockets.ts";
@@ -370,6 +371,8 @@ export interface NodeRunOptions {
   warmSnapshot?: boolean;
   // the options of -agentlib:jdwp=: serve a JDWP debugger from the start (docs/debugging.md)
   jdwp?: string;
+  // -javaagent options, <jar>[=<options>] each: Java agents whose premain runs before main
+  javaAgents?: string[];
 }
 
 // what the java-web command adds
@@ -662,6 +665,7 @@ export function nodeVm(o: LauncherOptions): JVM {
     }),
     afterBoot: resetAllocationCheck,
     jdwp: o.jdwp,
+    javaAgents: o.javaAgents?.map((a) => parseJavaAgent(a, toVfs)),
     onOutOfMemory: o.onOutOfMemoryError && ((message) => runOnOutOfMemory(o.onOutOfMemoryError!, message, o.vmOutputToStderr ? o.stderr : o.stdout, o.vmOutputToStderr ? 2 : 1, javaChild(fileURLToPath(import.meta.url), jdk, packaged))),
   });
   vm.registerNatives(processNatives(fileURLToPath(import.meta.url), jdk, packaged, o.input === undefined));
@@ -796,6 +800,7 @@ export function main(argv: string[]) {
       }
       o.jdwp = spec;
     }
+    else if (a.startsWith("-javaagent:")) (o.javaAgents ??= []).push(a.slice(11));
     else if (a === "--enable-preview") o.enablePreview = true;
     else if (a === "--finalization=enabled" || a === "--finalization=disabled") o.finalization = a === "--finalization=enabled";
     else if (a === "--locale-data") o.localeData = true;

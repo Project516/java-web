@@ -31,6 +31,8 @@ import type { SnapshotImage, WarmSnapshotImage } from "./snapshot.ts";
 import type { SavedJit } from "./jit.ts";
 import type { Debugger } from "./debug.ts";
 import { startJdwp } from "./jdwp.ts";
+import { startJavaAgents, transformClass } from "./agents.ts";
+import type { Instrumentation, JavaAgent } from "./agents.ts";
 import type { LibraryRequest } from "./library.ts";
 import type { HostNative } from "./hostnatives.ts";
 import { PROXY_HOST, PROXY_PORT } from "./http-proxy.ts";
@@ -107,6 +109,8 @@ export interface JvmOptions {
   afterBoot?: () => void;
   // the options of -agentlib:jdwp=, to serve a debugger from the main thread on
   jdwp?: string;
+  // -javaagent agents, whose premain runs before main
+  javaAgents?: JavaAgent[];
 }
 
 // what a resumed thread body yields first, before the run under it returns
@@ -202,6 +206,8 @@ export class JVM {
   readonly net: NetBackend;
   // the JDWP agent's hold on the VM, when one is loaded
   debugger: Debugger | null = null;
+  // Java agents and their class file transformers, once one is loaded
+  instrumentation: Instrumentation | null = null;
   // pending sleeps and timed waits, cancelled on halt
   readonly timers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -463,6 +469,9 @@ export class JVM {
 
   // Defines a class for a Java class loader (ClassLoader.defineClass1 and friends).
   *defineClassGen(t: JThread, loader: JObject | null, bytes: Uint8Array, expected: string | null, pd: JObject | null, hidden = false): NativeGen {
+    if (!hidden && this.instrumentation !== null && this.instrumentation.active.length > 0) {
+      bytes = yield* transformClass(this, t, loader, bytes, expected, pd);
+    }
     let cf: ClassFile;
     try {
       cf = parseClass(bytes, this.opts.enablePreview);
@@ -1544,6 +1553,10 @@ export class JVM {
     if (this.exitCode !== null) return;
     if (this.opts.jdwp !== undefined) {
       yield* startJdwp(this, t, this.opts.jdwp);
+      if (this.exitCode !== null) return;
+    }
+    if (this.opts.javaAgents?.length) {
+      yield* startJavaAgents(this, t, this.opts.javaAgents);
       if (this.exitCode !== null) return;
     }
     let code = 0;

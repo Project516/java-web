@@ -26,6 +26,8 @@ export interface InitMessage {
   sharedLoopback: boolean;
   // -agentlib:jdwp= options for runs
   jdwp?: string;
+  // -javaagent options for runs
+  javaAgents: string[];
 }
 
 export interface RunMessage {

@@ -47,6 +47,8 @@ export interface NodeRunOptions {
   warmSnapshot?: boolean;
   /** The options of `-agentlib:jdwp=`: serve a JDWP debugger from the start. */
   jdwp?: string;
+  /** `-javaagent` options, `<jar>[=<options>]` each: Java agents whose `premain` runs before `main`. */
+  javaAgents?: string[];
 }
 
 // A running VM, as startLibrary returns it.

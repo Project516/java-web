@@ -11,6 +11,7 @@ import type { SnapshotImage, WarmSnapshotImage } from "../snapshot.ts";
 import type { LibraryError, LibraryReply } from "../library.ts";
 import type { NativeReply } from "../bridge.ts";
 import { LoopbackHub, LoopbackNet, ipv4Literal } from "../sockets.ts";
+import { parseJavaAgent } from "../agents.ts";
 import type { LoopbackPeers } from "../sockets.ts";
 import type { FromWorker, InitMessage, ToWorker } from "./protocol.ts";
 
@@ -202,6 +203,7 @@ function newVm(classpath: string[], vmId: number, library = false): JVM {
     net,
     // library VMs have no main thread for the agent to start on
     jdwp: library ? undefined : config!.jdwp,
+    javaAgents: library ? undefined : config!.javaAgents.map((a) => parseJavaAgent(a)),
     snapshots: snapshotCache,
     ...(library && config!.warmSnapshot ? { warmSnapshot: true, warmSnapshots: warmSnapshotCache } : {}),
     fs: vfs!,
