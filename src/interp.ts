@@ -702,7 +702,7 @@ function findHandler(vm: JVM, f: Frame, exc: JObject): number {
     const cls = f.m.cls;
     const name = vm.cpClassName(cls, h.catchType);
     const self = name === cls.cf?.name || name === cls.cf?.renamedFrom;
-    const target = cls.rcp[h.catchType] ?? (self ? cls : vm.findLoaded(cls.loader, name) ?? (cls.loader === null ? vm.loadBoot(name) : null));
+    const target = cls.rcp[h.catchType] ?? (self ? cls.viewOf ?? cls : vm.findLoaded(cls.loader, name) ?? (cls.loader === null ? vm.loadBoot(name) : null));
     if (!target) return -i - 2;
     cls.rcp[h.catchType] = target;
     if (exc.cls.isSubclassOf(target)) return h.handler;
@@ -711,17 +711,18 @@ function findHandler(vm: JVM, f: Frame, exc: JObject): number {
 }
 
 function* resolveHandler(t: JThread, f: Frame, exc: JObject, start: number): NativeGen {
-  const cls = f.m.cls;
   const handlers = f.m.code!.handlers;
   for (let i = start; i < handlers.length; i++) {
     const h = handlers[i];
     if (f.pc < h.start || f.pc >= h.end) continue;
     if (h.catchType !== 0) {
       try {
+        const cls = f.m.cls;
         const name = t.vm.cpClassName(cls, h.catchType);
         const self = name === cls.cf?.name || name === cls.cf?.renamedFrom;
-        const target = cls.rcp[h.catchType] ?? (self ? cls : yield* t.vm.loadClassGen(t, cls.loader, name));
-        cls.rcp[h.catchType] = target;
+        const target = cls.rcp[h.catchType] ?? (self ? cls.viewOf ?? cls : yield* t.vm.loadClassGen(t, cls.loader, name));
+        // a redefinition while the class loaded gave the frame a version of its method, with the constants it had
+        f.m.cls.rcp[h.catchType] = target;
         if (!exc.cls.isSubclassOf(target)) continue;
       } catch (e) {
         if (e instanceof JavaThrow) exc = e.obj;

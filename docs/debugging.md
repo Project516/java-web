@@ -41,10 +41,11 @@ Breakpoints, single steps (into, over, out, by line or instruction, with the cla
 and death, method entry and exit with the returned value, field watchpoints (reads and writes of
 a field by bytecode, with the value to be written), thread suspension, stack frames and their
 locals, fields, arrays, strings, calls of methods and constructors in a suspended thread
-(`jdb`'s `eval`), and popping frames (an IDE's restart frame).
+(`jdb`'s `eval`), popping frames (an IDE's restart frame), and class redefinition (an IDE's hot
+code replace).
 
 Not supported, and reported as such in the capabilities: monitor events and monitor
-information, class redefinition, forcing a return, instance counts and `server=n`. Method entry and exit events cover methods with bytecode, and a method left by an
+information, forcing a return, instance counts and `server=n`. Method entry and exit events cover methods with bytecode, and a method left by an
 exception reports no exit.
 
 Popping frames follows HotSpot: the caller of the last popped frame stands before its invoke
@@ -52,6 +53,15 @@ again with the arguments as the popped frame left them, the locks the popped fra
 released, and `finally` blocks do not run. A native frame, a frame whose caller is native or VM
 code, and a thread blocked on a monitor cannot be popped (`OPAQUE_FRAME`); a frame with no Java
 caller answers `NO_MORE_FRAMES`.
+
+Class redefinition has HotSpot's default limits: only method bodies may change. A new version
+that adds or removes a field or a method, or changes the superclass, the interfaces, a modifier,
+or the nest, record or permitted subclasses attributes, is refused with HotSpot's error. New
+calls run the new bytecode, and compiled code for the class's methods is dropped. A frame that
+was running a method of the class finishes in the bytecode it started with. When that bytecode
+differs from the new version only in constant pool indices (EMCP), the debugger sees the frame
+in the current method, and breakpoints set there reach it. Otherwise the frame's method is
+obsolete, and the agent reports its locations with method id 0, as HotSpot's agent does.
 
 Stepping follows HotSpot's agent: a step ends on a new line in the frame it started in, in a
 called method that has line numbers (into), or in the caller when the frame returns.

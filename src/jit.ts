@@ -90,6 +90,16 @@ export function dropInlined(m: JMethod) {
   inlinedInto.delete(m);
 }
 
+// m's bytecode changed (class redefinition): its compiled code, code that inlined it and what was learned from it go
+export function forgetCode(m: JMethod) {
+  m.jit = null;
+  dropInlined(m);
+  analyses.delete(m);
+  regionInfos.delete(m);
+  deopts.delete(m);
+  keepsThis.delete(m);
+}
+
 function inlinable(callee: JMethod): boolean {
   if (inlining === null) return true;
   if ((callee.code?.breakpoints ?? 0) > 0) return false;

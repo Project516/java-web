@@ -3,7 +3,9 @@
 // are 8 bytes. A debugger attaches to one session at a time.
 
 import { className, decodeMutf8, encodeMutf8, utf8 } from "./classfile.ts";
+import type { ClassFile } from "./classfile.ts";
 import { Debugger, OPAQUE_FRAME } from "./debug.ts";
+import { checkRedefinition, isObsolete, latest } from "./redefine.ts";
 import type { DebugEvents } from "./debug.ts";
 import type { JVM } from "./jvm.ts";
 import { sourceFile } from "./natives/util.ts";
@@ -184,11 +186,13 @@ class In {
   f8() { this.need(8); const v = this.dv.getFloat64(this.pos); this.pos += 8; return v; }
   bool() { return this.u1() !== 0; }
   str() {
-    const n = this.u4();
+    return decodeMutf8(this.bytes(this.u4()));
+  }
+  bytes(n: number) {
     this.need(n);
-    const s = decodeMutf8(this.b.subarray(this.pos, this.pos + n));
+    const b = this.b.subarray(this.pos, this.pos + n);
     this.pos += n;
-    return s;
+    return b;
   }
 }
 
@@ -290,15 +294,18 @@ function patternMatch(name: string, pattern: string): boolean {
   return pattern[0] === "*" ? name.endsWith(pattern.slice(1)) : name.startsWith(pattern.slice(0, len));
 }
 
+// a version of a redefined method that the debugger sees as the current one has its lines, as on HotSpot
 function lineOf(m: JMethod, pc: number): number {
-  const lines = m.code?.lines;
+  const lines = latest(m).code?.lines;
   if (!lines || lines.length === 0) return -1;
   let line = lines[1];
   for (let i = 2; i < lines.length && lines[i] <= pc; i += 2) line = lines[i + 1];
   return line;
 }
 
-const hasLines = (m: JMethod) => (m.code?.lines?.length ?? 0) > 0;
+const hasLines = (m: JMethod) => (latest(m).code?.lines?.length ?? 0) > 0;
+// the class a method belongs to; a version of a redefined method runs in a view of it
+const classOf = (m: JMethod) => m.cls.viewOf ?? m.cls;
 const typeTag = (c: JClass) => (c.isArray ? 3 : c.isInterface ? 2 : 1);
 function hasSuper(c: JClass, name: string): boolean {
   for (const s of c.allSupers()) if (s.name === name) return true;
@@ -798,7 +805,9 @@ class Agent implements DebugEvents {
   private location(out: Out, f: AnyFrame | null, pc?: number) {
     const m = f?.m;
     if (!f || !m) return out.u1(0).u8(0).u8(0).u8(0);
-    return out.u1(typeTag(m.cls)).u8(this.typeId(m.cls)).u8(this.methodId(m)).u8(f instanceof Frame ? pc ?? f.pc : -1);
+    // as libjdwp, an obsolete method's id is 0
+    const c = classOf(m);
+    return out.u1(typeTag(c)).u8(this.typeId(c)).u8(isObsolete(m) ? 0 : this.methodId(latest(m))).u8(f instanceof Frame ? pc ?? f.pc : -1);
   }
 
   private frame(i: In): { t: JThread; f: Frame } {
@@ -830,7 +839,7 @@ class Agent implements DebugEvents {
         case 4: if (!cls || !cls.allSupers().has(m.cls)) return del; break;
         case 5: if (!cls || !patternMatch(nameOf(cls), m.pattern)) return del; break;
         case 6: if (cls && patternMatch(nameOf(cls), m.pattern)) return del; break;
-        case 7: if (!(w.frame instanceof Frame) || w.frame.m !== m.m || w.frame.pc !== m.pc) return del; break;
+        case 7: if (!(w.frame instanceof Frame) || latest(w.frame.m) !== m.m || w.frame.pc !== m.pc) return del; break;
         // the field's own class, as JVMTI names it in the event
         case 9: if (w.field !== m.field || m.cls !== m.field.cls) return del; break;
         case 8:
@@ -900,7 +909,7 @@ class Agent implements DebugEvents {
   }
 
   breakpoint(t: JThread, f: Frame): boolean {
-    const w: Where = { t, cls: f.m.cls, frame: f };
+    const w: Where = { t, cls: classOf(f.m), frame: f };
     return this.post(this.matching(EV.BREAKPOINT, w), t, EV.BREAKPOINT, (o) => this.at(t, o, f));
   }
 
@@ -910,7 +919,7 @@ class Agent implements DebugEvents {
       this.dbg.setStepping(t, false);
       return false;
     }
-    const w: Where = { t, cls: f.m.cls, frame: f };
+    const w: Where = { t, cls: classOf(f.m), frame: f };
     const events = this.methodEvents(t, f, w);
     let policy = Math.max(POLICY_NONE, ...events.map((e) => e.policy));
     // a method event that stops the thread goes alone: the step is decided when the instruction comes again
@@ -967,12 +976,12 @@ class Agent implements DebugEvents {
   }
 
   fieldAccess(t: JThread, f: Frame, field: JField, obj: JObject | null): boolean {
-    const w: Where = { t, cls: f.m.cls, frame: f, field, obj };
+    const w: Where = { t, cls: classOf(f.m), frame: f, field, obj };
     return this.post(this.matching(EV.FIELD_ACCESS, w), t, EV.FIELD_ACCESS, (o) => this.fieldEvent(o, t, f, field, obj));
   }
 
   fieldModification(t: JThread, f: Frame, field: JField, obj: JObject | null, value: any): boolean {
-    const w: Where = { t, cls: f.m.cls, frame: f, field, obj };
+    const w: Where = { t, cls: classOf(f.m), frame: f, field, obj };
     return this.post(this.matching(EV.FIELD_MODIFICATION, w), t, EV.FIELD_MODIFICATION, (o) => {
       this.fieldEvent(o, t, f, field, obj);
       this.putTagged(o, field.desc, value);
@@ -990,7 +999,7 @@ class Agent implements DebugEvents {
     const found = this.dbg.catchLocation(t, exc);
     // nothing catches it: the thread is on its way out, and its steps end
     if (!found) this.endSteps(t);
-    const w: Where = { t, cls: top?.m?.cls ?? null, frame: top };
+    const w: Where = { t, cls: top?.m ? classOf(top.m) : null, frame: top };
     return this.post(this.matching(EV.EXCEPTION, w, { obj: exc, caught: found !== null }), t, EV.EXCEPTION, (o) => {
       this.at(t, o, top);
       this.tagged(o, exc);
@@ -1102,7 +1111,7 @@ class Agent implements DebugEvents {
     if (s.depth === STEP_INTO && s.size === STEP_MIN) return this.completed(t, s);
     if (s.frame && t.frames[s.len - 1] !== s.frame) return this.completed(t, s);
     if (t.frames.length > s.len) {
-      return s.depth === STEP_INTO && !this.filtered(s.req, f.m.cls) && hasLines(f.m) && this.completed(t, s);
+      return s.depth === STEP_INTO && !this.filtered(s.req, classOf(f.m)) && hasLines(f.m) && this.completed(t, s);
     }
     if (s.depth === STEP_OUT) return false;
     if (s.size === STEP_MIN) return this.completed(t, s);
@@ -1317,11 +1326,29 @@ class Agent implements DebugEvents {
       for (const f of held ?? []) this.raw(f);
     });
     def(1, 17, () => {
-      // owned and contended monitors, monitor info, redefinition, early return: no
-      const caps = [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0];
+      // owned and contended monitors, monitor info, adding methods, unrestricted redefinition, early return: no
+      const caps = [1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0];
       return new Out().bytes(Uint8Array.from([...caps, ...new Array(32 - caps.length).fill(0)]));
     });
-    def(1, 18, () => fail(E.NOT_IMPLEMENTED));
+    def(1, 18, (i) => {
+      const defs: { c: JClass; bytes: Uint8Array; cf?: ClassFile }[] = [];
+      for (let n = i.u4(); n > 0; n--) defs.push({ c: this.cls(i), bytes: i.bytes(i.u4()).slice() });
+      // every class passes before any changes, as in JVMTI
+      for (const d of defs) {
+        const r = checkRedefinition(vm, d.c, d.bytes);
+        if (typeof r === "number") fail(r);
+        d.cf = r as ClassFile;
+      }
+      for (const d of defs) {
+        // libjdwp drops the breakpoints in a redefined class
+        for (const req of [...this.requests.values()]) {
+          if (req.kind === EV.BREAKPOINT && req.mods.some((m) => m.k === 7 && m.m.cls === d.c)) this.removeRequest(req);
+        }
+        this.dbg.redefine(d.c, d.cf!, d.bytes, this.allClasses());
+      }
+      // a step in a frame that now runs a version of its method goes on in that version
+      for (const s of this.steps.values()) if (s.frame instanceof Frame) s.method = s.frame.m;
+    });
     def(1, 19, () => fail(E.NOT_IMPLEMENTED));
     def(1, 21, () => fail(E.NOT_IMPLEMENTED));
     def(1, 22, () => {
@@ -1487,10 +1514,12 @@ class Agent implements DebugEvents {
       const b = c ? c.original ?? c.code : new Uint8Array(0);
       return new Out().u4(b.length).bytes(b);
     });
+    // a location in an obsolete method has method id 0; every other id is a current method
     def(6, 4, (i) => {
       this.cls(i);
-      this.method(i);
-      return new Out().u1(0);
+      const id = i.u8();
+      if (id !== 0) this.methods.get(id) ?? fail(E.INVALID_METHODID);
+      return new Out().u1(id === 0 ? 1 : 0);
     });
 
     // ObjectReference

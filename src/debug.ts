@@ -22,6 +22,8 @@ import type { JVM } from "./jvm.ts";
 import { Tag, cpA, cpB, cpTag, utf8 } from "./classfile.ts";
 import { dropInlined, hooks, insnLength } from "./jit.ts";
 import { syncBlocks } from "./natives/management.ts";
+import { latest, redefineClass, versions } from "./redefine.ts";
+import type { ClassFile } from "./classfile.ts";
 
 export const BREAKPOINT = 0xca;
 
@@ -97,7 +99,7 @@ export class Debugger {
 
   // restores the instruction at pc once no breakpoint or watch needs it
   private unpatch(m: JMethod, pc: number) {
-    if (this.bps.get(m)?.has(pc) || this.sites.get(m)?.has(pc)) return;
+    if (this.bps.get(latest(m))?.has(pc) || this.sites.get(m)?.has(pc)) return;
     const pcs = this.patched.get(m);
     if (!pcs?.delete(pc)) return;
     const code = m.code!;
@@ -118,6 +120,8 @@ export class Debugger {
     if (code === null || pc >= code.code.length) return;
     addPc(this.bps, m, pc);
     this.patch(m, pc);
+    // as HotSpot, in the EMCP versions frames still run, where pc starts an instruction there
+    for (const v of versions(m)) if (startsInsn(v.code!.original ?? v.code!.code, pc)) this.patch(v, pc);
   }
 
   clearBreakpoint(m: JMethod, pc: number) {
@@ -125,6 +129,7 @@ export class Debugger {
     if (!pcs?.delete(pc)) return;
     if (pcs.size === 0) this.bps.delete(m);
     this.unpatch(m, pc);
+    for (const v of versions(m)) this.unpatch(v, pc);
   }
 
   clearAllBreakpoints() {
@@ -138,7 +143,7 @@ export class Debugger {
     const m = f.m, pc = f.pc;
     if (this.stopped.get(f) !== pc) {
       this.stopped.set(f, pc);
-      if (this.bps.get(m)?.has(pc) && this.events.breakpoint(t, f)) return 0;
+      if (this.bps.get(latest(m))?.has(pc) && this.events.breakpoint(t, f)) return 0;
     }
     if (this.watched.get(f) !== pc && this.sites.get(m)?.has(pc)) {
       const r = this.fieldEvent(t, f);
@@ -171,7 +176,7 @@ export class Debugger {
   }
 
   hasBreakpoint(m: JMethod, pc: number): boolean {
-    return this.bps.get(m)?.has(pc) ?? false;
+    return this.bps.get(latest(m))?.has(pc) ?? false;
   }
 
   // ---- field watches ----------------------------------------------------------
@@ -194,30 +199,36 @@ export class Debugger {
     }
     const old = this.sites;
     this.sites = new Map();
-    for (const c of classes) this.scan(c);
+    this.scan(this.methodsOf(classes));
     for (const [m, pcs] of old) for (const pc of pcs) this.unpatch(m, pc);
   }
 
   // c is defined: patches its watch sites
   prepared(c: JClass) {
-    if (this.keys.size > 0) this.scan(c);
+    if (this.keys.size > 0) this.scan(c.methods);
   }
 
-  // Patches the field instructions of c whose constant names a field with the name and type of a watched one.
-  private scan(c: JClass) {
-    const cp = c.cf?.cp;
-    if (!cp) return;
-    const refs = new Map<number, number>();
-    for (let i = 1; i < cp.length; i++) {
-      if (cpTag(cp, i) !== Tag.Fieldref) continue;
-      const nat = cpB(cp, i);
-      const bits = this.keys.get(`${utf8(cp, cpA(cp, nat))}:${utf8(cp, cpB(cp, nat))}`);
-      if (bits) refs.set(i, bits);
+  // the methods of classes, and the versions of their redefined methods that frames run
+  private *methodsOf(classes: Iterable<JClass>): Iterable<JMethod> {
+    const of = new Set<JClass>();
+    for (const c of classes) {
+      of.add(c);
+      yield* c.methods;
     }
-    if (refs.size === 0) return;
-    for (const m of c.methods) {
-      const code = m.code;
-      if (!code) continue;
+    for (const t of this.vm.threads) {
+      for (const f of t.frames) if (f instanceof Frame && f.m.cls.viewOf && of.has(f.m.cls.viewOf)) yield f.m;
+    }
+  }
+
+  // Patches the field instructions whose constant names a field with the name and type of a watched one.
+  private scan(methods: Iterable<JMethod>) {
+    const refsOf = new Map<ClassFile, Map<number, number>>();
+    for (const m of methods) {
+      const code = m.code, cf = m.cls.cf;
+      if (!code || !cf) continue;
+      let refs = refsOf.get(cf);
+      if (!refs) refsOf.set(cf, (refs = this.fieldRefs(cf)));
+      if (refs.size === 0) continue;
       const b = code.original ?? code.code;
       for (let pc = 0; pc < b.length; pc += insnLength(b, pc)) {
         const op = b[pc];
@@ -228,6 +239,19 @@ export class Debugger {
         this.patch(m, pc);
       }
     }
+  }
+
+  // the field constants of cf that name a field with a watched name and type, with the watch bits
+  private fieldRefs(cf: ClassFile): Map<number, number> {
+    const cp = cf.cp;
+    const refs = new Map<number, number>();
+    for (let i = 1; i < cp.length; i++) {
+      if (cpTag(cp, i) !== Tag.Fieldref) continue;
+      const nat = cpB(cp, i);
+      const bits = this.keys.get(`${utf8(cp, cpA(cp, nat))}:${utf8(cp, cpB(cp, nat))}`);
+      if (bits) refs.set(i, bits);
+    }
+    return refs;
   }
 
   // The field instruction at f.pc is about to run: reports it when the field it resolves to is watched,
@@ -281,6 +305,23 @@ export class Debugger {
     t.pushNative(rethrow(exc), null, "V", false);
     this.rethrows.set(t, t.top!);
     return true;
+  }
+
+  // ---- redefinition ---------------------------------------------------------
+
+  // Gives c a new class file that checkRedefinition passed; classes are the loaded classes. The agent
+  // has cleared c's breakpoints. Watch sites in the old code, and in versions no frame runs any more,
+  // go; they are patched again in the new code and in the versions frames keep running.
+  redefine(c: JClass, cf: ClassFile, bytes: Uint8Array, classes: Iterable<JClass>) {
+    const live = new Set<JMethod>();
+    for (const t of this.vm.threads) for (const f of t.frames) if (f instanceof Frame) live.add(f.m);
+    for (const [m, pcs] of [...this.sites]) {
+      if (m.cls !== c && !(m.cls.viewOf === c && !live.has(m))) continue;
+      this.sites.delete(m);
+      for (const pc of pcs) this.unpatch(m, pc);
+    }
+    redefineClass(this.vm, c, cf, bytes, classes);
+    if (this.keys.size > 0) this.scan(this.methodsOf([c]));
   }
 
   // ---- popping frames ---------------------------------------------------------
@@ -414,6 +455,12 @@ function blockLocks(t: JThread, f: Frame): JObject[] {
     if (o instanceof JObject && monitorOf(o)?.owner === t) held.push(o);
   }
   return held;
+}
+
+function startsInsn(b: Uint8Array, at: number): boolean {
+  let pc = 0;
+  while (pc < at) pc += insnLength(b, pc);
+  return pc === at;
 }
 
 function addPc(map: Map<JMethod, Set<number>>, m: JMethod, pc: number) {
