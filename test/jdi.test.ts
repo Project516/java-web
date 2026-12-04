@@ -63,9 +63,10 @@ test("JDI in one VM debugs another VM through the JDWP agent, as on HotSpot", { 
     },
     stderr: (b) => targetOut.push(b),
   });
-  // a target that ends before it listens fails the test at once
-  await Promise.race([listened, target.then((c) => {
-    throw new Error(`the target exited (${c}) before listening: ${Buffer.concat(targetOut).toString("utf8")}`);
+  // a target that ends before it listens fails the test at once; once it listens, its end is awaited below
+  let ready = false;
+  await Promise.race([listened.then(() => { ready = true; }), target.then((c) => {
+    if (!ready) throw new Error(`the target exited (${c}) before listening: ${Buffer.concat(targetOut).toString("utf8")}`);
   })]);
   const debuggerOut: Uint8Array[] = [], debuggerErr: Uint8Array[] = [];
   const code = await runNode({
