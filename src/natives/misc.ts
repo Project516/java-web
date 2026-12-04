@@ -152,7 +152,7 @@ function isInstanceField(o: JObject | null, off: number): o is JObject {
   return o !== null && off < STATIC_OFFSET_BASE && !(o instanceof JArray);
 }
 
-function cas(t: JThread, o: JObject | null, off: bigint, k: string, expect: any, v: any): any {
+export function unsafeCas(t: JThread, o: JObject | null, off: bigint, k: string, expect: any, v: any): any {
   const n = Number(off);
   if (isInstanceField(o, n)) return casField(o, n, expect, v);
   const cur = unsafeGet(t, o, off, k);
@@ -189,16 +189,16 @@ for (const [name, k] of KINDS) {
 }
 for (const [name, k, desc] of [["Int", "I", "I"], ["Long", "J", "J"], ["Reference", "L", "Ljava/lang/Object;"]]) {
   unsafe[`${U}compareAndSet${name}(Ljava/lang/Object;J${desc}${desc})Z`] =
-    (t, [, o, off, e, v]) => cas(t, o, off, k, e, v) === e;
+    (t, [, o, off, e, v]) => unsafeCas(t, o, off, k, e, v) === e;
   unsafe[`${U}compareAndExchange${name}(Ljava/lang/Object;J${desc}${desc})${desc}`] =
-    (t, [, o, off, e, v]) => cas(t, o, off, k, e, v);
+    (t, [, o, off, e, v]) => unsafeCas(t, o, off, k, e, v);
 }
 
 // Java methods of Unsafe that pack sub-word CAS into an aligned int; with
 // slot-based field offsets that would hit the neighbouring field.
 export const intrinsics: Natives = {
-  [`${U}compareAndExchangeByte(Ljava/lang/Object;JBB)B`]: (t, [, o, off, e, v]) => cas(t, o, off, "B", e, v),
-  [`${U}compareAndExchangeShort(Ljava/lang/Object;JSS)S`]: (t, [, o, off, e, v]) => cas(t, o, off, "S", e, v),
+  [`${U}compareAndExchangeByte(Ljava/lang/Object;JBB)B`]: (t, [, o, off, e, v]) => unsafeCas(t, o, off, "B", e, v),
+  [`${U}compareAndExchangeShort(Ljava/lang/Object;JSS)S`]: (t, [, o, off, e, v]) => unsafeCas(t, o, off, "S", e, v),
   // as bytecode, they go through the BigInt of the value's bits
   "java/lang/Math.abs(D)D": (_t, [v]) => Math.abs(v),
   "java/lang/Math.abs(F)F": (_t, [v]) => Math.abs(v),
@@ -215,29 +215,33 @@ for (const [name, k] of KINDS) {
 for (const [name, k, desc] of [["Int", "I", "I"], ["Long", "J", "J"], ["Reference", "L", "Ljava/lang/Object;"]]) {
   for (const suffix of ["Plain", "Acquire", "Release", ""]) {
     intrinsics[`${U}weakCompareAndSet${name}${suffix}(Ljava/lang/Object;J${desc}${desc})Z`] =
-      (t, [, o, off, e, v]) => cas(t, o, off, k, e, v) === e;
+      (t, [, o, off, e, v]) => unsafeCas(t, o, off, k, e, v) === e;
   }
   for (const suffix of ["Acquire", "Release"]) {
     intrinsics[`${U}compareAndExchange${name}${suffix}(Ljava/lang/Object;J${desc}${desc})${desc}`] =
-      (t, [, o, off, e, v]) => cas(t, o, off, k, e, v);
+      (t, [, o, off, e, v]) => unsafeCas(t, o, off, k, e, v);
   }
   for (const suffix of ["", "Acquire", "Release"]) {
-    intrinsics[`${U}getAndSet${name}${suffix}(Ljava/lang/Object;J${desc})${desc}`] = (t, [, o, off, x]) => {
-      const n = Number(off);
-      if (isInstanceField(o, n)) return swapField(o, n, x);
-      const old = unsafeGet(t, o, off, k);
-      unsafePut(t, o, off, k, x);
-      return old;
-    };
+    intrinsics[`${U}getAndSet${name}${suffix}(Ljava/lang/Object;J${desc})${desc}`] = (t, [, o, off, x]) => unsafeSwap(t, o, off, k, x);
     if (k === "L") continue;
-    intrinsics[`${U}getAndAdd${name}${suffix}(Ljava/lang/Object;J${desc})${desc}`] = (t, [, o, off, d]) => {
-      const n = Number(off);
-      if (isInstanceField(o, n)) return addField(o, n, d, k === "J");
-      const old = unsafeGet(t, o, off, k);
-      unsafePut(t, o, off, k, k === "I" ? (old + d) | 0 : BigInt.asIntN(64, old + d));
-      return old;
-    };
+    intrinsics[`${U}getAndAdd${name}${suffix}(Ljava/lang/Object;J${desc})${desc}`] = (t, [, o, off, d]) => unsafeAdd(t, o, off, k, d);
   }
+}
+
+export function unsafeSwap(t: JThread, o: JObject | null, off: bigint, k: string, x: any): any {
+  const n = Number(off);
+  if (isInstanceField(o, n)) return swapField(o, n, x);
+  const old = unsafeGet(t, o, off, k);
+  unsafePut(t, o, off, k, x);
+  return old;
+}
+
+export function unsafeAdd(t: JThread, o: JObject | null, off: bigint, k: string, d: any): any {
+  const n = Number(off);
+  if (isInstanceField(o, n)) return addField(o, n, d, k === "J");
+  const old = unsafeGet(t, o, off, k);
+  unsafePut(t, o, off, k, k === "I" ? (old + d) | 0 : BigInt.asIntN(64, old + d));
+  return old;
 }
 
 // Unaligned access, intrinsics in HotSpot too: one native-order read or write

@@ -18,6 +18,7 @@
 import { cpB, cpTag, cpValue, Tag, utf8 } from "./classfile.ts";
 import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf, evalBlocked } from "./runtime.ts";
 import { memberTarget } from "./natives/invoke.ts";
+import { unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
 import { concatStrings } from "./natives/strings.ts";
 import { WIDTH } from "./natives/misc.ts";
 import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./thread.ts";
@@ -394,6 +395,11 @@ const runtime = {
     if (v <= -9223372036854775808) return LONG_MIN;
     return BigInt(Math.trunc(v));
   },
+  uget: unsafeGet,
+  uput: unsafePut,
+  ucas: unsafeCas,
+  uswap: unsafeSwap,
+  uadd: unsafeAdd,
   dbits(v: number) { f64[0] = v; return i64[0]; },
   bitsd(v: bigint) { i64[0] = v; return f64[0]; },
   fbits(v: number) { f32[0] = v; return i32[0]; },
@@ -1342,13 +1348,13 @@ function regionInvoke(g: Gen, b: Body, op: number, pc: number, d: number, target
     callee = site.m;
     guard = site.c;
   }
-  if (!callee.code || callee.isAbstract) throw NO_INLINE;
+  const trivial = trivialBody(callee);
+  if (!trivial && (!callee.code || callee.isAbstract)) throw NO_INLINE;
   const n = target.argSlots;
   const base = d - n;
   const args = Array.from({ length: n }, (_, i) => b.S(base + i));
   const result = target.ret === "V" ? null : b.S(base);
   const check = guard === null ? "" : `if(${known ? "" : `${args[0]}!==null&&`}${args[0]}.cls!==${g.K(guard)}){dpc=${pc};dsp=${d};throw rt.DEOPT;}`;
-  const trivial = trivialBody(callee);
   const needNull = !callee.isStatic && !known;
   if (trivial) return check + genInline(trivial, result ?? "v", args, pc, needNull);
   return check + (needNull ? `if(${args[0]}===null)np(${pc});` : "") + genRegion(g, b, callee, args, result, pc, base);
@@ -1452,7 +1458,8 @@ function leafExpr(m: JMethod): ((args: string[]) => string) | null {
   }
 }
 
-// natives HotSpot intrinsifies that cannot throw or call back, as JS expressions
+// Natives HotSpot intrinsifies that cannot throw or call back, as JS
+// expressions over their argument values (the receiver first).
 const PURE: Record<string, (args: string[]) => string> = {
   "java/lang/Math.abs(D)D": (a) => `Math.abs(${a[0]})`,
   "java/lang/Math.abs(F)F": (a) => `Math.abs(${a[0]})`,
@@ -1461,11 +1468,37 @@ const PURE: Record<string, (args: string[]) => string> = {
   "java/lang/Float.floatToRawIntBits(F)I": (a) => `rt.fbits(${a[0]})`,
   "java/lang/Float.intBitsToFloat(I)F": (a) => `rt.bitsf(${a[0]})`,
 };
+// Unsafe's field, array and memory accessors
+{
+  const U = "jdk/internal/misc/Unsafe.";
+  const kinds = [["Int", "I"], ["Reference", "L"], ["Boolean", "Z"], ["Byte", "B"], ["Short", "S"], ["Char", "C"],
+    ["Long", "J"], ["Float", "F"], ["Double", "D"]];
+  for (const [name, k] of kinds) {
+    const desc = k === "L" ? "Ljava/lang/Object;" : k;
+    for (const suffix of ["", "Volatile", "Acquire", "Opaque"]) {
+      PURE[`${U}get${name}${suffix}(Ljava/lang/Object;J)${desc}`] = (a) => `rt.uget(t,${a[1]},${a[2]},"${k}")`;
+    }
+    for (const suffix of ["", "Volatile", "Release", "Opaque"]) {
+      PURE[`${U}put${name}${suffix}(Ljava/lang/Object;J${desc})V`] = (a) => `rt.uput(t,${a[1]},${a[2]},"${k}",${a[3]})`;
+    }
+  }
+  for (const [name, k, desc] of [["Int", "I", "I"], ["Long", "J", "J"], ["Reference", "L", "Ljava/lang/Object;"]]) {
+    const cas = (a: string[]) => `(rt.ucas(t,${a[1]},${a[2]},"${k}",${a[3]},${a[4]})===${a[3]}?1:0)`;
+    PURE[`${U}compareAndSet${name}(Ljava/lang/Object;J${desc}${desc})Z`] = cas;
+    for (const suffix of ["Plain", "Acquire", "Release", ""]) PURE[`${U}weakCompareAndSet${name}${suffix}(Ljava/lang/Object;J${desc}${desc})Z`] = cas;
+    for (const suffix of ["", "Acquire", "Release"]) {
+      PURE[`${U}compareAndExchange${name}${suffix}(Ljava/lang/Object;J${desc}${desc})${desc}`] = (a) => `rt.ucas(t,${a[1]},${a[2]},"${k}",${a[3]},${a[4]})`;
+      PURE[`${U}getAndSet${name}${suffix}(Ljava/lang/Object;J${desc})${desc}`] = (a) => `rt.uswap(t,${a[1]},${a[2]},"${k}",${a[3]})`;
+      if (k !== "L") PURE[`${U}getAndAdd${name}${suffix}(Ljava/lang/Object;J${desc})${desc}`] = (a) => `rt.uadd(t,${a[1]},${a[2]},"${k}",${a[3]})`;
+    }
+  }
+}
+PURE["java/lang/Class.isInstance(Ljava/lang/Object;)Z"] = (a) => `(${a[1]}!==null&&${a[1]}.cls.isAssignableTo(t.vm.classOf(${a[0]}))?1:0)`;
 
 function trivialBody(m: JMethod): Trivial | null {
   if (m.isNative) {
-    const build = m.cls.loader === null ? PURE[`${m.cls.name}.${m.key}`] : undefined;
-    return build ? { kind: "expr", build } : null;
+    const pure = m.cls.loader === null ? PURE[`${m.cls.name}.${m.key}`] : undefined;
+    return pure ? { kind: "expr", build: (args) => pure(nativeArgs(m, args)) } : null;
   }
   if (!m.code || m.isSynchronized || m.isAbstract || !inlinable(m)) return null;
   const c = m.code.code;
@@ -1572,7 +1605,7 @@ function genInvoke(
   parts.push(`${res("t.ret")}}`);
   // a native callee runs here; anything else goes through the interpreter
   const xp = g.xcode(pc, base, EXIT_SUSPEND), xi = g.xcode(pc, slowDepth, EXIT_INTERPRET);
-  parts.push(`else{v=rt.slowCall(t,tm,[${nativeArgs(target, args)}],${xp},${xi});if(v===rt.E){x=rt.xc;break X;}`);
+  parts.push(`else{v=rt.slowCall(t,tm,[${nativeArgs(target, args).join(",")}],${xp},${xi});if(v===rt.E){x=rt.xc;break X;}`);
   parts.push(`${res("v")}if(t.state!==0)${exit(next, ret === "V" ? base : base + (isWide(ret) ? 2 : 1), EXIT_SUSPEND)}}`);
   return parts.join("");
 }
@@ -1661,7 +1694,7 @@ function genUnsafeArray(g: Gen, k: string, m: JMethod, args: string[], call: str
   return `if(${fast}){${access}}else{${call}}`;
 }
 
-function nativeArgs(m: JMethod, args: string[]): string {
+function nativeArgs(m: JMethod, args: string[]): string[] {
   const out: string[] = [];
   let i = 0;
   if (!m.isStatic) out.push(args[i++]);
@@ -1669,7 +1702,7 @@ function nativeArgs(m: JMethod, args: string[]): string {
     out.push(args[i]);
     i += isWide(p) ? 2 : 1;
   }
-  return out.join(",");
+  return out;
 }
 
 // Operand stack change of the instruction at pc, in slots.
