@@ -226,6 +226,16 @@
     await Files.copy(source, target, [StandardCopyOption.REPLACE_EXISTING]);
     return (await (await cjFileBlob("/files/SelfTest.class")).arrayBuffer()).byteLength > 1000;
   }, true);
+  await step("cjFileBlob reads a file Java still holds open", async () => {
+    const FileOutputStream = await lib.java.io.FileOutputStream;
+    const PrintStream = await lib.java.io.PrintStream;
+    const out = await new PrintStream(await new FileOutputStream("/files/open.txt"));
+    await out.print("hello");
+    await out.flush();
+    const text = await (await cjFileBlob("/files/open.txt")).text();
+    await out.close();
+    return text;
+  }, "hello");
   const src = "public class Hi { public static void main(String[] a) { System.out.println(\"hi \" + a.length); } }";
   await step("compile", () => cls.compile("/files/selftest", "Hi", src));
   await step("compileAgain", () => cls.compile("/files/selftest", "Hi", src));

@@ -2,7 +2,7 @@
 // file system: /str lasts for the page, /files is also kept in IndexedDB.
 // A library VM stays up and serves calls until the page goes away.
 
-import { MemoryBackend, VFS } from "../fs.ts";
+import { MemoryBackend, VFS, normalize } from "../fs.ts";
 import { JVM, SnapshotError } from "../jvm.ts";
 import { MAX_HEAP, resetAllocationCheck, setAllocationCheck, setMaxHeap, trackArrays } from "../runtime.ts";
 import { HttpBackend, parsePack } from "./http.ts";
@@ -12,6 +12,7 @@ import type { LibraryError, LibraryReply } from "../library.ts";
 import type { NativeReply } from "../bridge.ts";
 import { LoopbackHub, LoopbackNet, ipv4Literal } from "../sockets.ts";
 import { parseJavaAgent } from "../agents.ts";
+import { syncOpenFiles } from "../natives/io.ts";
 import type { LoopbackPeers } from "../sockets.ts";
 import type { FromWorker, InitMessage, ToWorker } from "./protocol.ts";
 
@@ -294,7 +295,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       vms.get(m.lib)?.library.release(m.ids);
       break;
     case "readFile": {
-      const data = vfs?.read(m.path);
+      const path = normalize(m.path);
+      for (const vm of vms.values()) syncOpenFiles(vm, path);
+      const data = vfs?.read(path);
       reply(m.id, data ? Promise.resolve({ value: data.slice() }) : Promise.reject(new Error(`cannot read ${m.path}`)));
       break;
     }
