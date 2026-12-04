@@ -12,19 +12,21 @@ const MD5 = "sun/security/provider/MD5";
 const SHA1 = "sun/security/provider/SHA";
 const SHA2 = "sun/security/provider/SHA2";
 const SHA5 = "sun/security/provider/SHA5";
+const SHA3 = "sun/security/provider/SHA3";
 const BI = "java/math/BigInteger";
 const AES = "com/sun/crypto/provider/AESCrypt";
 const P256 = "sun/security/util/math/intpoly/MontgomeryIntegerPolynomialP256";
 
-// the `state` field's slot in each digest class
-const stateSlots = new WeakMap<JVM, Map<string, FieldKey>>();
-function state(t: JThread, self: JObject, cls: string): JArray {
-  let m = stateSlots.get(t.vm);
-  if (!m) stateSlots.set(t.vm, (m = new Map()));
-  let slot = m.get(cls);
-  if (slot === undefined) m.set(cls, (slot = t.vm.keyOf(cls, "state")));
-  return self[slot] as JArray;
+// a digest field's slot in each VM
+const slots = new WeakMap<JVM, Map<string, FieldKey>>();
+function field(t: JThread, self: JObject, cls: string, name = "state"): any {
+  let m = slots.get(t.vm);
+  if (!m) slots.set(t.vm, (m = new Map()));
+  let slot = m.get(cls + name);
+  if (slot === undefined) m.set(cls + name, (slot = t.vm.keyOf(cls, name)));
+  return self[slot];
 }
+const state = (t: JThread, self: JObject, cls: string) => field(t, self, cls) as JArray;
 
 // big-endian 32-bit word of a byte array
 function word(b: Int8Array, p: number): number {
@@ -202,6 +204,67 @@ function sha512(s: BigInt64Array, b: Int8Array, ofs: number) {
     s[i] = (BigInt(hi) << 32n) | BigInt(l >>> 0);
   };
   add(0, ah, al); add(1, bh, bl); add(2, ch, cl); add(3, dh, dl); add(4, eh, el); add(5, fh, fl); add(6, gh, gl); add(7, hh, hl);
+}
+
+// ---- SHA-3: Keccak-f[1600] on 32-bit halves of the 25 lanes -----------------
+
+const KECCAK_RC = [
+  "0000000000000001", "0000000000008082", "800000000000808a", "8000000080008000", "000000000000808b", "0000000080000001",
+  "8000000080008081", "8000000000008009", "000000000000008a", "0000000000000088", "0000000080008009", "000000008000000a",
+  "000000008000808b", "800000000000008b", "8000000000008089", "8000000000008003", "8000000000008002", "8000000000000080",
+  "000000000000800a", "800000008000000a", "8000000080008081", "8000000000008080", "0000000080000001", "8000000080008008",
+].map((x) => [parseInt(x.slice(0, 8), 16) | 0, parseInt(x.slice(8), 16) | 0]);
+// rotation of lane x + 5y, and the lane it moves to
+const KECCAK_ROT = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14];
+const KECCAK_TO = Array.from({ length: 25 }, (_, i) => Math.floor(i / 5) + 5 * ((2 * (i % 5) + 3 * Math.floor(i / 5)) % 5));
+const kc = new Int32Array(10), kb = new Int32Array(50);
+
+// a long[25] as little-endian int pairs: lane i is (s[2i], s[2i+1]) as (low, high)
+function lanes(a: BigInt64Array): Int32Array {
+  return new Int32Array(a.buffer, a.byteOffset, 50);
+}
+
+function keccak(s: Int32Array) {
+  const c = kc, b = kb;
+  for (let round = 0; round < 24; round++) {
+    for (let x = 0; x < 5; x++) {
+      c[2 * x] = s[2 * x] ^ s[2 * x + 10] ^ s[2 * x + 20] ^ s[2 * x + 30] ^ s[2 * x + 40];
+      c[2 * x + 1] = s[2 * x + 1] ^ s[2 * x + 11] ^ s[2 * x + 21] ^ s[2 * x + 31] ^ s[2 * x + 41];
+    }
+    for (let x = 0; x < 5; x++) {
+      const p = 2 * ((x + 4) % 5), n = 2 * ((x + 1) % 5);
+      // C[x-1] ^ rotl(C[x+1], 1)
+      const dl = c[p] ^ ((c[n] << 1) | (c[n + 1] >>> 31)), dh = c[p + 1] ^ ((c[n + 1] << 1) | (c[n] >>> 31));
+      for (let y = 0; y < 25; y += 5) {
+        s[2 * (x + y)] ^= dl;
+        s[2 * (x + y) + 1] ^= dh;
+      }
+    }
+    for (let i = 0; i < 25; i++) {
+      const lo = s[2 * i], hi = s[2 * i + 1], r = KECCAK_ROT[i], to = 2 * KECCAK_TO[i];
+      if (r === 0) { b[to] = lo; b[to + 1] = hi; }
+      else if (r < 32) { b[to] = (lo << r) | (hi >>> (32 - r)); b[to + 1] = (hi << r) | (lo >>> (32 - r)); }
+      else if (r === 32) { b[to] = hi; b[to + 1] = lo; }
+      else { const q = r - 32; b[to] = (hi << q) | (lo >>> (32 - q)); b[to + 1] = (lo << q) | (hi >>> (32 - q)); }
+    }
+    for (let y = 0; y < 25; y += 5) {
+      for (let x = 0; x < 5; x++) {
+        const i = 2 * (x + y), j = 2 * ((x + 1) % 5 + y), k = 2 * ((x + 2) % 5 + y);
+        s[i] = b[i] ^ (~b[j] & b[k]);
+        s[i + 1] = b[i + 1] ^ (~b[j + 1] & b[k + 1]);
+      }
+    }
+    s[0] ^= KECCAK_RC[round][1];
+    s[1] ^= KECCAK_RC[round][0];
+  }
+}
+
+// SHA3.implCompress0: XORs a block into the state, little-endian, then permutes
+function sha3(s: Int32Array, block: number, b: Int8Array, ofs: number) {
+  for (let i = 0; i < block / 4; i++, ofs += 4) {
+    s[i] ^= (b[ofs] & 255) | ((b[ofs + 1] & 255) << 8) | ((b[ofs + 2] & 255) << 16) | (b[ofs + 3] << 24);
+  }
+  keccak(s);
 }
 
 // ---- BigInteger: big-endian int[] magnitudes as one BigInt -----------------
@@ -383,6 +446,13 @@ export const intrinsics: Natives = {
     sha256(state(t, self, SHA2).a as Int32Array, (buf as JArray).a as Int8Array, ofs),
   [`${SHA5}.implCompress0([BI)V`]: (t, [self, buf, ofs]) =>
     sha512(state(t, self, SHA5).a as BigInt64Array, (buf as JArray).a as Int8Array, ofs),
+  [`${SHA3}.implCompress0([BI)V`]: (t, [self, buf, ofs]) =>
+    sha3(lanes(state(t, self, SHA3).a as BigInt64Array), field(t, self, "sun/security/provider/DigestBase", "blockSize") as number, (buf as JArray).a as Int8Array, ofs),
+  [`${SHA3}Parallel.doubleKeccak([J[J)I`]: (_t, [a, b]) => {
+    keccak(lanes((a as JArray).a as BigInt64Array));
+    keccak(lanes((b as JArray).a as BigInt64Array));
+    return 1;
+  },
 
   [`${BI}.implMontgomeryMultiply([I[I[IIJ[I)[I`]: (_t, [a, b, n, len, inv, product]) =>
     montgomery(toBig(a.a, 0, len), toBig(b.a, 0, len), n.a, len, inv, product),
