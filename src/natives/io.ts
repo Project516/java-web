@@ -409,7 +409,13 @@ function openHost(fs: VFS, abs: string, write: boolean, readable: boolean): File
 // Writes reach the file system when a file is closed. Another open or a stat
 // of the same path sees them at once on a real OS, so write them out first.
 export function syncPath(t: JThread, abs: string) {
-  for (const f of table(t).files.values()) if (f.path === abs) flush(t, f);
+  syncOpenFiles(t.vm, abs);
+}
+
+// The same for a reader outside Java, such as the page's cjFileBlob.
+export function syncOpenFiles(vm: JVM, abs: string) {
+  const tab = vm.state.get("fds") as FdTable | undefined;
+  if (tab) for (const f of tab.files.values()) if (f.path === abs) flushFile(vm, f);
 }
 
 // Pending writes go out first, so closing the file later does not change the time again.
@@ -433,14 +439,18 @@ export function fileOf(t: JThread, fd: number): OpenFile {
 
 // Writes the file's buffered bytes; false if the host refused them.
 export function flush(t: JThread, f: OpenFile): boolean {
+  return flushFile(t.vm, f);
+}
+
+function flushFile(vm: JVM, f: OpenFile): boolean {
   if (f.dirty && f.writable && f.path) {
     const data = f.data.slice(0, f.size);
-    let ok = t.vm.fs.write(f.path, data);
+    let ok = vm.fs.write(f.path, data);
     // an open file keeps its write access when the file's mode changes, as an fd does
     let mode = 0;
-    if (!ok && t.vm.fs.chmod(f.path, (m) => (mode = m) | 0o200)) {
-      ok = t.vm.fs.write(f.path, data);
-      t.vm.fs.chmod(f.path, () => mode);
+    if (!ok && vm.fs.chmod(f.path, (m) => (mode = m) | 0o200)) {
+      ok = vm.fs.write(f.path, data);
+      vm.fs.chmod(f.path, () => mode);
     }
     if (ok) f.dirty = false;
     return ok;
