@@ -20,7 +20,7 @@ import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMet
 import { memberTarget } from "./natives/invoke.ts";
 import { WIDTH, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
 import { concatStrings } from "./natives/strings.ts";
-import { arraycopy } from "./natives/lang.ts";
+import { arraycopy, nanoTime } from "./natives/lang.ts";
 import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./thread.ts";
 import type { JThread } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
@@ -401,6 +401,7 @@ const runtime = {
   ucas: unsafeCas,
   uswap: unsafeSwap,
   uadd: unsafeAdd,
+  nanoTime,
   arraycopy(t: JThread, s: JObject | null, sp: number, d: JObject | null, dp: number, n: number, pc: number) {
     try {
       arraycopy(t, s, sp, d, dp, n);
@@ -1505,6 +1506,13 @@ const PURE: Record<string, (args: string[], pc: number) => string> = {
     }
   }
 }
+PURE["java/lang/Object.getClass()Ljava/lang/Class;"] = (a) => `t.vm.mirror(${a[0]}.cls)`;
+PURE["java/lang/Object.hashCode()I"] = (a) => `t.vm.identityHash(${a[0]})`;
+PURE["java/lang/System.identityHashCode(Ljava/lang/Object;)I"] = (a) => `(${a[0]}===null?0:t.vm.identityHash(${a[0]}))`;
+PURE["java/lang/Thread.currentThread()Ljava/lang/Thread;"] = () => "(t.mounted??t.obj)";
+PURE["java/lang/Thread.currentCarrierThread()Ljava/lang/Thread;"] = () => "t.obj";
+PURE["java/lang/System.nanoTime()J"] = () => "rt.nanoTime()";
+PURE["java/lang/System.currentTimeMillis()J"] = () => "BigInt(Date.now())";
 // throws as the native does, with its frame on top of the stack trace
 PURE[ARRAYCOPY] = (a, pc) => `rt.arraycopy(t,${a.join(",")},${pc})`;
 PURE["java/lang/Class.isInstance(Ljava/lang/Object;)Z"] = (a) => `(${a[1]}!==null&&${a[1]}.cls.isAssignableTo(t.vm.classOf(${a[0]}))?1:0)`;
