@@ -119,7 +119,9 @@ function fill(vm: JVM, s: JObject, value: Int8Array, coder: number) {
 
 function copy(src: Int8Array, n: number): Int8Array {
   const out = newBytes(n);
-  out.set(n === src.length ? src : src.subarray(0, n));
+  // a short loop beats making a subarray view
+  if (n > 64) out.set(n === src.length ? src : src.subarray(0, n));
+  else for (let i = 0; i < n; i++) out[i] = src[i];
   return out;
 }
 

@@ -16,9 +16,10 @@
 // interpreted call.
 
 import { cpB, cpTag, cpValue, Tag, utf8 } from "./classfile.ts";
-import { ACC_FINAL, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf, evalBlocked } from "./runtime.ts";
+import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf, evalBlocked } from "./runtime.ts";
 import { memberTarget } from "./natives/invoke.ts";
 import { concatStrings } from "./natives/strings.ts";
+import { WIDTH } from "./natives/misc.ts";
 import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./thread.ts";
 import type { JThread } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
@@ -1504,12 +1505,17 @@ function genInline(body: Trivial, res: string, args: string[], pc: number, check
 
 function genInvoke(
   g: Gen, op: number, pc: number, next: number, d: number, target: JMethod, cls: JClass,
-  slowDepth = d, inline = slowDepth === d, known = false,
+  slowDepth = d, inline = slowDepth === d, known = false, plain = false,
 ): string {
   const { t, K, exit, call } = g;
   const n = target.argSlots;
   const base = d - n;
   const args = Array.from({ length: n }, (_, i) => `s${base + i}`);
+  const kind = plain ? null : unsafeArrayKind(target);
+  if (kind !== null) {
+    const call = genInvoke(g, op, pc, next, d, target, cls, slowDepth, inline, known, true);
+    return genUnsafeArray(g, kind, target, args, call);
+  }
   // inline the callee, guarded by the receiver's class unless the target is fixed
   if (inline) {
     let callee = op === 0xb7 ? t.vm.specialTarget(cls, target) : target;
@@ -1631,6 +1637,28 @@ function genPolymorphic(g: Gen, pc: number, next: number, d: number, target: JMe
     `if(tm.jit!==null&&tm.cls.state===${INITIALIZED}&&(cf=t.enter(tm,${callArgs[0] ?? "null"}))!==null){` +
     `r=tm.jit(t,cf${callArgs.map((x) => "," + x).join("")});if(r!==0){t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}` +
     `${push}}else{${call(pc, d)}}`;
+}
+
+// Unsafe.get<Kind> and put<Kind>, plain or volatile, compile to an element
+// access when the base is an array of that kind, as HotSpot's intrinsics do;
+// other bases call the native.
+const UNSAFE = "jdk/internal/misc/Unsafe";
+const UNSAFE_KINDS: Record<string, string> = { Byte: "B", Short: "S", Char: "C", Int: "I", Long: "J", Float: "F", Double: "D" };
+
+function unsafeArrayKind(m: JMethod): string | null {
+  if (m.cls.name !== UNSAFE || !m.isNative) return null;
+  const match = /^(get|put)(Byte|Short|Char|Int|Long|Float|Double)(Volatile)?$/.exec(m.name);
+  if (match === null) return null;
+  const k = UNSAFE_KINDS[match[2]];
+  return m.desc === (match[1] === "get" ? `(Ljava/lang/Object;J)${k}` : `(Ljava/lang/Object;J${k})V`) ? k : null;
+}
+
+function genUnsafeArray(g: Gen, k: string, m: JMethod, args: string[], call: string): string {
+  const [u, o, off] = args;
+  const index = `(Number(${off})-${ARRAY_BASE_OFFSET})/${WIDTH[k]}`;
+  const fast = `${u}!==null&&${o}!==null&&${o}.cls===${g.K(g.t.vm.primArrayClass(k))}`;
+  const access = m.ret === "V" ? `${o}.a[${index}]=${args[4]};` : `${u}=${o}.a[${index}];`;
+  return `if(${fast}){${access}}else{${call}}`;
 }
 
 function nativeArgs(m: JMethod, args: string[]): string {
