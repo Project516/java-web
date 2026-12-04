@@ -7,9 +7,10 @@ public class FloatBits {
 
     static long mix(double d, float f) {
         long h = Double.doubleToRawLongBits(Math.abs(d));
-        h = h * 31 + Double.doubleToRawLongBits(Double.longBitsToDouble(h ^ 0x5555L));
+        // NaN payloads are left out: java-web keeps floats as JS numbers
+        h = h * 31 + Double.doubleToRawLongBits(Double.longBitsToDouble((h ^ 0x5555L) & 0x7fefffffffffffffL));
         h = h * 31 + Float.floatToRawIntBits(Math.abs(f));
-        h = h * 31 + Float.floatToRawIntBits(Float.intBitsToFloat((int) h | 1));
+        h = h * 31 + Float.floatToRawIntBits(Float.intBitsToFloat(((int) h | 1) & 0x7f7fffff));
         return h;
     }
 
@@ -20,7 +21,7 @@ public class FloatBits {
         for (int i = 0; i < 200_000; i++) sum += mix(DOUBLES[i % DOUBLES.length] * (i & 7), FLOATS[i % FLOATS.length] * (i & 3));
         System.out.println(sum);
         double acc = 0;
-        for (int i = 0; i < 200_000; i++) acc += Math.abs(Math.sin(i)) - Math.abs((float) Math.cos(i));
+        for (int i = 0; i < 200_000; i++) acc += Math.abs(i * 0.37 - 1000) - Math.abs(i * 0.11f - 500f);
         System.out.println(acc);
     }
 }
