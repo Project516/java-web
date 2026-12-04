@@ -87,6 +87,7 @@ public class Attach {
           System.out.println("vm death");
         } else if (e instanceof VMDisconnectEvent) {
           System.out.println("disconnected");
+          set.resume();
           return;
         }
       }
