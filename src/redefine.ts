@@ -16,7 +16,7 @@ import { ClassFormatError, Tag, UnsupportedVersion, className, cpA, cpB, cpTag, 
 import type { ClassFile, Code } from "./classfile.ts";
 import { forgetCode, insnLength } from "./jit.ts";
 import { ACC_NATIVE, ERRONEOUS, JMethod } from "./runtime.ts";
-import type { JClass } from "./runtime.ts";
+import type { JClass, JObject } from "./runtime.ts";
 import { Frame } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
 
@@ -79,8 +79,8 @@ export function checkRedefinition(vm: JVM, c: JClass, bytes: Uint8Array): ClassF
   return cf;
 }
 
-// Gives c the class file cf (from bytes), which checkRedefinition passed.
-export function redefineClass(vm: JVM, c: JClass, cf: ClassFile, bytes: Uint8Array) {
+// Gives c the class file cf (from bytes), which checkRedefinition passed. loaded are the loaded classes.
+export function redefineClass(vm: JVM, c: JClass, cf: ClassFile, bytes: Uint8Array, loaded: Iterable<JClass>) {
   const old = c.cf!;
   // a view reads these through c
   const mirror = vm.mirror(c);
@@ -100,7 +100,6 @@ export function redefineClass(vm: JVM, c: JClass, cf: ClassFile, bytes: Uint8Arr
   }
   for (const mm of cf.methods) {
     const m = c.methodMap.get(mm.name + mm.desc)!;
-    if (m.intrinsic) continue;
     const kept = versions(m).filter((v) => live.has(v));
     const frames = running.get(m);
     if (frames && m.code) {
@@ -126,7 +125,15 @@ export function redefineClass(vm: JVM, c: JClass, cf: ClassFile, bytes: Uint8Arr
   // the class keeps the members as runtime ones, as a class definition does
   cf.fields = [];
   cf.methods = [];
-  // invalidates the reflection data and annotations java.lang.Class caches
+  // invalidates the reflection data and annotations java.lang.Class caches, in subclasses too as HotSpot does
+  for (const x of loaded) {
+    if (x === c || !x.mirror || !x.isSubclassOf(c)) continue;
+    bumpRedefinedCount(vm, x.mirror);
+  }
+  bumpRedefinedCount(vm, mirror);
+}
+
+function bumpRedefinedCount(vm: JVM, mirror: JObject) {
   const count: number = vm.getField(mirror, "java/lang/Class", "classRedefinedCount");
   vm.setField(mirror, "java/lang/Class", "classRedefinedCount", count + 1);
 }

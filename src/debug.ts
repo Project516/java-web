@@ -309,17 +309,18 @@ export class Debugger {
 
   // ---- redefinition ---------------------------------------------------------
 
-  // Gives c a new class file that checkRedefinition passed. The agent has cleared c's breakpoints.
-  // Watch sites in the old code go, and are patched again in the new code and in the versions
-  // frames keep running.
-  redefine(c: JClass, cf: ClassFile, bytes: Uint8Array) {
-    for (const m of c.methods) {
-      const pcs = this.sites.get(m);
-      if (!pcs) continue;
+  // Gives c a new class file that checkRedefinition passed; classes are the loaded classes. The agent
+  // has cleared c's breakpoints. Watch sites in the old code, and in versions no frame runs any more,
+  // go; they are patched again in the new code and in the versions frames keep running.
+  redefine(c: JClass, cf: ClassFile, bytes: Uint8Array, classes: Iterable<JClass>) {
+    const live = new Set<JMethod>();
+    for (const t of this.vm.threads) for (const f of t.frames) if (f instanceof Frame) live.add(f.m);
+    for (const [m, pcs] of [...this.sites]) {
+      if (m.cls !== c && !(m.cls.viewOf === c && !live.has(m))) continue;
       this.sites.delete(m);
       for (const pc of pcs) this.unpatch(m, pc);
     }
-    redefineClass(this.vm, c, cf, bytes);
+    redefineClass(this.vm, c, cf, bytes, classes);
     if (this.keys.size > 0) this.scan(this.methodsOf([c]));
   }
 

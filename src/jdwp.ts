@@ -1344,7 +1344,7 @@ class Agent implements DebugEvents {
         for (const req of [...this.requests.values()]) {
           if (req.kind === EV.BREAKPOINT && req.mods.some((m) => m.k === 7 && m.m.cls === d.c)) this.removeRequest(req);
         }
-        this.dbg.redefine(d.c, d.cf!, d.bytes);
+        this.dbg.redefine(d.c, d.cf!, d.bytes, this.allClasses());
       }
       // a step in a frame that now runs a version of its method goes on in that version
       for (const s of this.steps.values()) if (s.frame instanceof Frame) s.method = s.frame.m;

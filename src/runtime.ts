@@ -171,6 +171,13 @@ export class JMethod {
   redefine(m: Member) {
     (this as { code: Code | null }).code = m.code;
     this.attrsRaw = m.attrs;
+    // an intrinsic gives way to the new bytecode
+    if (this.intrinsic) {
+      this.intrinsic = false;
+      this.native = null;
+      (this as { access: number }).access = m.access;
+      (this as { isNative: boolean }).isNative = (m.access & ACC_NATIVE) !== 0;
+    }
     this.jit = null;
     this.hot = 0;
     this.fallbacks = 0;
