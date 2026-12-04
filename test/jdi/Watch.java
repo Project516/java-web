@@ -18,7 +18,8 @@ import java.util.List;
 import java.util.Map;
 
 // Data breakpoints as java-debug's Watchpoint sets them: when Points is prepared, reads and writes
-// of Points.x, and writes of Points.moves from the second on (a hit count). At the first event in
+// of Points.x, writes of Points.moves from the second on (a hit count), and writes of the long
+// Points.far, whose values need more than 32 bits. At the first event in
 // an object it also watches writes of x in that object only, from that thread and class.
 public class Watch {
   public static void main(String[] args) throws Exception {
@@ -35,10 +36,10 @@ public class Watch {
       for (Event e : set) {
         if (e instanceof ClassPrepareEvent cp) {
           ReferenceType type = cp.referenceType();
-          Field x = type.fieldByName("x"), moves = type.fieldByName("moves");
+          Field x = type.fieldByName("x"), moves = type.fieldByName("moves"), far = type.fieldByName("far");
           System.out.println("prepared " + type.name());
           for (WatchpointRequest r : List.of(erm.createAccessWatchpointRequest(x), erm.createModificationWatchpointRequest(x),
-              erm.createModificationWatchpointRequest(moves))) {
+              erm.createModificationWatchpointRequest(moves), erm.createModificationWatchpointRequest(far))) {
             r.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
             if (r.field().equals(moves)) r.addCountFilter(2);
             r.enable();
