@@ -1129,11 +1129,11 @@ class Agent implements DebugEvents {
     this.requests.delete(req.id);
     if (req.kind === EV.SINGLE_STEP) this.endStep(req);
     if (this.methodReqs.delete(req)) this.watchAll();
-    if (FIELD_EVENTS.includes(req.kind)) {
-      for (const m of req.mods) if (m.k === 9) this.dbg.watchField(m.field, req.kind === EV.FIELD_MODIFICATION, false, this.allClasses());
-    }
-    if (req.kind !== EV.BREAKPOINT) return;
-    for (const m of req.mods) if (m.k === 7) this.unsetBreakpoint(m.m, m.pc);
+    // only the first field or location filter set a watch or a breakpoint, as in libjdwp
+    const watch = FIELD_EVENTS.includes(req.kind) ? req.mods.find((m) => m.k === 9) : undefined;
+    if (watch) this.dbg.watchField(watch.field, req.kind === EV.FIELD_MODIFICATION, false, this.allClasses());
+    const bp = req.kind === EV.BREAKPOINT ? req.mods.find((m) => m.k === 7) : undefined;
+    if (bp) this.unsetBreakpoint(bp.m, bp.pc);
   }
 
   private setBreakpoint(m: JMethod, pc: number) {
@@ -1210,7 +1210,8 @@ class Agent implements DebugEvents {
     // libjdwp sets no watch without a field and answers INTERNAL
     if (FIELD_EVENTS.includes(kind) && !watch) fail(E.INTERNAL);
     this.requests.set(req.id, req);
-    if (bp) this.setBreakpoint(bp.m, bp.pc);
+    // a location filter on another kind of request only filters
+    if (bp && kind === EV.BREAKPOINT) this.setBreakpoint(bp.m, bp.pc);
     if (step) this.beginStep(req, step.thread, step.size, step.depth);
     if (watch) this.dbg.watchField(watch.field, kind === EV.FIELD_MODIFICATION, true, this.allClasses());
     if (METHOD_EVENTS.includes(kind)) {
