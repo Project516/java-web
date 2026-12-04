@@ -66,6 +66,21 @@ java-web targets headless Java: console apps, libraries and javac.
 - Not supported: GUI apps (AWT and Swing windows), `ConvolveOp`, child
   processes in the browser, and native libraries other than JS natives.
 
+## Java agents
+
+`-javaagent:jar[=options]` starts a Java agent, as on HotSpot. Its jar goes after the class
+path, the JDK's `java.lang.instrument` implementation runs its `premain` before `main`, and an
+executable jar's `Launcher-Agent-Class` runs too. The class file transformers it adds see each
+class a Java class loader defines (the class path, URL and OSGi class loaders and the like), so
+agents that rewrite application or framework classes work, Lombok's among them. Not supported:
+
+- transforming classes of the boot loader: `java.base` and the other JDK modules it defines,
+  and classes on `-Xbootclasspath/a`
+- redefining and retransforming classes (`isRedefineClassesSupported()` and
+  `isRetransformClassesSupported()` are false), native method prefixes, the `Boot-Class-Path`
+  attribute and `appendToBootstrapClassLoaderSearch`
+- attaching an agent to a running VM
+
 ## Locales
 
 Locales other than English need `cheerpjInit({ localeData: true })`, or

@@ -48,6 +48,8 @@ export interface InitOptions {
   sharedLoopback?: boolean;
   // the options of -agentlib:jdwp=, to serve a debugger in each program run
   jdwp?: string;
+  // -javaagent options, "<jar>[=<options>]" each, for each program run
+  javaAgents?: string[];
 }
 
 const inPage = typeof document !== "undefined";
@@ -204,7 +206,7 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
   });
   natives = options.natives ?? {};
   if (options.sharedLoopback) shared = new SharedLoopback();
-  send({ type: "init", runtime, app: appBase, listingRoot, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), progress: !!options.preloadProgress, sharedLoopback: !!options.sharedLoopback, jdwp: options.jdwp });
+  send({ type: "init", runtime, app: appBase, listingRoot, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), progress: !!options.preloadProgress, sharedLoopback: !!options.sharedLoopback, jdwp: options.jdwp, javaAgents: options.javaAgents ?? [] });
   initStarted(ready);
   return ready;
 }

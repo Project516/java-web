@@ -20,6 +20,8 @@ npx @project516/java-web [options] -jar app.jar [args]
 | `--add-exports`, `--add-opens`, `--add-reads`, `--add-modules`, `--module-path`, `-p` | module options, as with `java` |
 | `-m`, `--module module[/class]` | run a main class from a module on the module path |
 | `--locale-data` | locales other than English (see [support.md](support.md#locales)) |
+| `-javaagent:jar[=options]` | a Java agent whose `premain` runs before `main` (see [support.md](support.md#java-agents)) |
+| `-agentlib:jdwp=...` | serve a debugger ([debugging.md](debugging.md)) |
 | `-Xmx` | the maximum heap reported by `Runtime.maxMemory()` (at most 1g, rounded up to 2 MB steps, below 2m an error). Under Node, java-web checks measured heap use periodically during allocation and throws `OutOfMemoryError: Java heap space` when live use stays over the cap after collection. Without an exposed garbage collector, it checks after estimated allocations exceed the cap. Pages set the cap with `maxHeap` ([browser.md](browser.md)). |
 | `--max-rss MB` | exit when resident memory passes this (default 2048) |
 | `--jdk DIR` | a java-web JDK image instead of the packaged one |
@@ -56,6 +58,7 @@ resolves to the exit code. Its options:
 - `maxDirectMemory` (`-XX:MaxDirectMemorySize`, in bytes), `onOutOfMemoryError` (`-XX:OnOutOfMemoryError` commands),
   `vmOutputToStderr` (`-XX:+DisplayVMOutputToStderr`)
 - `jdwp`: the options of `-agentlib:jdwp=`, to serve a debugger ([debugging.md](debugging.md))
+- `javaAgents`: `-javaagent` options, `jar[=options]` each ([support.md](support.md#java-agents))
 - `fetch`: sockets stay inside the VM, and `http:` requests go to this `fetch`, as in the browser
 
 - `snapshotDir`: where boot snapshots are kept, or `null` for none (see below)

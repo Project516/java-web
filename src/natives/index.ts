@@ -21,9 +21,10 @@ import { natives as java2dShape } from "./java2d-shape.ts";
 import { natives as java2dAaPgram } from "./java2d-aapgram.ts";
 import { natives as java2dPath } from "./java2d-path.ts";
 import { natives as font } from "./font.ts";
+import { natives as instrument } from "../agents.ts";
 import type { Natives } from "./util.ts";
 
-export const natives: Natives = { ...lang, ...misc, ...io, ...loader, ...reflect, ...invoke, ...zip, ...nio, ...net, ...sockets, ...npe, ...stackwalk, ...ref, ...management, ...continuation, ...java2dShape, ...java2dAaPgram, ...java2dPath, ...java2d, ...font };
+export const natives: Natives = { ...lang, ...misc, ...io, ...loader, ...reflect, ...invoke, ...zip, ...nio, ...net, ...sockets, ...npe, ...stackwalk, ...ref, ...management, ...continuation, ...java2dShape, ...java2dAaPgram, ...java2dPath, ...java2d, ...font, ...instrument };
 
 // Replace Java (non-native) methods of the JDK.
 export const intrinsics: Natives = { ...miscIntrinsics, ...refIntrinsics, ...stringIntrinsics, ...cryptoIntrinsics, ...arrayIntrinsics };
