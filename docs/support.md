@@ -6,7 +6,9 @@ java-web targets headless Java: console apps, libraries and javac.
   `jdk.httpserver`, `jdk.jartool` (the `jar` tool), `jdk.security.jgss`,
   `jdk.management` (`UnixOperatingSystemMXBean`), `jdk.unsupported`,
   `jdk.zipfs`, `jdk.internal.md` (Markdown in doc comments,
-  for javac's doc comment API) and `jdk.localedata` (see Locales).
+  for javac's doc comment API), `jdk.jdi` (the Java Debug Interface, for
+  debuggers written in Java; see [debugging.md](debugging.md)) and
+  `jdk.localedata` (see Locales).
 - `java.desktop`'s headless parts work: 2D geometry, image pixels, `Graphics2D`
   drawing on a `BufferedImage`, and JavaBeans. So does `java.xml`, including
   XML Schema validation and DTDs from the JDK's built-in catalog.

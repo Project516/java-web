@@ -17,6 +17,11 @@ starts the agent in each `cheerpjRunMain` and `cheerpjRunJar` run (not in librar
 agent listens on the VM's loopback, so a debugger reaches it from another VM on the page with
 `sharedLoopback`, or from page code with `javaWebConnect` ([browser.md](browser.md)).
 
+The debugger can run in java-web too. The image has `jdk.jdi`, the Java Debug Interface, so a
+JDI client in one VM attaches to the agent in another, with the JDK's own connectors or a JDI
+implementation such as Eclipse JDT's. `jdk.jdi` is in the boot layer, so OSGi frameworks export
+`com.sun.jdi` through their system bundle. `test/jdi.test.ts` runs such a session.
+
 ## Options
 
 - `transport=dt_socket` is the only transport.
