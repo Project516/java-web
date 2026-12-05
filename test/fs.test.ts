@@ -72,3 +72,45 @@ test("realpath keeps the mount prefix of a mount point", () => {
   assert.equal(fs.realpath("/"), "/");
   assert.equal(fs.realpath("/dir/file"), "/dir/file");
 });
+
+// Two VMs in one worker share a VFS: what one VM does to a path must not be
+// undone by bytes another VM still holds in a descriptor on the old file.
+test("a descriptor writes its bytes only while its path names the file it opened", async () => {
+  const { OpenFile, syncOpenFiles } = await import("../src/natives/io.ts");
+  const text = (s: string) => new TextEncoder().encode(s);
+  const vfs = new VFS();
+  vfs.mount("/", new MemoryBackend());
+  vfs.write("/log", text("old"));
+  const open = (bytes: string) => {
+    const f = new OpenFile("/log", text(bytes), true);
+    f.contents.ident = vfs.identity("/log");
+    f.dirty = true;
+    return { fs: vfs, state: new Map([["fds", { next: 4, files: new Map([[3, f]]) }]]) } as any;
+  };
+
+  // the same file, rewritten by path: its bytes go out
+  const same = open("held");
+  vfs.write("/log", text("rewritten"));
+  syncOpenFiles(same, "/log");
+  assert.equal(new TextDecoder().decode(vfs.read("/log")!), "held");
+
+  // another file renamed over the path: it stays
+  const replaced = open("stale");
+  vfs.write("/tmp-log", text("new"));
+  assert.equal(vfs.rename("/tmp-log", "/log"), true);
+  syncOpenFiles(replaced, "/log");
+  assert.equal(new TextDecoder().decode(vfs.read("/log")!), "new");
+
+  // the file removed: it is not created again
+  const removed = open("gone");
+  assert.equal(vfs.remove("/log"), true);
+  syncOpenFiles(removed, "/log");
+  assert.equal(vfs.read("/log"), null);
+
+  // a rename keeps the file's identity, so a descriptor follows it
+  vfs.write("/a", text("1"));
+  const id = vfs.identity("/a");
+  vfs.write("/a", text("2"));
+  assert.equal(vfs.rename("/a", "/b"), true);
+  assert.equal(vfs.identity("/b"), id);
+});
