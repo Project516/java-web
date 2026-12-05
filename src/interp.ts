@@ -93,6 +93,12 @@ Object.assign(hooks, {
   callNested,
 });
 
+// A call site without an inline cache is marked as run, for the JIT (neverRan).
+function markRun(m: JMethod, pc: number) {
+  const ran = m.cache ??= [];
+  if (ran[pc] === undefined) ran[pc] = 1;
+}
+
 export function interpret(t: JThread, f: Frame, budget: number): number {
   const vm = t.vm;
   const m = f.m;
@@ -381,12 +387,14 @@ export function interpret(t: JThread, f: Frame, budget: number): number {
             const tc = target.cls;
             if (tc.state !== INITIALIZED && !vm.initialize(t, tc)) { f.pc = ipc; f.sp = sp; return budget; }
             if (target.polymorphic) {
+              markRun(m, ipc);
               f.pc = ipc; f.sp = sp;
               if (vm.invokePolymorphic(t, f, target, idx)) { pc = f.pc; sp = f.sp; break; }
               return budget;
             }
           } else {
             if (target.polymorphic) {
+              markRun(m, ipc);
               f.pc = ipc; f.sp = sp;
               if (vm.invokePolymorphic(t, f, target, idx)) { pc = f.pc; sp = f.sp; break; }
               return budget;
@@ -415,6 +423,7 @@ export function interpret(t: JThread, f: Frame, budget: number): number {
               }
             }
           }
+          if (op === 0xb8 || op === 0xb7 || (target as JMethod).isPrivate) markRun(m, ipc);
           f.pc = ipc; f.sp = sp;
           if (invoke(t, f, target as JMethod)) { pc = f.pc; sp = f.sp; break; }
           return budget;
