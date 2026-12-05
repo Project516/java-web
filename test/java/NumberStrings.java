@@ -5,6 +5,11 @@ import java.util.Random;
 // bit patterns, into Latin-1 and UTF-16 builders.
 public class NumberStrings {
   static long hash;
+  // 1e-12 to 1e11, parsed exactly rather than from Math.pow, which may differ by an ulp between platforms
+  static final double[] TEN = new double[24];
+  static {
+    for (int i = 0; i < TEN.length; i++) TEN[i] = Double.parseDouble("1e" + (i - 12));
+  }
 
   static void add(String s) { hash = hash * 31 + s.hashCode(); }
 
@@ -59,8 +64,8 @@ public class NumberStrings {
     for (int i = 0; i < 100000; i++) {
       dbl(Double.longBitsToDouble(r.nextLong()));
       flt(Float.intBitsToFloat(r.nextInt()));
-      dbl(r.nextDouble() * Math.pow(10, r.nextInt(24) - 12));
-      flt((float) (r.nextDouble() * Math.pow(10, r.nextInt(14) - 7)));
+      dbl(r.nextDouble() * TEN[r.nextInt(24)]);
+      flt((float) (r.nextDouble() * TEN[5 + r.nextInt(14)]));
       lng(r.nextLong() >> r.nextInt(64));
     }
     System.out.println("random " + hash);
