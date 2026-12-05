@@ -72,9 +72,12 @@ public class ColdPaths {
       });
       threads[t].start();
     }
-    for (int i = 0; i < 5000 && !parked(threads); i++) Thread.sleep(1);
-    if (!parked(threads)) throw new AssertionError("no worker parked on the lock");
-    lock.unlock();
+    try {
+      for (int i = 0; i < 5000 && !parked(threads); i++) Thread.sleep(1);
+      if (!parked(threads)) throw new AssertionError("no worker parked on the lock");
+    } finally {
+      lock.unlock();
+    }
     for (Thread t : threads) t.join();
     System.out.println(counter + " " + lock.isLocked() + " " + lock.hasQueuedThreads());
     for (int i = 0; i < 20000; i++) sum += outer(i % 3 == 0 ? -(i % 5) : i);
