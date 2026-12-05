@@ -44,6 +44,12 @@ public class ColdPaths {
     }
   }
 
+  // a worker queued on the lock and parked there
+  static boolean parked(Thread[] threads) {
+    for (Thread t : threads) if (lock.hasQueuedThread(t) && t.getState() == Thread.State.WAITING) return true;
+    return false;
+  }
+
   static int outer(int x) { return fast(x) + field(x) + stat(x); }
 
   public static void main(String[] args) throws Exception {
@@ -66,11 +72,11 @@ public class ColdPaths {
       });
       threads[t].start();
     }
-    for (int i = 0; i < 5000 && !lock.hasQueuedThreads(); i++) Thread.sleep(1);
-    boolean queued = lock.hasQueuedThreads();
+    for (int i = 0; i < 5000 && !parked(threads); i++) Thread.sleep(1);
+    if (!parked(threads)) throw new AssertionError("no worker parked on the lock");
     lock.unlock();
     for (Thread t : threads) t.join();
-    System.out.println(queued + " " + counter + " " + lock.isLocked() + " " + lock.hasQueuedThreads());
+    System.out.println(counter + " " + lock.isLocked() + " " + lock.hasQueuedThreads());
     for (int i = 0; i < 20000; i++) sum += outer(i % 3 == 0 ? -(i % 5) : i);
     System.out.println(sum);
   }
