@@ -124,14 +124,14 @@ function* waitUnmounted(t: JThread, self: JObject, mon: Monitor, ms: bigint): Na
   checkInterrupt(t);
 }
 
-function arraycopy(t: JThread, src: JObject | null, sp: number, dst: JObject | null, dp: number, n: number) {
+export function arraycopy(t: JThread, src: JObject | null, sp: number, dst: JObject | null, dp: number, n: number) {
   if (src === null || dst === null) throw new PendingThrow("java/lang/NullPointerException");
   if (!(src instanceof JArray)) throw new PendingThrow("java/lang/ArrayStoreException", `arraycopy: source type ${src.cls.javaName} is not an array`);
   if (!(dst instanceof JArray)) throw new PendingThrow("java/lang/ArrayStoreException", `arraycopy: destination type ${dst.cls.javaName} is not an array`);
   const sc = src.cls.component!, dc = dst.cls.component!;
   if ((sc.prim || dc.prim) && sc !== dc) {
     throw new PendingThrow("java/lang/ArrayStoreException",
-      `arraycopy: type mismatch: can not copy ${src.cls.javaName.replace(/^\[/, "")}[] into ${dst.cls.javaName.replace(/^\[/, "")}[]`);
+      `arraycopy: type mismatch: can not copy ${elemName(sc)}[] into ${elemName(dc)}[]`);
   }
   const sa = src.a, da = dst.a;
   if (n < 0 || sp < 0 || dp < 0 || sp + n > sa.length || dp + n > da.length) {
@@ -186,9 +186,9 @@ const SMALL_COPY: Record<string, Copy> = {
   Z: copyLoop(), B: copyLoop(), C: copyLoop(), S: copyLoop(), I: copyLoop(), J: copyLoop(), F: copyLoop(), D: copyLoop(),
 };
 
+const elemName = (c: JClass) => (c.prim ? c.javaName : "object array");
 function typeName(a: JArray) {
-  const c = a.cls.component!;
-  return `${c.prim ? c.javaName : "object array"}[${a.a.length}]`;
+  return `${elemName(a.cls.component!)}[${a.a.length}]`;
 }
 
 export function cloneObject(t: JThread, o: JObject): JObject {
