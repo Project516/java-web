@@ -69,6 +69,9 @@ export interface Backend {
   setMtime?(path: string, ms: number, noFollow?: boolean, atimeMs?: number): boolean;
   // whether the host refuses to write the file, or to create it when it is missing
   denied?(path: string): boolean;
+  // which file path names, kept across writes and renames, so a descriptor can
+  // tell the file it opened from one renamed over it or created after an unlink
+  identity?(path: string): number | undefined;
   // sets the permission bits to f(current bits)
   chmod?(path: string, f: (mode: number) => number): boolean;
   chmodError?(path: string): string | undefined;
@@ -340,6 +343,11 @@ export class VFS {
     return names;
   }
 
+  identity(path: string): number | undefined {
+    const r = this.resolve(path);
+    return r ? r[0].identity?.(r[1]) : undefined;
+  }
+
   stat(path: string): Stat | null {
     const n = normalize(path);
     if (DEVICES.has(n)) return { dir: false, size: 0, mtime: 0, device: true };
@@ -584,7 +592,11 @@ export class VFS {
 export interface MemoryEntry {
   data: Uint8Array;
   mtime: number;
+  // Backend.identity; given on first use to entries read back from IndexedDB
+  id?: number;
 }
+
+let nextFileId = 1;
 
 export class MemoryBackend implements Backend {
   readonly writable = true;
@@ -619,7 +631,7 @@ export class MemoryBackend implements Backend {
 
   write(path: string, data: Uint8Array) {
     if (!this.dirs.has(parentOf(path)) || this.dirs.has(path)) return false;
-    const entry = { data, mtime: Date.now() };
+    const entry = { data, mtime: Date.now(), id: this.files.get(path)?.id ?? nextFileId++ };
     this.files.set(path, entry);
     this.changed(path, entry);
     return true;
@@ -653,7 +665,7 @@ export class MemoryBackend implements Backend {
   setMtime(path: string, ms: number) {
     const f = this.files.get(path);
     if (!f) return this.dirs.has(path);
-    const entry = { data: f.data, mtime: ms };
+    const entry = { data: f.data, mtime: ms, id: f.id };
     this.files.set(path, entry);
     this.changed(path, entry);
     return true;
@@ -671,9 +683,14 @@ export class MemoryBackend implements Backend {
         this.changed(dir, "dir");
       }
     }
-    const entry = { data, mtime };
+    const entry = { data, mtime, id: this.files.get(path)?.id ?? nextFileId++ };
     this.files.set(path, entry);
     this.changed(path, entry);
+  }
+
+  identity(path: string) {
+    const f = this.files.get(path);
+    return f ? (f.id ??= nextFileId++) : undefined;
   }
 
   // adds a directory and its parents

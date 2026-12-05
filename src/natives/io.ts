@@ -49,6 +49,8 @@ interface Contents {
   pin?: FileHandle;
   // the host inode these bytes came from, where the host has them
   ino?: number;
+  // the file the path named when these bytes were read or last written (VFS.identity)
+  ident?: number;
 }
 
 // Opens a file's host handle when it outgrows memory. Kept apart from the
@@ -327,7 +329,8 @@ export function openFile(t: JThread, path: string, write: boolean, truncate: boo
     tab.files.set(tab.next, new DirectoryFile(abs, st.size));
     return tab.next++;
   }
-  const shared = st ? [...table(t).files.values()].find((o) => o.path === abs && o.constructor === OpenFile && o.contents.ino === st.ino)?.contents : undefined;
+  const ident = fs.identity(abs);
+  const shared = st ? [...table(t).files.values()].find((o) => o.path === abs && o.constructor === OpenFile && o.contents.ino === st.ino && o.contents.ident === ident)?.contents : undefined;
   if (st?.device || (st && !shared && !write && st.size >= LAZY_MIN && fs.canReadRange(abs))) {
     const tab = table(t);
     tab.files.set(tab.next, st.device ? new DeviceFile(abs) : new LazyFile(abs, st.size, fs));
@@ -367,7 +370,10 @@ export function openFile(t: JThread, path: string, write: boolean, truncate: boo
     Object.assign(shared, { host, hostWritable: w, hostReadable: r });
   }
   const f = new OpenFile(abs, data, write, shared);
-  if (!shared) f.contents.ino = (st ?? fs.stat(abs))?.ino;
+  if (!shared) {
+    f.contents.ino = (st ?? fs.stat(abs))?.ino;
+    f.contents.ident = fs.identity(abs);
+  }
   if (!f.contents.host && !f.contents.pin) pinInode(t, f.contents, abs, write, readable);
   // only a writer can grow a file, so read-only files never hold an opener
   if (write && !hostOpeners.has(f.contents) && fs.canOpenFile(abs, true)) {
@@ -443,6 +449,9 @@ export function flush(t: JThread, f: OpenFile): boolean {
 }
 
 function flushFile(vm: JVM, f: OpenFile): boolean {
+  // as on Linux, bytes written to a file that was since replaced or removed go
+  // to that file alone, which the path no longer reaches
+  if (f.dirty && f.writable && f.path && f.contents.ident !== undefined && vm.fs.identity(f.path) !== f.contents.ident) return true;
   if (f.dirty && f.writable && f.path) {
     const data = f.data.slice(0, f.size);
     let ok = vm.fs.write(f.path, data);
