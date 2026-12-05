@@ -607,7 +607,7 @@ async function runCase(tc: TestCase): Promise<Record<string, unknown>> {
       if (err) return { status: "skip", why: `javac: ${err}` };
       continue;
     }
-    const ours = await exec("node", [vm, "--jdk", join(root, "build", "jdk"), ...(localeData || needsLocale.has(tc.id) ? ["--locale-data"] : []), ...preview, ...exportsFlags(tc), ...words(a), ...cp, ...entry(a), ...argsOf(a)], work, timeout, tc !== lead);
+    const ours = await exec("node", [vm, "--jdk", join(root, "build", "jdk"), ...(localeData || needsLocale.has(tc.id) ? ["--locale-data"] : []), ...preview, ...exportsFlags(tc), ...words(a), ...cp, ...entry(a), ...argsOf(a)], work, timeout, lead !== undefined && tc !== lead);
     total += ours.ms;
     if (!ours.ok) return { status: ours.timedOut ? "timeout" : "fail", ms: total, refMs, why: ours.tail };
   }
