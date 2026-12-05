@@ -216,6 +216,11 @@ export class ClassWriter {
     return code;
   }
 
+  // a method without bytecode, whose body the VM supplies
+  addNativeMethod(access: number, name: string, desc: string) {
+    this.methods.push({ access: access | 0x0100, name, desc });
+  }
+
   addAttribute(name: string, body: number[]) {
     this.attrs.push([name, body]);
   }
