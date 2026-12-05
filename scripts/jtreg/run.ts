@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { release, totalmem } from "node:os";
+import { release, setPriority, totalmem } from "node:os";
 import { basename, dirname, join, normalize, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hotspot } from "../hotspot.ts";
@@ -529,7 +529,7 @@ function keepCoverage(raw: string, test: string) {
   writeFileSync(join(coverage, `${test}.txt`), [...blocks].join("\n"));
 }
 
-function exec(cmd: string, args: string[], cwd: string, limit: number): Promise<RunResult> {
+function exec(cmd: string, args: string[], cwd: string, limit: number, low = false): Promise<RunResult> {
   return new Promise((done) => {
     const start = Date.now();
     // java-web runs only, each into its test's directory (named as its work directory)
@@ -539,6 +539,9 @@ function exec(cmd: string, args: string[], cwd: string, limit: number): Promise<
     const keep = (d: Buffer) => { text = (text + d.toString()).slice(-65536); };
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);
+    if (low && child.pid) {
+      try { setPriority(child.pid, 10); } catch { /* gone */ }
+    }
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -604,7 +607,7 @@ async function runCase(tc: TestCase): Promise<Record<string, unknown>> {
       if (err) return { status: "skip", why: `javac: ${err}` };
       continue;
     }
-    const ours = await exec("node", [vm, "--jdk", join(root, "build", "jdk"), ...(localeData || needsLocale.has(tc.id) ? ["--locale-data"] : []), ...preview, ...exportsFlags(tc), ...words(a), ...cp, ...entry(a), ...argsOf(a)], work, timeout);
+    const ours = await exec("node", [vm, "--jdk", join(root, "build", "jdk"), ...(localeData || needsLocale.has(tc.id) ? ["--locale-data"] : []), ...preview, ...exportsFlags(tc), ...words(a), ...cp, ...entry(a), ...argsOf(a)], work, timeout, tc !== lead);
     total += ours.ms;
     if (!ours.ok) return { status: ours.timedOut ? "timeout" : "fail", ms: total, refMs, why: ours.tail };
   }
@@ -702,6 +705,9 @@ if (!rerun && !onlyPassing && existsSync(resultsFile)) {
 }
 const queue = selected.filter((tc) => !done.has(tc.id));
 console.log(`${selected.length} tests, ${queue.length} to run, ${jobs} at a time`);
+// The slowest test sets how long the run takes: the others run at a lower
+// priority, child processes included, so it gets the CPU when it needs it.
+const lead = jobs > 1 && shardN > 1 ? queue[0] : undefined;
 
 const counts: Record<string, number> = {};
 const regressions: string[] = [];
