@@ -57,15 +57,20 @@ public class ColdPaths {
     Rare.hits = 3;
     for (int x : new int[] {-5, -1, -2, 4, -1, -5}) System.out.println(x + " " + outer(x));
 
+    // a waiter queues behind a held lock, so acquire, park and signalNext run
     Thread[] threads = new Thread[4];
+    lock.lock();
     for (int t = 0; t < threads.length; t++) {
       threads[t] = new Thread(() -> {
         for (int i = 0; i < 5000; i++) locked();
       });
       threads[t].start();
     }
+    for (int i = 0; i < 5000 && !lock.hasQueuedThreads(); i++) Thread.sleep(1);
+    boolean queued = lock.hasQueuedThreads();
+    lock.unlock();
     for (Thread t : threads) t.join();
-    System.out.println(counter + " " + lock.isLocked() + " " + lock.hasQueuedThreads());
+    System.out.println(queued + " " + counter + " " + lock.isLocked() + " " + lock.hasQueuedThreads());
     for (int i = 0; i < 20000; i++) sum += outer(i % 3 == 0 ? -(i % 5) : i);
     System.out.println(sum);
   }
