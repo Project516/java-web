@@ -20,6 +20,7 @@ import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMet
 import { memberTarget } from "./natives/invoke.ts";
 import { WIDTH, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
 import { concatJoin, concatStrings, isConcatJoin } from "./natives/strings.ts";
+import { putBefore } from "./natives/numbers.ts";
 import { arraycopy, nanoTime } from "./natives/lang.ts";
 import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./thread.ts";
 import type { JThread } from "./thread.ts";
@@ -249,6 +250,7 @@ const runtime = {
   JObject, JArray, Frame, NativeFrame, JavaThrow, PendingThrow, newArrayData,
   hooks,
   concat: concatStrings,
+  putBefore,
   fallback,
   viaInterpreter,
   caught,
@@ -1546,6 +1548,16 @@ PURE["java/lang/System.currentTimeMillis()J"] = () => "BigInt(Date.now())";
 // throws as the native does, with its frame on top of the stack trace
 PURE[ARRAYCOPY] = (a, pc) => `rt.arraycopy(t,${a.join(",")},${pc})`;
 PURE["java/lang/Class.isInstance(Ljava/lang/Object;)Z"] = (a) => `(${a[1]}!==null&&${a[1]}.cls.isAssignableTo(t.vm.classOf(${a[0]}))?1:0)`;
+// DecimalDigits as natives/numbers.ts replaces it: the digits of an int or long
+{
+  const DD = "jdk/internal/util/DecimalDigits.";
+  PURE[`${DD}stringSize(I)I`] = (a) => `String(${a[0]}).length`;
+  PURE[`${DD}stringSize(J)I`] = (a) => `${a[0]}.toString().length`;
+  for (const [desc, text] of [["II", (v: string) => `String(${v})`], ["JI", (v: string) => `${v}.toString()`]] as const) {
+    PURE[`${DD}uncheckedGetCharsLatin1(${desc}[B)I`] = (a) => `rt.putBefore(${a[2]}.a,${a[1]},${text(a[0])},false)`;
+    PURE[`${DD}uncheckedGetCharsUTF16(${desc}[B)I`] = (a) => `rt.putBefore(${a[2]}.a,${a[1]},${text(a[0])},true)`;
+  }
+}
 
 function trivialBody(m: JMethod): Trivial | null {
   if (m.isNative) {
