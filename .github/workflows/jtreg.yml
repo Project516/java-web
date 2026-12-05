@@ -75,6 +75,8 @@ jobs:
         with:
           path: build/jtreg/lib
           key: jtreg-lib-${{ hashFiles('scripts/jtreg/run.ts') }}
+          # a runner change keeps the jars; run.ts fetches only the ones missing
+          restore-keys: jtreg-lib-
       - run: pnpm install --frozen-lockfile
       - run: pnpm jdk
       # each test VM starts from the bundle, which loads faster than src/
