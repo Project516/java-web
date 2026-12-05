@@ -294,7 +294,7 @@ function* spinConcat(vm: JVM, t: JThread, caller: JClass, desc: string, args: Bs
 function stringBuilderChain(m: Code, params: string[], text: string) {
   m.maxStack = 4;
   m.anew(SB).op(0x59).invokespecial(SB, "<init>", "()V");
-  let lit = "", slot = 0;
+  let lit = "", arg = 0, slot = 0;
   for (const ch of text) {
     if (ch !== "\u0001") {
       lit += ch;
@@ -302,8 +302,10 @@ function stringBuilderChain(m: Code, params: string[], text: string) {
     }
     if (lit) m.ldcString(lit).invokevirtual(SB, "append", appendDesc("Ljava/lang/String;"));
     lit = "";
-    m.load(params[slot], slot);
-    m.invokevirtual(SB, "append", appendDesc(params[slot++]));
+    const d = params[arg++];
+    m.load(d, slot);
+    slot += isWide(d) ? 2 : 1;
+    m.invokevirtual(SB, "append", appendDesc(d));
   }
   if (lit) m.ldcString(lit).invokevirtual(SB, "append", appendDesc("Ljava/lang/String;"));
   m.invokevirtual(SB, "toString", "()Ljava/lang/String;").op(0xb0);
