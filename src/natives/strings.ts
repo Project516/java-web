@@ -6,7 +6,7 @@
 // The jimage string reader is here too.
 
 import { JArray, MAX_HEAP, newArrayData } from "../runtime.ts";
-import type { FieldKey, JClass, JObject } from "../runtime.ts";
+import type { FieldKey, JClass, JMethod, JObject } from "../runtime.ts";
 import { PendingThrow } from "../thread.ts";
 import type { JThread } from "../thread.ts";
 import type { JVM } from "../jvm.ts";
@@ -16,7 +16,7 @@ const ASB = "java/lang/AbstractStringBuilder", STR = "java/lang/String";
 const SOFT_MAX = 0x7fffffff - 8;
 
 let slotVm: JVM | null = null;
-let strClass: JClass;
+let strClass: JClass, bytesClass: JClass;
 let sbValue: FieldKey = "f0", sbCoder: FieldKey = "f0", sbCount: FieldKey = "f0", sbMaybeLatin1: FieldKey = "f0", strValue: FieldKey = "f0", strCoder: FieldKey = "f0";
 
 function slots(vm: JVM) {
@@ -28,6 +28,7 @@ function slots(vm: JVM) {
   strValue = vm.keyOf(STR, "value");
   strCoder = vm.keyOf(STR, "coder");
   strClass = vm.loadBootOrFail(STR);
+  bytesClass = vm.primArrayClass("B");
   slotVm = vm;
 }
 
@@ -113,7 +114,7 @@ function stringFromBuilder(t: JThread, args: any[]) {
 }
 
 function fill(vm: JVM, s: JObject, value: Int8Array, coder: number) {
-  s[strValue] = new JArray(vm.primArrayClass("B"), value);
+  s[strValue] = new JArray(bytesClass, value);
   s[strCoder] = coder;
 }
 
@@ -156,6 +157,94 @@ export function concatStrings(t: JThread, pc: number, parts: (JObject | null)[])
     else inflate(bytes, len, value, at);
     at += len;
   }
+  const str = vm.newObject(strClass);
+  fill(vm, str, value, coder);
+  return str;
+}
+
+// The native join of a concat class that indy.ts spun.
+export function isConcatJoin(m: JMethod): boolean {
+  return m.cls.hidden && m.name === "join" && m.cls.cf!.name.endsWith("$$StringConcat");
+}
+
+// Where the arguments go in each concatenation's recipe text, by char index.
+const argPositions = new WeakMap<JObject, Int32Array>();
+
+function positions(text: Int8Array, coder: number, n: number): Int32Array {
+  const pos = new Int32Array(n);
+  const len = text.length >> coder;
+  for (let i = 0, k = 0; i < len && k < n; i++) {
+    const c = coder === 0 ? text[i] : text[i * 2] | (text[i * 2 + 1] << 8);
+    if (c === 1) pos[k++] = i;
+  }
+  return pos;
+}
+
+// Copies text chars [from, to) into value at char index at; returns the new index.
+function copyText(text: Int8Array, textCoder: number, from: number, to: number, value: Int8Array, coder: number, at: number): number {
+  if (textCoder === coder) {
+    for (let i = from << coder, j = at << coder, end = to << coder; i < end; i++, j++) value[j] = text[i];
+  } else {
+    for (let i = from, j = at * 2; i < to; i++, j += 2) {
+      value[j] = text[i];
+      value[j + 1] = 0;
+    }
+  }
+  return at + to - from;
+}
+
+// The body of a string concatenation (indy.ts spinConcat): args are the
+// recipe text, with \u0001 where each argument goes, the arguments, and their
+// types, one letter each: Z, C, I, J as values, L as a String or null. The
+// text and the arguments are written straight into the new String's bytes.
+export function concatJoin(t: JThread, args: any[]): JObject {
+  const vm = t.vm;
+  slots(vm);
+  const text = args[0] as JObject, types = ((args[args.length - 1] as JObject)[strValue] as JArray).a as Int8Array;
+  const textBytes = (text[strValue] as JArray).a as Int8Array, textCoder = text[strCoder] as number;
+  const n = types.length;
+  let pos = argPositions.get(text);
+  if (pos === undefined) argPositions.set(text, (pos = positions(textBytes, textCoder, n)));
+  const pieces: (string | JObject)[] = new Array(n);
+  let chars = (textBytes.length >> textCoder) - n, coder = textCoder;
+  for (let i = 0; i < n; i++) {
+    const v = args[i + 1];
+    let p: string | JObject;
+    switch (types[i]) {
+      case 73: p = String(v); break; // I
+      case 74: p = (v as bigint).toString(); break; // J
+      case 90: p = v ? "true" : "false"; break; // Z
+      case 67: p = String.fromCharCode(v); if (v > 255) coder = 1; break; // C
+      default: {
+        p = (v as JObject | null) ?? vm.intern("null");
+        coder |= p[strCoder] as number;
+        chars += (p[strValue] as JArray).a.length >> (p[strCoder] as number);
+        pieces[i] = p;
+        continue;
+      }
+    }
+    chars += p.length;
+    pieces[i] = p;
+  }
+  const value = newBytes(chars << coder);
+  let at = 0, from = 0;
+  for (let i = 0; i < n; i++) {
+    at = copyText(textBytes, textCoder, from, pos[i], value, coder, at);
+    from = pos[i] + 1;
+    const p = pieces[i];
+    if (typeof p === "string") {
+      if (coder === 0) for (let j = 0; j < p.length; j++) value[at++] = p.charCodeAt(j);
+      else for (let j = 0; j < p.length; j++, at++) {
+        const c = p.charCodeAt(j);
+        value[at * 2] = c;
+        value[at * 2 + 1] = c >> 8;
+      }
+      continue;
+    }
+    const bytes = (p[strValue] as JArray).a as Int8Array, pc = p[strCoder] as number;
+    at = copyText(bytes, pc, 0, bytes.length >> pc, value, coder, at);
+  }
+  copyText(textBytes, textCoder, from, textBytes.length >> textCoder, value, coder, at);
   const str = vm.newObject(strClass);
   fill(vm, str, value, coder);
   return str;

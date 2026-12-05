@@ -23,6 +23,7 @@ import type { NativeGen, Request } from "./thread.ts";
 import { intrinsics, natives as builtinNatives } from "./natives/index.ts";
 import { canUnmount, dropOwned, unmountBlocked } from "./natives/continuation.ts";
 import { registerFinalizer } from "./natives/ref.ts";
+import { concatJoin, isConcatJoin } from "./natives/strings.ts";
 import { invokePolymorphic, linkCallSite, resolveConstant } from "./indy.ts";
 import { hostNative, jniNames } from "./hostnatives.ts";
 import { Library } from "./library.ts";
@@ -996,6 +997,7 @@ export class JVM {
   bindNative(m: JMethod): NativeFn {
     const key = `${m.cls.name}.${m.name}${m.desc}`;
     let fn = this.natives.get(key) ?? this.natives.get(`${m.cls.name}.${m.name}`);
+    if (!fn && isConcatJoin(m)) fn = concatJoin;
     if (!fn) {
       const host = this.opts.hostNatives?.(jniNames(m));
       if (host) fn = hostNative(m, host);

@@ -253,36 +253,79 @@ function appendDesc(d: string) {
 
 const SB = "java/lang/StringBuilder";
 
+// How each argument reaches the native join: Z, C, I, J as values, and L as a
+// String, from String.valueOf where the JDK's concatenation calls toString or
+// formats a float or double.
+const JOINED: Record<string, [string, string | null]> = {
+  Z: ["Z", null], C: ["C", null], B: ["I", null], S: ["I", null], I: ["I", null], J: ["J", null],
+  F: ["L", "(F)Ljava/lang/String;"], D: ["L", "(D)Ljava/lang/String;"], "Ljava/lang/String;": ["L", null],
+};
+const JOIN_DESC: Record<string, string> = { Z: "Z", C: "C", I: "I", J: "J", L: "Ljava/lang/String;" };
+
+// A concat method that converts the arguments the JDK converts in Java, then
+// calls a native join (natives/strings.ts) with the recipe: \u0001 where an
+// argument goes, the constants folded in.
 function* spinConcat(vm: JVM, t: JThread, caller: JClass, desc: string, args: BsmArg[], withRecipe: boolean): NativeGen {
   const { params } = parseMethodDesc(desc);
   const recipe = withRecipe ? ((args[0] as any).value as string) : "\u0001".repeat(params.length);
   const constants = withRecipe ? args.slice(1) : [];
   if (constants.some((a) => a.kind !== "value")) return null;
+  let text = "", ci = 0;
+  for (const ch of recipe) {
+    if (ch !== "\u0002") {
+      text += ch;
+      continue;
+    }
+    const k = constants[ci++] as { kind: "value"; tag: number; value: any };
+    const s = k.tag === Tag.Float || k.tag === Tag.Double ? javaNumber(k.value, k.tag === Tag.Float) : String(k.value);
+    // a constant holding the argument tag would read as one
+    if (s.includes("\u0001")) return null;
+    text += s;
+  }
   const w = new ClassWriter(ACC_FINAL | ACC_SUPER | ACC_SYNTHETIC, `${caller.cf!.name}$$StringConcat`, "java/lang/Object");
   const m = w.addMethod(ACC_STATIC, "concat", desc);
-  m.maxStack = 4;
-  m.anew(SB).op(0x59).invokespecial(SB, "<init>", "()V");
-  let lit = "", slot = 0, ai = 0, ci = 0;
-  const flush = () => {
-    if (lit) m.ldcString(lit).invokevirtual(SB, "append", appendDesc("Ljava/lang/String;"));
-    lit = "";
-  };
-  for (const ch of recipe) {
-    if (ch === "\u0001") {
-      flush();
-      const d = params[ai++];
-      m.load(d, slot);
-      slot += isWide(d) ? 2 : 1;
-      m.invokevirtual(SB, "append", appendDesc(d));
-    } else if (ch === "\u0002") {
-      const k = constants[ci++] as { kind: "value"; tag: number; value: any };
-      lit += k.tag === Tag.Float || k.tag === Tag.Double ? javaNumber(k.value, k.tag === Tag.Float) : String(k.value);
-    } else lit += ch;
-  }
-  flush();
-  m.invokevirtual(SB, "toString", "()Ljava/lang/String;").op(0xb0);
+  if (params.every((d) => d === "Ljava/lang/String;")) stringBuilderChain(m, params, text);
+  else joinCall(w, m, params, text);
   const c: JClass = yield* defineHidden(vm, t, caller, w);
   return c.methodMap.get("concat" + desc)!;
+}
+
+// Strings only: a StringBuilder chain, which the JIT fuses into one copy.
+function stringBuilderChain(m: Code, params: string[], text: string) {
+  m.maxStack = 4;
+  m.anew(SB).op(0x59).invokespecial(SB, "<init>", "()V");
+  let lit = "", slot = 0;
+  for (const ch of text) {
+    if (ch !== "\u0001") {
+      lit += ch;
+      continue;
+    }
+    if (lit) m.ldcString(lit).invokevirtual(SB, "append", appendDesc("Ljava/lang/String;"));
+    lit = "";
+    m.load(params[slot], slot);
+    m.invokevirtual(SB, "append", appendDesc(params[slot++]));
+  }
+  if (lit) m.ldcString(lit).invokevirtual(SB, "append", appendDesc("Ljava/lang/String;"));
+  m.invokevirtual(SB, "toString", "()Ljava/lang/String;").op(0xb0);
+}
+
+function joinCall(w: ClassWriter, m: Code, params: string[], text: string) {
+  let types = "", joinParams = "", slot = 0, stack = 2;
+  m.ldcString(text);
+  for (const d of params) {
+    const [type, valueOf] = JOINED[d] ?? ["L", "(Ljava/lang/Object;)Ljava/lang/String;"];
+    m.load(d, slot);
+    slot += isWide(d) ? 2 : 1;
+    stack += isWide(d) ? 2 : 1;
+    if (valueOf) m.invokestatic("java/lang/String", "valueOf", valueOf);
+    types += type;
+    joinParams += JOIN_DESC[type];
+  }
+  m.maxStack = stack + 1;
+  m.ldcString(types);
+  const joinDesc = `(Ljava/lang/String;${joinParams}Ljava/lang/String;)Ljava/lang/String;`;
+  m.invokestatic(w.name, "join", joinDesc).op(0xb0);
+  w.addNativeMethod(ACC_STATIC, "join", joinDesc);
 }
 
 // Float/Double.toString for the simple values javac folds into recipes.

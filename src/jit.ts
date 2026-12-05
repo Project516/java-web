@@ -19,7 +19,7 @@ import { cpB, cpTag, cpValue, Tag, utf8 } from "./classfile.ts";
 import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf, evalBlocked } from "./runtime.ts";
 import { memberTarget } from "./natives/invoke.ts";
 import { WIDTH, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
-import { concatStrings } from "./natives/strings.ts";
+import { concatJoin, concatStrings, isConcatJoin } from "./natives/strings.ts";
 import { arraycopy, nanoTime } from "./natives/lang.ts";
 import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./thread.ts";
 import type { JThread } from "./thread.ts";
@@ -402,6 +402,15 @@ const runtime = {
   uswap: unsafeSwap,
   uadd: unsafeAdd,
   nanoTime,
+  // a string concatenation's join: an OutOfMemoryError reports at the call
+  join(t: JThread, args: any[], pc: number): JObject {
+    try {
+      return concatJoin(t, args);
+    } catch (e) {
+      if (e instanceof PendingThrow) e.pc = pc;
+      throw e;
+    }
+  },
   arraycopy(t: JThread, s: JObject | null, sp: number, d: JObject | null, dp: number, n: number, pc: number) {
     try {
       arraycopy(t, s, sp, d, dp, n);
@@ -1519,6 +1528,7 @@ PURE["java/lang/Class.isInstance(Ljava/lang/Object;)Z"] = (a) => `(${a[1]}!==nul
 
 function trivialBody(m: JMethod): Trivial | null {
   if (m.isNative) {
+    if (isConcatJoin(m)) return { kind: "expr", build: (args, pc) => `rt.join(t,[${nativeArgs(m, args).join(",")}],${pc})` };
     const pure = m.cls.loader === null ? PURE[`${m.cls.name}.${m.key}`] : undefined;
     return pure ? { kind: "expr", build: (args, pc) => pure(nativeArgs(m, args), pc) } : null;
   }
