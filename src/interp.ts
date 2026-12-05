@@ -415,6 +415,11 @@ export function interpret(t: JThread, f: Frame, budget: number): number {
               }
             }
           }
+          // a call site without an inline cache is marked as run, for the JIT (neverRan)
+          if (op === 0xb8 || op === 0xb7 || (target as JMethod).isPrivate) {
+            const ran = m.cache ??= [];
+            if (ran[ipc] === undefined) ran[ipc] = 1;
+          }
           f.pc = ipc; f.sp = sp;
           if (invoke(t, f, target as JMethod)) { pc = f.pc; sp = f.sp; break; }
           return budget;

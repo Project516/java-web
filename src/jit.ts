@@ -33,8 +33,11 @@ const BACKEDGE_THRESHOLD = 2000;
 const MAX_CODE = 6000;
 const MAX_FALLBACKS = 5000;
 // callees inlined as regions: bytecode outside throw-only blocks (HotSpot's
-// MaxInlineSize), nesting, and bytecode inlined into one compiled method
+// MaxInlineSize, and a larger size for callees that ran THRESHOLD / 2 times, as
+// FreqInlineSize is for hot call sites), nesting, and bytecode inlined into
+// one compiled method
 const MAX_INLINE_BYTES = 35;
+const HOT_INLINE_BYTES = 100;
 const MAX_INLINE_DEPTH = 5;
 const MAX_INLINED = 500;
 // deopts after which a callee is no longer inlined, as HotSpot recompiles
@@ -733,7 +736,7 @@ function basicBlocks(m: JMethod, a: Analysis): RegionInfo | null {
     }
     end = s;
   }
-  if (!warm.has(0) || bytes > MAX_INLINE_BYTES) return null;
+  if (!warm.has(0) || bytes > HOT_INLINE_BYTES) return null;
   const cold = new Set([...starts].filter((s) => !warm.has(s)));
   return { a, starts, cold, bytes };
 }
@@ -971,7 +974,9 @@ function genRegion(g: Gen, parent: Body, callee: JMethod, args: string[], result
   const level = (parent.region?.level ?? 0) + 1;
   // inlinable() first: a method with breakpoints has patched bytecode to analyze
   const info = !noInline && level <= MAX_INLINE_DEPTH && (deopts.get(callee) ?? 0) < MAX_DEOPTS && inlinable(callee) ? regionInfo(callee) : null;
-  if (!info || g.inlined + info.bytes > MAX_INLINED) throw NO_INLINE;
+  // a caller and its callee reach THRESHOLD together, so half of it counts as hot
+  const limit = callee.hot >= THRESHOLD / 2 || callee.jit !== null ? HOT_INLINE_BYTES : MAX_INLINE_BYTES;
+  if (!info || info.bytes > limit || g.inlined + info.bytes > MAX_INLINED) throw NO_INLINE;
   for (let q: Body | null = parent; q; q = q.region?.parent ?? null) if (q.m === callee) throw NO_INLINE;
   const code = callee.code!;
   const id = g.regions.length + 1;
@@ -1050,11 +1055,9 @@ function insnCode(g: Gen, b: Body, pc: number) {
   const cp = cls.cf!.cp;
   const c = m.code!.code;
   const emit = (s: string) => b.out.push(s);
-  // instructions that leave compiled code cannot be inlined
-  const slow = (pc: number, sp: number) => {
-    if (region) throw NO_INLINE;
-    return g.slow(pc, sp);
-  };
+  // in an inlined region, an instruction that leaves compiled code (most often
+  // one that never ran, so its constant is unresolved) deoptimizes
+  const slow = (pc: number, sp: number) => region ? `dpc=${pc};dsp=${sp};throw rt.DEOPT;` : g.slow(pc, sp);
   let d = b.a.depth.get(pc)!;
   const op = c[pc];
   const next = pc + insnLength(c, pc);
@@ -1360,7 +1363,25 @@ function fuseConcat(g: Gen, b: Body, pc: number): { pieces: string[]; end: numbe
 
 // An invoke inside a region: the target must be fixed and inlinable itself, or a
 // virtual call to the receiver class seen last here, which deoptimizes on any other.
+// A call that cannot be inlined and has never run deoptimizes, as HotSpot's
+// uncommon trap does, so a slow path such as AQS.acquire leaves the fast path
+// inlined. A callee whose calls keep deoptimizing stops being inlined after MAX_DEOPTS.
 function regionInvoke(g: Gen, b: Body, op: number, pc: number, d: number, target: JMethod | undefined, known: boolean): string {
+  try {
+    return regionInline(g, b, op, pc, d, target, known);
+  } catch (e) {
+    if (!(e instanceof NoInline) || !neverRan(b.m, pc)) throw e;
+    return `dpc=${pc};dsp=${d};throw rt.DEOPT;`;
+  }
+}
+
+// The interpreter fills m.cache at a call site the first time it runs it: an
+// inline cache, or a mark where there is none.
+function neverRan(m: JMethod, pc: number): boolean {
+  return m.cache?.[pc] === undefined;
+}
+
+function regionInline(g: Gen, b: Body, op: number, pc: number, d: number, target: JMethod | undefined, known: boolean): string {
   if (!target || target.polymorphic || (op === 0xb8 && target.cls.state !== INITIALIZED)) throw NO_INLINE;
   let callee = op === 0xb7 ? g.t.vm.specialTarget(b.m.cls, target) : target;
   let guard: JClass | null = null;
