@@ -104,6 +104,7 @@ export function forgetCode(m: JMethod) {
   regionInfos.delete(m);
   deopts.delete(m);
   keepsThis.delete(m);
+  stores.delete(m);
 }
 
 function inlinable(callee: JMethod): boolean {
@@ -150,6 +151,14 @@ function compile(t: JThread, m: JMethod) {
 const ARRAYCOPY = "java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V";
 const f64 = new Float64Array(1), i64 = new BigInt64Array(f64.buffer);
 const f32 = new Float32Array(1), i32 = new Int32Array(f32.buffer);
+// Compiled code converts between int, long and double through this cell:
+// V8 keeps those steps in registers, where BigInt(i) and Number(l) allocate.
+const w64 = new BigInt64Array(1), w32 = new Int32Array(w64.buffer);
+// the low half of the cell: index 0 on little-endian hosts
+const HI = new Uint8Array(new Uint16Array([1]).buffer)[0], LO = 1 - HI;
+const i2l = (a: string) => `(W32[${LO}]=${a},W32[${HI}]=W32[${LO}]>>31,W[0])`;
+const l2i = (a: string) => `(W[0]=${a},W32[${LO}])`;
+const l2d = (a: string) => `(W[0]=${a},W32[${HI}]*4294967296+(W32[${LO}]>>>0))`;
 const stats = typeof process !== "undefined" && process.env?.JW_JIT_STATS ? new Map<string, number>() : null;
 let regionCount = 0, deoptCount = 0, loopCount = 0;
 if (stats) process.on("exit", () => {
@@ -365,6 +374,7 @@ const runtime = {
     return runtime.slowCall(t, tm, native, xp, xi);
   },
   longToFloat,
+  w64, w32,
   npe: npeAt,
   arr(o: JArray | null, i: number, pc?: number): any {
     if (o === null) throw at(new PendingThrow("java/lang/NullPointerException"), pc);
@@ -758,6 +768,10 @@ interface Body {
   skip: number;
   // operand stack slots known to hold a non-null value: `this` loaded since the last jump target
   nn: Set<number>;
+  // operand stack slots holding an int constant pushed since the last jump target
+  ic: Map<number, number>;
+  // int locals that hold a constant argument for the whole body
+  lc: Map<number, number>;
 }
 
 interface Region {
@@ -834,7 +848,7 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   const S = (i: number) => `s${i}`;
   const alloc = `if(L===null){L=f.locals=new Array(${nl});S=f.stack=new Array(${ns});}`;
   const spillLocals = () => alloc + Array.from({ length: nl }, (_, i) => `L[${i}]=${L(i)};`).join("");
-  const top: Body = { m, a, L, S, out: [], region: null, skip: 0, nn: new Set() };
+  const top: Body = { m, a, L, S, out: [], region: null, skip: 0, nn: new Set(), ic: new Map(), lc: new Map() };
   const resume = new Set<number>();
   const xcode = (pc: number, sp: number, kind: number) => {
     resume.add(pc);
@@ -882,7 +896,7 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   const fname = `${m.cls.name}_${m.name}`.replace(/[^A-Za-z0-9_$]/g, "_");
   const out: string[] = [];
   // direct calls pass arguments as parameters and a frame without arrays
-  out.push(`return (function ${fname}(t,f${params.map((p) => "," + p).join("")}){let L=f.locals,S=f.stack;const vm=t.vm,H=rt.hooks,np=rt.npe;`);
+  out.push(`const W=rt.w64,W32=rt.w32;return (function ${fname}(t,f${params.map((p) => "," + p).join("")}){let L=f.locals,S=f.stack;const vm=t.vm,H=rt.hooks,np=rt.npe;`);
   out.push(`let pc=f.pc,tm,cf,r,a,v,ic,ifs=0,dpc=0,dsp=0,rp=0,x=0,xs=0,xe=null,${[...g.vars].join(",")};`);
   out.push(`if(L===null){${params.map((p, i) => `${L(i)}=${p};`).join("")}}else{${Array.from({ length: nl }, (_, i) => `${L(i)}=L[${i}];`).join("")}${Array.from({ length: ns }, (_, i) => `${S(i)}=S[${i}];`).join("")}}`);
   out.push(`X:{D:for(;;){try{switch(pc){`);
@@ -986,8 +1000,12 @@ function genRegion(g: Gen, parent: Body, callee: JMethod, args: string[], result
   const label = `R${id}`;
   const b: Body = {
     m: callee, a: info.a, L: (i) => `${p}l${i}`, S: (i) => `${p}s${i}`, out: [],
-    region: { id, level, result, parent, callPc, base }, skip: 0, nn: new Set(),
+    region: { id, level, result, parent, callPc, base }, skip: 0, nn: new Set(), ic: new Map(), lc: new Map(),
   };
+  for (let i = 0; i < args.length; i++) {
+    const k = parent.ic.get(base + i);
+    if (k !== undefined && !storedLocals(callee).has(i)) b.lc.set(i, k);
+  }
   const mark = g.regions.length, inlined = g.inlined;
   g.regions.push(b);
   g.inlined += info.bytes;
@@ -1034,12 +1052,20 @@ function thisKept(m: JMethod): boolean {
 }
 
 // Emits the instruction at pc of body b, then tracks which stack slots are
-// known to be non-null.
+// known to be non-null or to hold an int constant.
 function insn(g: Gen, b: Body, pc: number) {
   const c = b.m.code!.code, op = c[pc];
   const d = b.a.depth.get(pc)!;
-  if (b.a.targets.has(pc)) b.nn.clear();
+  if (b.a.targets.has(pc)) { b.nn.clear(); b.ic.clear(); }
   insnCode(g, b, pc);
+  const x = b.ic.get(d - 2), y = b.ic.get(d - 1);
+  const k = intConst(b.m, pc) ?? (op === 0x15 ? b.lc.get(c[pc + 1]) : op >= 0x1a && op <= 0x1d ? b.lc.get(op - 0x1a) : undefined);
+  if (k !== null && k !== undefined) b.ic.set(d, k);
+  else if (op >= 0x15 && op <= 0x2d) { b.ic.delete(d); b.ic.delete(d + 1); }
+  else if ((op === 0x60 || op === 0x64) && x !== undefined && y !== undefined) {
+    b.ic.delete(d - 1);
+    b.ic.set(d - 2, op === 0x60 ? (x + y) | 0 : (x - y) | 0);
+  } else b.ic.clear();
   if (op === 0x2a || (op === 0x19 && c[pc + 1] === 0)) {
     b.nn.delete(d + 1);
     if (thisKept(b.m)) b.nn.add(d);
@@ -1154,11 +1180,11 @@ function insnCode(g: Gen, b: Body, pc: number) {
     case 0x76: emit(`${top()}=-${top()};`); break;
     case 0x77: emit(`${top(1)}=-${top(1)};`); break;
     case 0x78: emit(`${top(1)}<<=${top()};`); break;
-    case 0x79: emit(`${top(2)}=BigInt.asIntN(64,${top(2)}<<BigInt(${top()}&63));`); break;
+    case 0x79: emit(`${top(2)}=${BINARY[0x79](top(2), constOr(b, d - 1))};`); break;
     case 0x7a: emit(`${top(1)}>>=${top()};`); break;
-    case 0x7b: emit(`${top(2)}>>=BigInt(${top()}&63);`); break;
+    case 0x7b: emit(`${top(2)}=${BINARY[0x7b](top(2), constOr(b, d - 1))};`); break;
     case 0x7c: emit(`${top(1)}=(${top(1)}>>>${top()})|0;`); break;
-    case 0x7d: emit(`${top(2)}=BigInt.asIntN(64,BigInt.asUintN(64,${top(2)})>>BigInt(${top()}&63));`); break;
+    case 0x7d: emit(`${top(2)}=${BINARY[0x7d](top(2), constOr(b, d - 1))};`); break;
     case 0x7e: emit(`${top(1)}&=${top()};`); break;
     case 0x7f: emit(`${top(3)}&=${top(1)};`); break;
     case 0x80: emit(`${top(1)}|=${top()};`); break;
@@ -1166,12 +1192,12 @@ function insnCode(g: Gen, b: Body, pc: number) {
     case 0x82: emit(`${top(1)}^=${top()};`); break;
     case 0x83: emit(`${top(3)}^=${top(1)};`); break;
     case 0x84: emit(`${L(c[pc + 1])}=(${L(c[pc + 1])}+${(c[pc + 2] << 24) >> 24})|0;`); break;
-    case 0x85: emit(`${top()}=BigInt(${top()});`); break;
+    case 0x85: emit(`${top()}=${i2l(top())};`); break;
     case 0x86: emit(`${top()}=Math.fround(${top()});`); break;
     case 0x87: break;
-    case 0x88: emit(`${top(1)}=Number(BigInt.asIntN(32,${top(1)}));`); break;
+    case 0x88: emit(`${top(1)}=${l2i(top(1))};`); break;
     case 0x89: emit(`${top(1)}=rt.longToFloat(${top(1)});`); break;
-    case 0x8a: emit(`${top(1)}=Number(${top(1)});`); break;
+    case 0x8a: emit(`${top(1)}=${l2d(top(1))};`); break;
     case 0x8b: emit(`${top()}=rt.f2i(${top()});`); break;
     case 0x8c: emit(`${top()}=rt.f2l(${top()});`); break;
     case 0x8d: break;
@@ -1401,7 +1427,7 @@ function regionInline(g: Gen, b: Body, op: number, pc: number, d: number, target
   const result = target.ret === "V" ? null : b.S(base);
   const check = guard === null ? "" : `if(${known ? "" : `${args[0]}!==null&&`}${args[0]}.cls!==${g.K(guard)}){dpc=${pc};dsp=${d};throw rt.DEOPT;}`;
   const needNull = !callee.isStatic && !known;
-  if (trivial) return check + genInline(trivial, result ?? "v", args, pc, needNull);
+  if (trivial) return check + genInline(trivial, result ?? "v", args, pc, needNull, args.map((_, i) => constOr(b, base + i)));
   return check + (needNull ? `if(${args[0]}===null)np(${pc});` : "") + genRegion(g, b, callee, args, result, pc, base);
 }
 
@@ -1432,19 +1458,64 @@ const BINARY: Record<number, (a: string, b: string) => string> = {
   0x64: (a, b) => `((${a}-${b})|0)`, 0x65: (a, b) => `BigInt.asIntN(64,${a}-${b})`, 0x66: (a, b) => `Math.fround(${a}-${b})`, 0x67: (a, b) => `(${a}-${b})`,
   0x68: (a, b) => `Math.imul(${a},${b})`, 0x69: (a, b) => `BigInt.asIntN(64,${a}*${b})`, 0x6a: (a, b) => `Math.fround(${a}*${b})`, 0x6b: (a, b) => `(${a}*${b})`,
   0x6e: (a, b) => `Math.fround(${a}/${b})`, 0x6f: (a, b) => `(${a}/${b})`,
-  0x78: (a, b) => `(${a}<<${b})`, 0x79: (a, b) => `BigInt.asIntN(64,${a}<<BigInt(${b}&63))`,
-  0x7a: (a, b) => `(${a}>>${b})`, 0x7b: (a, b) => `(${a}>>BigInt(${b}&63))`,
-  0x7c: (a, b) => `((${a}>>>${b})|0)`, 0x7d: (a, b) => `BigInt.asIntN(64,BigInt.asUintN(64,${a})>>BigInt(${b}&63))`,
+  0x78: (a, b) => `(${a}<<${b})`, 0x79: (a, b) => `BigInt.asIntN(64,${a}<<${shift(b)})`,
+  0x7a: (a, b) => `(${a}>>${b})`, 0x7b: (a, b) => `BigInt.asIntN(64,BigInt.asIntN(64,${a})>>${shift(b)})`,
+  0x7c: (a, b) => `((${a}>>>${b})|0)`, 0x7d: (a, b) => `BigInt.asIntN(64,BigInt.asUintN(64,${a})>>${shift(b)})`,
   0x7e: (a, b) => `(${a}&${b})`, 0x7f: (a, b) => `(${a}&${b})`, 0x80: (a, b) => `(${a}|${b})`, 0x81: (a, b) => `(${a}|${b})`,
   0x82: (a, b) => `(${a}^${b})`, 0x83: (a, b) => `(${a}^${b})`,
 };
 const UNARY: Record<number, (a: string) => string> = {
   0x74: (a) => `((-${a})|0)`, 0x75: (a) => `BigInt.asIntN(64,-${a})`, 0x76: (a) => `(-${a})`, 0x77: (a) => `(-${a})`,
-  0x85: (a) => `BigInt(${a})`, 0x86: (a) => `Math.fround(${a})`, 0x87: (a) => a, 0x88: (a) => `Number(BigInt.asIntN(32,${a}))`,
-  0x89: (a) => `rt.longToFloat(${a})`, 0x8a: (a) => `Number(${a})`, 0x8b: (a) => `rt.f2i(${a})`, 0x8c: (a) => `rt.f2l(${a})`,
+  0x85: i2l, 0x86: (a) => `Math.fround(${a})`, 0x87: (a) => a, 0x88: l2i,
+  0x89: (a) => `rt.longToFloat(${a})`, 0x8a: l2d, 0x8b: (a) => `rt.f2i(${a})`, 0x8c: (a) => `rt.f2l(${a})`,
   0x8d: (a) => a, 0x8e: (a) => `rt.f2i(${a})`, 0x8f: (a) => `rt.f2l(${a})`, 0x90: (a) => `Math.fround(${a})`,
   0x91: (a) => `((${a}<<24)>>24)`, 0x92: (a) => `(${a}&65535)`, 0x93: (a) => `((${a}<<16)>>16)`,
 };
+
+// V8 compiles a BigInt shift to a 64-bit machine shift only when the amount
+// is a literal, so an amount known at compile time becomes one.
+function shift(e: string): string {
+  if (/^[-\d()|&+ ]+$/.test(e)) return `${(new Function(`return ${e}`)() as number) & 63}n`;
+  return `BigInt(${e}&63)`;
+}
+
+// The int constant the instruction at pc pushes, or null.
+function intConst(m: JMethod, pc: number): number | null {
+  const c = m.code!.code, op = c[pc];
+  if (op >= 0x02 && op <= 0x08) return op - 3;
+  if (op === 0x10) return (c[pc + 1] << 24) >> 24;
+  if (op === 0x11) return s16(c, pc + 1);
+  if (op === 0x12 || op === 0x13) {
+    const cp = m.cls.cf!.cp, i = op === 0x12 ? c[pc + 1] : u16(c, pc + 1);
+    if (cpTag(cp, i) === Tag.Integer) return cpValue(cp, i) as number;
+  }
+  return null;
+}
+
+// Locals that some instruction of m stores to.
+const stores = new WeakMap<JMethod, Set<number>>();
+function storedLocals(m: JMethod): Set<number> {
+  let set = stores.get(m);
+  if (set === undefined) {
+    set = new Set();
+    const c = m.code!.code;
+    for (const pc of analyze(m).pcs) {
+      const op = c[pc];
+      if (op >= 0x36 && op <= 0x3a) set.add(c[pc + 1]).add(c[pc + 1] + 1);
+      else if (op >= 0x3b && op <= 0x4e) set.add((op - 0x3b) % 4).add((op - 0x3b) % 4 + 1);
+      else if (op === 0x84) set.add(c[pc + 1]);
+      else if (op === 0xc4) set.add(u16(c, pc + 2)).add(u16(c, pc + 2) + 1);
+    }
+    stores.set(m, set);
+  }
+  return set;
+}
+
+// Stack slot i of body b, or its value when it holds a known int constant.
+function constOr(b: Body, i: number): string {
+  const k = b.ic.get(i);
+  return k === undefined ? b.S(i) : `(${k})`;
+}
 
 function leafExpr(m: JMethod): ((args: string[]) => string) | null {
   const code = m.code!;
@@ -1512,6 +1583,8 @@ const PURE: Record<string, (args: string[], pc: number) => string> = {
   "java/lang/Double.longBitsToDouble(J)D": (a) => `rt.bitsd(${a[0]})`,
   "java/lang/Float.floatToRawIntBits(F)I": (a) => `rt.fbits(${a[0]})`,
   "java/lang/Float.intBitsToFloat(I)F": (a) => `rt.bitsf(${a[0]})`,
+  "java/lang/Math.multiplyHigh(JJ)J": (a) => `((${a[0]}*${a[1]})>>64n)`,
+  "java/lang/Math.unsignedMultiplyHigh(JJ)J": (a) => `BigInt.asIntN(64,(BigInt.asUintN(64,${a[0]})*BigInt.asUintN(64,${a[1]}))>>64n)`,
 };
 // Unsafe's field, array and memory accessors
 {
@@ -1590,14 +1663,15 @@ function trivialBody(m: JMethod): Trivial | null {
   return build ? { kind: "expr", build } : null;
 }
 
-function genInline(body: Trivial, res: string, args: string[], pc: number, checkNull: boolean): string {
+// values: the arguments, with known constants in place of their slots
+function genInline(body: Trivial, res: string, args: string[], pc: number, checkNull: boolean, values = args): string {
   const nullCheck = checkNull ? `if(${args[0]}===null)np(${pc});` : "";
   switch (body.kind) {
     case "empty": return nullCheck;
     case "const": return `${nullCheck}${res}=${body.value};`;
     case "get": return `${nullCheck}${res}=${args[0]}.${body.key};`;
     case "set": return `${nullCheck}${args[0]}.${body.key}=${args[1]};`;
-    case "expr": return `${nullCheck}${res}=${body.build(args, pc)};`;
+    case "expr": return `${nullCheck}${res}=${body.build(values, pc)};`;
   }
 }
 
@@ -1635,7 +1709,7 @@ function genInvoke(
     // a class guard already rules out null
     const needNull = !callee.isStatic && guard === null && !known;
     if (op === 0xb9 && !seen) code = null;
-    else if (trivial) code = genInline(trivial, res, args, pc, needNull);
+    else if (trivial) code = genInline(trivial, res, args, pc, needNull, args.map((_, i) => constOr(g.top, base + i)));
     else if (callee.code && !callee.isAbstract) {
       try {
         const nullCheck = needNull ? `if(${args[0]}===null)np(${pc});` : "";
