@@ -41,15 +41,6 @@ function doubleBits(a: number): Binary {
   return { m, q: e === 0 ? -1074 : e - 1075, lo: frac === 0n && e > 1 ? 1n : 2n, hi: 2n };
 }
 
-function floatBits(a: number): Binary {
-  f32[0] = a;
-  const bits = u32[0];
-  const e = bits >>> 23;
-  const frac = bits & 0x7fffff;
-  const m = BigInt(e === 0 ? frac : frac | 0x800000);
-  return { m, q: e === 0 ? -149 : e - 150, lo: frac === 0 && e > 1 ? 1n : 2n, hi: 2n };
-}
-
 const pow = (b: bigint, n: number) => b ** BigInt(n);
 
 // d × 10^k and the binary value scaled to integers on one common scale
@@ -110,41 +101,19 @@ function parsePlain(s: string): [string, number] {
   return dot < 0 ? [s, 0] : [s.slice(0, dot) + s.slice(dot + 1), dot + 1 - s.length];
 }
 
-// The decimal Java's Double.toString and Float.toString choose for a > 0, as
-// [digits, k] for digits × 10^k: among the decimals that round to a, those of
-// the least length, or of length 1 or 2 when that least length is 1, and of
-// them the closest to a, the even one on a tie.
-function shortest(a: number, isFloat: boolean): [string, number] {
-  let best: [string, number] | null;
+// The decimal Java's Double.toString chooses for a > 0, as [digits, k] for
+// digits × 10^k: among the decimals that round to a, those of the least
+// length, or of length 1 or 2 when that least length is 1, and of them the
+// closest to a, the even one on a tie.
+function shortest(a: number): [string, number] {
   // a double's shortest round trip, closest of its length, is the engine's own
-  if (!isFloat) best = parseNumber(String(a));
-  else {
-    // a length that works keeps working with a zero appended, so search for the least
-    let lo = 1, hi = 9;
-    best = within(a, 9, true);
-    while (lo < hi) {
-      const p = (lo + hi) >> 1;
-      const c = within(a, p, true);
-      if (c === null) lo = p + 1;
-      else {
-        hi = p;
-        best = c;
-      }
-    }
-    best = trim(best!);
-  }
+  let best = parseNumber(String(a));
   // one digit that is not a itself may lose to a closer two-digit decimal
-  if (best![0].length === 1) {
-    if (!exactly(Number(best![0]), best![1], a)) {
-      const two = within(a, 2, isFloat);
-      if (two !== null) best = closest(binary(a, isFloat), best!, two);
-    }
+  if (best[0].length === 1 && !exactly(Number(best[0]), best[1], a)) {
+    const two = within(a, 2);
+    if (two !== null) best = closest(doubleBits(a), best, two);
   }
-  return best!;
-}
-
-function binary(a: number, isFloat: boolean): Binary {
-  return isFloat ? floatBits(a) : doubleBits(a);
+  return best;
 }
 
 // Whether d × 10^k, d one digit, is exactly a: for k >= 0 when d × 5^k fits a
@@ -154,36 +123,17 @@ function exactly(d: number, k: number, a: number): boolean {
   return k <= 22 && d * 5 ** k <= 2 ** 53 && d * 10 ** k === a;
 }
 
-const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer);
-
-function nextFloat(f: number, up: boolean): number {
-  f32b[0] = f;
-  u32b[0] += f > 0 === up ? 1 : -1;
-  return f32b[0];
-}
-
-// Whether the decimal string s rounds to a, from the double it parses to:
-// always settled for a double; for a float null when that double lies exactly
-// between two floats, where rounding twice could differ from rounding once.
-function roundsFast(s: string, a: number, isFloat: boolean): boolean | null {
-  const dv = Number(s);
-  if (!isFloat) return dv === a;
-  const f = Math.fround(dv);
-  if (dv !== f && dv === (f + nextFloat(f, dv > f)) / 2) return null;
-  return f === a;
-}
-
 // The decimal of p digits closest to a among those that round to a, or null.
 // That is the p-digit decimal nearest a when it rounds to a and a is not
 // halfway between it and a neighbor. When it does not round to a, no other
 // does either, unless a's rounding interval is wider on one side (a power of
 // two) or the test needs exact arithmetic.
-function within(a: number, p: number, isFloat: boolean): [string, number] | null {
+function within(a: number, p: number): [string, number] | null {
   const s = a.toExponential(p - 1);
-  const ok = roundsFast(s, a, isFloat);
-  if (ok === true && a.toExponential(p).charCodeAt(p + 1) !== 53) return parseExp(s);
-  const b = binary(a, isFloat);
-  if (ok === false && b.lo === 2n) return null;
+  const ok = Number(s) === a;
+  if (ok && a.toExponential(p).charCodeAt(p + 1) !== 53) return parseExp(s);
+  const b = doubleBits(a);
+  if (!ok && b.lo === 2n) return null;
   const [ds, k] = parseExp(s);
   const d = BigInt(ds);
   let best: [string, number] | null = null;
@@ -194,13 +144,77 @@ function within(a: number, p: number, isFloat: boolean): [string, number] | null
   return best;
 }
 
+// ---- floats: FloatToDecimal's own algorithm, in double arithmetic ----------------
+
+const flog10pow2 = (e: number) => Math.floor(e * 661_971_961_083 / 2 ** 41);
+const flog10threeQuartersPow2 = (e: number) => Math.floor((e * 661_971_961_083 - 274_743_187_321) / 2 ** 41);
+const flog2pow10 = (e: number) => Math.floor(e * 913_124_641_741 / 2 ** 38);
+
+// MathUtils.g1(k) + 1 for k from -45 to 31, as three 24-bit limbs, high first
+let G: Float64Array | null = null;
+
+function gTable(): Float64Array {
+  const t = new Float64Array(77 * 3);
+  for (let k = -45; k <= 31; k++) {
+    // 10^-k = beta × 2^r, 2^125 <= beta < 2^126; g = floor(beta) + 1
+    const s = BigInt(125 - flog2pow10(-k));
+    const beta = k > 0 ? (1n << s) / 10n ** BigInt(k) : s >= 0n ? 10n ** BigInt(-k) << s : 10n ** BigInt(-k) >> -s;
+    const g = ((beta + 1n) >> 63n) + 1n, i = (k + 45) * 3;
+    t[i] = Number(g >> 48n);
+    t[i + 1] = Number((g >> 24n) & 0xffffffn);
+    t[i + 2] = Number(g & 0xffffffn);
+  }
+  return t;
+}
+
+// FloatToDecimal.rop(g, x << h): g × x / 2^(95 - h), with bits 64 - h to 95 - h
+// of g × x folded into the low bit. Exact while x < 2^27 and 33 <= h <= 36.
+function rop(g: Float64Array, i: number, x: number, h: number): number {
+  const p0 = g[i + 2] * x, l0 = p0 % 0x1000000;
+  const p1 = g[i + 1] * x + (p0 - l0) / 0x1000000, l1 = p1 % 0x1000000;
+  const p2 = g[i] * x + (p1 - l1) / 0x1000000;
+  const vb = Math.floor(p2 / 2 ** (47 - h));
+  return l1 >= 2 ** (40 - h) || p2 % 2 ** (48 - h) !== 0 ? vb | 1 : vb;
+}
+
+// FloatToDecimal.toDecimal for a > 0, as [digits, k] for digits × 10^k
+function floatShortest(a: number): [string, number] {
+  f32[0] = a;
+  const t = u32[0] & 0x7fffff, bq = u32[0] >>> 23;
+  if (bq === 0) return t < 8 ? toDecimal(-149, 10 * t, -1) : toDecimal(-149, t, 0);
+  const mq = 150 - bq, c = 0x800000 | t;
+  if (mq > 0 && mq < 24 && c % 2 ** mq === 0) return [String(c / 2 ** mq), 0];
+  return toDecimal(-mq, c, 0);
+}
+
+function toDecimal(q: number, c: number, dk: number): [string, number] {
+  const out = c & 1, cb = c * 4, cbr = cb + 2;
+  const irregular = c === 0x800000 && q !== -149;
+  const cbl = irregular ? cb - 1 : cb - 2;
+  const k = irregular ? flog10threeQuartersPow2(q) : flog10pow2(q);
+  const h = q + flog2pow10(-k) + 33;
+  const g = G ??= gTable(), i = (k + 45) * 3;
+  const vb = rop(g, i, cb, h), vbl = rop(g, i, cbl, h), vbr = rop(g, i, cbr, h);
+  const s = vb >> 2;
+  if (s >= 100) {
+    const sp10 = 10 * Math.floor(s / 10), tp10 = sp10 + 10;
+    const upin = vbl + out <= sp10 * 4, wpin = tp10 * 4 + out <= vbr;
+    if (upin !== wpin) return [String(upin ? sp10 : tp10), k];
+  }
+  const u = s + 1;
+  const uin = vbl + out <= s * 4, win = u * 4 + out <= vbr;
+  if (uin !== win) return [String(uin ? s : u), k + dk];
+  const cmp = vb - 2 * (s + u);
+  return [String(cmp < 0 || cmp === 0 && (s & 1) === 0 ? s : u), k + dk];
+}
+
 // Java's layout: plain from 10^-3 up to 10^7, else d.dddEn, one fraction digit at least.
 export function javaDecimal(v: number, isFloat: boolean): string {
   if (Number.isNaN(v)) return "NaN";
   if (v === Infinity) return "Infinity";
   if (v === -Infinity) return "-Infinity";
   if (v === 0) return Object.is(v, -0) ? "-0.0" : "0.0";
-  let [digits, k] = shortest(Math.abs(v), isFloat);
+  let [digits, k] = isFloat ? floatShortest(Math.abs(v)) : shortest(Math.abs(v));
   const e = k + digits.length - 1;
   let end = digits.length;
   while (end > 1 && digits.charCodeAt(end - 1) === 48) end--;
