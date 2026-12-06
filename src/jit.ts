@@ -104,6 +104,7 @@ export function forgetCode(m: JMethod) {
   regionInfos.delete(m);
   deopts.delete(m);
   keepsThis.delete(m);
+  stores.delete(m);
 }
 
 function inlinable(callee: JMethod): boolean {
