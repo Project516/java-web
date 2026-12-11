@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryBackend, VFS } from "../src/fs.ts";
 import type { Backend } from "../src/fs.ts";
-import { natives } from "../src/natives/nio.ts";
+import { EBADF, ENOTSUP, natives } from "../src/natives/nio.ts";
 import { PendingThrow } from "../src/thread.ts";
 import type { JThread } from "../src/thread.ts";
 import { NodeBackend } from "../src/node.ts";
@@ -227,4 +227,27 @@ test("map0 of a region that does not fit throws OutOfMemoryError for FileChannel
     assert.equal(e.msg, "Map failed");
     return true;
   });
+});
+
+test("xattr natives report ENOTSUP on open descriptors and EBADF on closed ones", () => {
+  const t = thread(memory());
+  const prefix = "sun/nio/fs/UnixNativeDispatcher.";
+  const expectErrno = (fn: () => unknown, errno: number) => {
+    assert.throws(fn, (e) => {
+      assert.ok(e instanceof PendingThrow);
+      assert.equal(e.cls, "sun/nio/fs/UnixException");
+      assert.deepEqual(e.ctor?.args, [errno]);
+      return true;
+    });
+  };
+  assert.equal(natives[`${prefix}flistxattr(IJI)I`](t, [3, 0n, 0]), 0);
+  expectErrno(() => natives[`${prefix}flistxattr(IJI)I`](t, [99, 0n, 0]), EBADF);
+  for (const [sig, args] of [
+    ["fgetxattr0(IJJI)I", [0n, 0n, 0]],
+    ["fsetxattr0(IJJI)V", [0n, 0n, 0]],
+    ["fremovexattr0(IJ)V", [0n]],
+  ] as const) {
+    expectErrno(() => natives[`${prefix}${sig}`](t, [3, ...args]), ENOTSUP);
+    expectErrno(() => natives[`${prefix}${sig}`](t, [99, ...args]), EBADF);
+  }
 });
