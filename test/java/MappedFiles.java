@@ -25,6 +25,13 @@ public class MappedFiles {
             whole.put(0, (byte) 'z');
             whole.force();
             System.out.println("older mapping " + Files.readString(file));
+            // a write through the channel reaches the mapping, and putting the
+            // old byte back writes it again
+            ch.write(ByteBuffer.wrap(new byte[] {'B'}), 0);
+            System.out.println("mapping sees " + (char) whole.get(0));
+            whole.put(0, (byte) 'z');
+            whole.force();
+            System.out.println("put back " + Files.readString(file));
             MappedByteBuffer ro = ch.map(FileChannel.MapMode.READ_ONLY, 0, 3);
             System.out.println("read only " + (char) ro.get(2));
         }

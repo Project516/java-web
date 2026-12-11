@@ -78,6 +78,11 @@ function closeHostsOnExit(vm: JVM) {
   });
 }
 
+// Called after each write to a file's bytes, with the position and the bytes,
+// so read-write mappings of the file see the write as shared pages do. Kept
+// apart from Contents, which a snapshot saves.
+export const writeHooks = new WeakMap<Contents, Set<(pos: number, src: Uint8Array) => void>>();
+
 // Bigger files stream to the host where the backend can: small ones stay in
 // memory, where many small reads and writes cost no system call each.
 const STREAM_MIN = 4 << 20;
@@ -133,6 +138,7 @@ export class OpenFile {
     const host = this.contents.host;
     if (host) {
       hostCall(() => host.write(src, this.pos));
+      for (const hook of writeHooks.get(this.contents) ?? []) hook(this.pos, src);
       this.pos += src.length;
       if (this.pos > this.size) this.size = this.pos;
       return;
@@ -147,6 +153,7 @@ export class OpenFile {
       this.data = next;
     }
     this.data.set(src, this.pos);
+    for (const hook of writeHooks.get(this.contents) ?? []) hook(this.pos, src);
     this.pos = end;
     if (end > this.size) this.size = end;
     this.dirty = true;

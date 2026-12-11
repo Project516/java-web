@@ -6,7 +6,7 @@ import type { Stat } from "../fs.ts";
 import { preCloseSock } from "../sockets.ts";
 import { closeInotify, sockRead, sockReadv, sockWrite, sockWritev } from "./sockets.ts";
 import { JThread, PendingThrow } from "../thread.ts";
-import { closeFd, DirectoryFile, newFd, fileInode, fileOf, flush, flushOrThrow, openFile, removePath, renamePath, resolvePath, setMtime, syncPath, writeFailed } from "./io.ts";
+import { closeFd, DirectoryFile, newFd, fileInode, fileOf, flush, flushOrThrow, openFile, removePath, renamePath, resolvePath, setMtime, syncPath, writeFailed, writeHooks } from "./io.ts";
 import type { OpenFile } from "./io.ts";
 import type { Natives } from "./util.ts";
 
@@ -429,6 +429,10 @@ function mappings(t: JThread): Map<number, Mapping> {
   return m;
 }
 
+// Unchanged bytes between two changed ones are written with them up to this
+// many: they hold what the file holds, so one write costs less than two.
+const WRITE_GAP = 4096;
+
 // Copies the mapped bytes from addr on that changed since they were synced
 // into the file, which stays the size it is. Only changed bytes, so an older
 // mapping of the same range does not undo later writes, as with MAP_SHARED.
@@ -441,16 +445,20 @@ function writeBack(t: JThread, m: Mapping, base: number, addr: number, len: numb
   const save = m.f.pos;
   for (let i = 0; i < n;) {
     if (mem[addr + i] === m.synced[off + i]) { i++; continue; }
-    let j = i + 1;
-    while (j < n && mem[addr + j] !== m.synced[off + j]) j++;
+    let last = i;
+    for (let j = i + 1; j < n && j - last <= WRITE_GAP; j++) if (mem[addr + j] !== m.synced[off + j]) last = j;
     m.f.pos = at + i;
-    m.f.write(mem.subarray(addr + i, addr + j), true);
-    m.synced.set(mem.subarray(addr + i, addr + j), off + i);
-    i = j;
+    m.f.write(mem.subarray(addr + i, addr + last + 1), true);
+    m.synced.set(mem.subarray(addr + i, addr + last + 1), off + i);
+    i = last + 1;
   }
   m.f.pos = save;
   return flush(t, m.f);
 }
+
+// Writes to a mapped file reach its read-write mappings, as on shared pages:
+// the mapped bytes and the synced copy both take them.
+const mappingHooks = new WeakMap<Mapping, (pos: number, src: Uint8Array) => void>();
 
 function readAt(t: JThread, fdObj: JObject, addr: bigint, len: number, pos: number | null): number {
   const f = chanFile(t, fdObj);
@@ -538,9 +546,9 @@ Object.assign(natives, {
   [`${UFD}release0(Ljava/io/FileDescriptor;JJ)V`]: () => undefined,
   [`${UFD}closeIntFD(I)V`]: (t: JThread, [fd]: any[]) => closeFd(t, fd),
   [`${UFD}allocationGranularity0()J`]: () => 4096n,
-  // Mappings are copies. A read-write one is written back on force and unmap,
-  // so the file ends up as with MAP_SHARED, but other descriptors see the
-  // writes only then.
+  // Mappings are copies. A read-write one takes writes to its file at once and
+  // is written back on force and unmap, so the file ends up as with
+  // MAP_SHARED, but other descriptors see its writes only then.
   [`${UFD}map0(Ljava/io/FileDescriptor;IJJZ)J`]: (t: JThread, [fd, prot, pos, len]: any[]) => {
     const f = chanFile(t, fd);
     let addr: number;
@@ -557,7 +565,20 @@ Object.assign(natives, {
     f.pos = save;
     if (prot === MAP_RW) {
       f.retain();
-      mappings(t).set(addr, { f, pos: Number(pos), len: Number(len), synced: t.vm.mem.u8.slice(addr, addr + Number(len)) });
+      const vm = t.vm;
+      const m: Mapping = { f, pos: Number(pos), len: Number(len), synced: vm.mem.u8.slice(addr, addr + Number(len)) };
+      const hook = (at: number, src: Uint8Array) => {
+        const from = Math.max(at, m.pos), to = Math.min(at + src.length, m.pos + m.len);
+        if (from >= to) return;
+        const part = src.subarray(from - at, to - at);
+        vm.mem.u8.set(part, addr + from - m.pos);
+        m.synced.set(part, from - m.pos);
+      };
+      mappingHooks.set(m, hook);
+      let hooks = writeHooks.get(f.contents);
+      if (!hooks) writeHooks.set(f.contents, (hooks = new Set()));
+      hooks.add(hook);
+      mappings(t).set(addr, m);
     }
     return BigInt(addr);
   },
@@ -565,7 +586,10 @@ Object.assign(natives, {
     const m = mappings(t).get(Number(addr));
     if (m) {
       try { writeBack(t, m, Number(addr), Number(addr), m.len); }
-      finally { m.f.release(); }
+      finally {
+        writeHooks.get(m.f.contents)?.delete(mappingHooks.get(m)!);
+        m.f.release();
+      }
     }
     mappings(t).delete(Number(addr));
     t.vm.mem.freeBlock(Number(addr));
