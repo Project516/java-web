@@ -457,7 +457,8 @@ function writeBack(t: JThread, m: Mapping, base: number, addr: number, len: numb
 }
 
 // Writes to a mapped file reach its read-write mappings, as on shared pages:
-// the mapped bytes and the synced copy both take them.
+// the mapped bytes and the synced copy both take each byte the write changes.
+// A byte written as the file already had it keeps a change not yet forced.
 const mappingHooks = new WeakMap<Mapping, (pos: number, src: Uint8Array) => void>();
 
 function readAt(t: JThread, fdObj: JObject, addr: bigint, len: number, pos: number | null): number {
@@ -569,10 +570,11 @@ Object.assign(natives, {
       const m: Mapping = { f, pos: Number(pos), len: Number(len), synced: vm.mem.u8.slice(addr, addr + Number(len)) };
       const hook = (at: number, src: Uint8Array) => {
         const from = Math.max(at, m.pos), to = Math.min(at + src.length, m.pos + m.len);
-        if (from >= to) return;
-        const part = src.subarray(from - at, to - at);
-        vm.mem.u8.set(part, addr + from - m.pos);
-        m.synced.set(part, from - m.pos);
+        const mem = vm.mem.u8, synced = m.synced;
+        for (let p = from; p < to; p++) {
+          const b = src[p - at];
+          if (b !== synced[p - m.pos]) mem[addr + p - m.pos] = synced[p - m.pos] = b;
+        }
       };
       mappingHooks.set(m, hook);
       let hooks = writeHooks.get(f.contents);

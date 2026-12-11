@@ -35,6 +35,20 @@ public class MappedFiles {
             MappedByteBuffer ro = ch.map(FileChannel.MapMode.READ_ONLY, 0, 3);
             System.out.println("read only " + (char) ro.get(2));
         }
+        // forcing one mapping keeps another one's change that is not forced yet
+        Path abc = dir.resolve("abc");
+        Files.writeString(abc, "abc");
+        try (FileChannel ch = FileChannel.open(abc, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            MappedByteBuffer a = ch.map(FileChannel.MapMode.READ_WRITE, 0, 3);
+            MappedByteBuffer b = ch.map(FileChannel.MapMode.READ_WRITE, 0, 3);
+            a.put(0, (byte) 'X').put(2, (byte) 'Z');
+            b.put(1, (byte) 'Y');
+            a.force();
+            System.out.println("pending kept " + (char) b.get(1));
+            b.force();
+            System.out.println("both " + Files.readString(abc));
+        }
+        Files.delete(abc);
         Path copy = Files.copy(file, dir.resolve("copy"), StandardCopyOption.COPY_ATTRIBUTES);
         System.out.println("copy " + Files.readString(copy));
         System.out.println("store " + Files.getFileStore(file).isReadOnly());
