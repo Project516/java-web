@@ -50,7 +50,7 @@
     "jdk": "bash scripts/build-jdk.sh",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/lint.ts",
-    "test": "node --expose-gc --test \"test/**/*.test.ts\"",
+    "test": "node scripts/test.ts",
     "build": "node scripts/build-web.ts",
     "serve": "node scripts/serve.ts"
   },
