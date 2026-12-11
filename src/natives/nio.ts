@@ -429,6 +429,10 @@ function mappings(t: JThread): Map<number, Mapping> {
   return m;
 }
 
+// The synced bytes under a write-back run while it is written: a byte equal
+// to them is one the write-back passes over, not a change.
+let writingBack: Uint8Array | null = null;
+
 // Unchanged bytes between two changed ones are written with them up to this
 // many: they hold what the file holds, so one write costs less than two.
 const WRITE_GAP = 4096;
@@ -448,7 +452,9 @@ function writeBack(t: JThread, m: Mapping, base: number, addr: number, len: numb
     let last = i;
     for (let j = i + 1; j < n && j - last <= WRITE_GAP; j++) if (mem[addr + j] !== m.synced[off + j]) last = j;
     m.f.pos = at + i;
-    m.f.write(mem.subarray(addr + i, addr + last + 1), true);
+    writingBack = m.synced.slice(off + i, off + last + 1);
+    try { m.f.write(mem.subarray(addr + i, addr + last + 1), true); }
+    finally { writingBack = null; }
     m.synced.set(mem.subarray(addr + i, addr + last + 1), off + i);
     i = last + 1;
   }
@@ -457,8 +463,8 @@ function writeBack(t: JThread, m: Mapping, base: number, addr: number, len: numb
 }
 
 // Writes to a mapped file reach its read-write mappings, as on shared pages:
-// the mapped bytes and the synced copy both take each byte the write changes.
-// A byte written as the file already had it keeps a change not yet forced.
+// the mapped bytes and the synced copy both take them, except the bytes a
+// write-back passes over, so another mapping keeps its change not yet forced.
 const mappingHooks = new WeakMap<Mapping, (pos: number, src: Uint8Array) => void>();
 
 function readAt(t: JThread, fdObj: JObject, addr: bigint, len: number, pos: number | null): number {
@@ -570,10 +576,10 @@ Object.assign(natives, {
       const m: Mapping = { f, pos: Number(pos), len: Number(len), synced: vm.mem.u8.slice(addr, addr + Number(len)) };
       const hook = (at: number, src: Uint8Array) => {
         const from = Math.max(at, m.pos), to = Math.min(at + src.length, m.pos + m.len);
-        const mem = vm.mem.u8, synced = m.synced;
+        const mem = vm.mem.u8, synced = m.synced, back = writingBack;
         for (let p = from; p < to; p++) {
           const b = src[p - at];
-          if (b !== synced[p - m.pos]) mem[addr + p - m.pos] = synced[p - m.pos] = b;
+          if (back === null || b !== back[p - at]) mem[addr + p - m.pos] = synced[p - m.pos] = b;
         }
       };
       mappingHooks.set(m, hook);

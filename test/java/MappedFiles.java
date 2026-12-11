@@ -47,6 +47,10 @@ public class MappedFiles {
             System.out.println("pending kept " + (char) b.get(1));
             b.force();
             System.out.println("both " + Files.readString(abc));
+            // a channel write reaches a mapping even when it writes what the file holds
+            b.put(1, (byte) 'Q');
+            ch.write(ByteBuffer.wrap(new byte[] {'Y'}), 1);
+            System.out.println("channel wins " + (char) b.get(1));
         }
         Files.delete(abc);
         Path copy = Files.copy(file, dir.resolve("copy"), StandardCopyOption.COPY_ATTRIBUTES);
