@@ -592,15 +592,16 @@ Object.assign(natives, {
   },
   [`${UFD}unmap0(JJ)I`]: (t: JThread, [addr]: any[]) => {
     const m = mappings(t).get(Number(addr));
-    if (m) {
-      try { writeBack(t, m, Number(addr), Number(addr), m.len); }
-      finally {
+    try {
+      if (m) writeBack(t, m, Number(addr), Number(addr), m.len);
+    } finally {
+      if (m) {
         writeHooks.get(m.f.contents)?.delete(mappingHooks.get(m)!);
         m.f.release();
       }
+      mappings(t).delete(Number(addr));
+      t.vm.mem.freeBlock(Number(addr));
     }
-    mappings(t).delete(Number(addr));
-    t.vm.mem.freeBlock(Number(addr));
     return 0;
   },
   // the range starts at a page boundary, which can be before a mapping here
