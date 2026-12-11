@@ -1,3 +1,4 @@
+import java.nio.ByteBuffer;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -18,6 +19,12 @@ public class MappedFiles {
             map.put(0, (byte) 'a').put(1, (byte) 'b');
             map.force();
             System.out.println("after force " + Files.readString(file));
+            // an older mapping of the range must not undo a later write to it
+            MappedByteBuffer whole = ch.map(FileChannel.MapMode.READ_WRITE, 0, 10);
+            ch.write(ByteBuffer.wrap(new byte[] {'X', 'Y'}), 6);
+            whole.put(0, (byte) 'z');
+            whole.force();
+            System.out.println("older mapping " + Files.readString(file));
             MappedByteBuffer ro = ch.map(FileChannel.MapMode.READ_ONLY, 0, 3);
             System.out.println("read only " + (char) ro.get(2));
         }

@@ -419,6 +419,8 @@ interface Mapping {
   f: OpenFile;
   pos: number;
   len: number;
+  // the mapped bytes as last read from or written to the file
+  synced: Uint8Array;
 }
 
 function mappings(t: JThread): Map<number, Mapping> {
@@ -427,15 +429,25 @@ function mappings(t: JThread): Map<number, Mapping> {
   return m;
 }
 
-// Copies mapped bytes from addr on into the file, which stays the size it is.
+// Copies the mapped bytes from addr on that changed since they were synced
+// into the file, which stays the size it is. Only changed bytes, so an older
+// mapping of the same range does not undo later writes, as with MAP_SHARED.
 // false if the host refused the bytes
 function writeBack(t: JThread, m: Mapping, base: number, addr: number, len: number): boolean {
   const at = m.pos + addr - base;
   const n = Math.min(len, m.f.size - at);
   if (n <= 0) return true;
+  const mem = t.vm.mem.u8, off = addr - base;
   const save = m.f.pos;
-  m.f.pos = at;
-  m.f.write(t.vm.mem.u8.subarray(addr, addr + n), true);
+  for (let i = 0; i < n;) {
+    if (mem[addr + i] === m.synced[off + i]) { i++; continue; }
+    let j = i + 1;
+    while (j < n && mem[addr + j] !== m.synced[off + j]) j++;
+    m.f.pos = at + i;
+    m.f.write(mem.subarray(addr + i, addr + j), true);
+    m.synced.set(mem.subarray(addr + i, addr + j), off + i);
+    i = j;
+  }
   m.f.pos = save;
   return flush(t, m.f);
 }
@@ -545,7 +557,7 @@ Object.assign(natives, {
     f.pos = save;
     if (prot === MAP_RW) {
       f.retain();
-      mappings(t).set(addr, { f, pos: Number(pos), len: Number(len) });
+      mappings(t).set(addr, { f, pos: Number(pos), len: Number(len), synced: t.vm.mem.u8.slice(addr, addr + Number(len)) });
     }
     return BigInt(addr);
   },
