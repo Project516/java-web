@@ -361,7 +361,24 @@ export const natives: Natives = {
     t.vm.setField(attrs, A, "f_bfree", s.bfree);
     t.vm.setField(attrs, A, "f_bavail", s.bavail);
   },
-  [`${N}flistxattr(IJI)I`]: () => 0,
+  // The VFS has no extended attributes: flistxattr reports none and the
+  // per-attribute calls fail with ENOTSUP, as on a file system without them.
+  [`${N}flistxattr(IJI)I`]: (t, [fd]) => {
+    openFileOf(t, fd);
+    return 0;
+  },
+  [`${N}fgetxattr0(IJJI)I`]: (t, [fd]) => {
+    openFileOf(t, fd);
+    unixError(ENOTSUP);
+  },
+  [`${N}fsetxattr0(IJJI)V`]: (t, [fd]) => {
+    openFileOf(t, fd);
+    unixError(ENOTSUP);
+  },
+  [`${N}fremovexattr0(IJ)V`]: (t, [fd]) => {
+    openFileOf(t, fd);
+    unixError(ENOTSUP);
+  },
   [`${N}getlinelen(J)I`]: () => -1,
   [`${N}rewind(J)V`]: () => undefined,
   // The mount table has one file system at "/", since every file has st_dev 1.
