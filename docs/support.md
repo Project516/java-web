@@ -15,7 +15,9 @@ java-web targets headless Java: console apps, libraries and javac.
 - File mappings are copies in the VM's 512 MB native memory, which is also
   shared with direct buffers and other native allocations. A mapping that does
   not fit fails with `IOException: Map failed` and an `OutOfMemoryError` cause.
-  Read-write changes reach the file on force or unmap.
+  Read-write changes reach the file on force or unmap. Only the bytes the
+  program changed are written, so a read-write mapping keeps a second copy
+  of its bytes in the JS heap.
 - `Deflater` is a DEFLATE compressor in TypeScript (`src/deflate.ts`) with
   zlib's levels, strategies, flush modes, dictionaries and `setLevel` and
   `setStrategy` changes. Compressed sizes are close to zlib's at each level, but
