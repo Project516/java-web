@@ -356,7 +356,6 @@ export class Library {
     }
   }
 
-  // The body of the library's main thread.
   *loop(t: JThread): NativeGen {
     const me: Server = { call: null, wake: null };
     for (;;) {
@@ -488,7 +487,6 @@ export class Library {
     return { f, obj };
   }
 
-  // A field's Java value and descriptor.
   private *readField(t: JThread, target: number | string | FieldRef, name: string): Generator<Request, [any, string]> {
     const { f, obj } = yield* this.field(t, target, name);
     return [obj ? obj[f.key] : f.cls.statics[f.slot], f.desc];

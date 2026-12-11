@@ -20,10 +20,6 @@ export function nonNull<T>(o: T | null): T {
   return o;
 }
 
-export function bytesOf(a: JArray): Int8Array {
-  return a.a as Int8Array;
-}
-
 export function u8(a: JArray, off = 0, len?: number): Uint8Array {
   const b = a.a as Int8Array;
   return new Uint8Array(b.buffer, b.byteOffset + off, len ?? b.length - off);

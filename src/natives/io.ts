@@ -311,7 +311,7 @@ export function fileInode(t: JThread, path: string, st: Stat | null = t.vm.fs.st
 }
 
 // rmdir fails on a path ending in "." or "..": "." stays the working directory
-export function endsInDot(p: string): boolean {
+function endsInDot(p: string): boolean {
   const last = p.replace(/\/+$/, "").split("/").pop();
   return last === "." || last === "..";
 }

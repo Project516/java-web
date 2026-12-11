@@ -22,8 +22,6 @@ const VT = "java/lang/VirtualThread";
 // VirtualThread.state values the VM sets
 const BLOCKING = 12;
 
-type Entry = NonNullable<NativeFrame["entry"]>;
-
 // With this many continuations yielded, new ones keep their frames packed: a
 // Frame and its two arrays cost about 300 bytes, the packed values about 100.
 const PACK_AT = 1024;

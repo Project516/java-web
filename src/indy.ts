@@ -24,7 +24,7 @@ export const REF_getField = 1, REF_getStatic = 2, REF_putField = 3, REF_putStati
   REF_invokeVirtual = 5, REF_invokeStatic = 6, REF_invokeSpecial = 7, REF_newInvokeSpecial = 8,
   REF_invokeInterface = 9;
 
-export interface MethodHandleRef {
+interface MethodHandleRef {
   kind: "mh";
   refKind: number;
   owner: string;
@@ -33,14 +33,14 @@ export interface MethodHandleRef {
   iface: boolean;
 }
 
-export type BsmArg =
+type BsmArg =
   | { kind: "value"; tag: number; value: any }
   | { kind: "class"; name: string }
   | { kind: "mt"; desc: string }
   | MethodHandleRef
   | { kind: "condy"; index: number };
 
-export function cpArg(cls: JClass, idx: number): BsmArg {
+function cpArg(cls: JClass, idx: number): BsmArg {
   const cp = cls.cf!.cp;
   const tag = cpTag(cp, idx), a = cpA(cp, idx), b = cpB(cp, idx);
   switch (tag) {
@@ -508,7 +508,7 @@ function* staticArgs(vm: JVM, t: JThread, cls: JClass, idxs: number[]): NativeGe
 }
 
 // The Java object for a loadable constant, boxing primitives.
-export function* constantObject(vm: JVM, t: JThread, cls: JClass, idx: number): NativeGen {
+function* constantObject(vm: JVM, t: JThread, cls: JClass, idx: number): NativeGen {
   const cp = cls.cf!.cp;
   const tag = cpTag(cp, idx), a = cpA(cp, idx), b = cpB(cp, idx), value = cpValue(cp, idx);
   switch (tag) {

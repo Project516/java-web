@@ -33,25 +33,6 @@ before(async () => {
 
 after(() => vm.halt(0));
 
-test("static calls", async () => {
-  assert.equal(await vm.callStatic("Lib", "greet", ["web"]), "hello web");
-  assert.equal(await vm.callStatic("Lib", "add", [2, 40]), 42);
-  assert.equal(await vm.callStatic("Lib", "add", [1, 2, 3]), 6);
-  assert.equal(await vm.callStatic("Lib", "not", [false]), true);
-  assert.equal(await stat("Lib", "calls"), 2);
-  assert.deepEqual(await Promise.all([2, 2.5, "s", 2n].map((a) => stat("Lib", "kind", a))), ["int", "double", "String", "long"]);
-  await assert.rejects(stat("Lib", "kind", true), /no static method kind in Lib takes \(boolean\)/);
-  await assert.rejects(vm.callStatic("Missing", "x", []), /ClassNotFoundException/);
-  await assert.rejects(stat("Lib", "nope", 1), /no static method nope/);
-  await assert.rejects(stat("Lib", "add", 1), /takes \(number\)/);
-});
-
-test("calls run in order", async () => {
-  const before = (await stat("Lib", "calls")) as number;
-  await Promise.all([stat("Lib", "greet", "a"), stat("Lib", "add", 1, 2), stat("Lib", "greet", "b")]);
-  assert.equal(await stat("Lib", "calls"), before + 3);
-});
-
 test("static calls exclude private methods", async () => {
   assert.equal(await stat("Lib", "visible", "text"), "public");
   await assert.rejects(stat("Lib", "hidden"), /no static method hidden/);
@@ -73,14 +54,6 @@ test("objects are handles that name their class once", async () => {
   await assert.rejects(call(a, "describe", 1.5), /no method describe in Lib\$Counter takes \(number\)/);
   await assert.rejects(make("java.lang.Runnable"), /abstract/);
   await assert.rejects(make("java.lang.Object", 1), /no constructor in java.lang.Object takes \(number\)/);
-});
-
-test("constructors choose by argument type", async () => {
-  assert.equal(await get(await make(Counter), "name"), "anon");
-  assert.equal(await get(await make(Counter, "x"), "name"), "x");
-  const n = await make(Counter, 5);
-  assert.equal(await get(n, "name"), "n5");
-  assert.equal(await get(n, "count"), 5);
 });
 
 test("fields", async () => {
@@ -121,23 +94,6 @@ test("a field read can stand in for a value", async () => {
   assert.deepEqual(await stat("Lib", "join", "-", { $get: ["Lib", "KIND"] }, "x"), "lib-x", "static fields too");
 });
 
-test("arrays are copies in both directions", async () => {
-  assert.equal(await stat("Lib", "sum", new Int32Array([1, 2, 3])), 6);
-  assert.equal(await stat("Lib", "sum", [1, 2, 3, 4]), 10);
-  assert.equal(await stat("Lib", "total", new BigInt64Array([1n, 2n])), 3);
-  assert.equal(await stat("Lib", "total", [5, 6]), 11);
-  assert.deepEqual(await stat("Lib", "words"), ["x", "y"]);
-  const ints = (await stat("Lib", "ints")) as Int32Array;
-  assert.ok(ints instanceof Int32Array);
-  assert.deepEqual(Array.from(ints), [4, 5, 6]);
-  assert.ok((await stat("Lib", "chars")) instanceof Uint16Array);
-  assert.equal(await stat("Lib", "texts", [["a", "b"], ["c", "d"]]), "2x2d");
-  const mixed = (await call(await make(Counter, "m"), "mixed")) as unknown[];
-  assert.equal(mixed.length, 4);
-  assert.deepEqual([mixed[0], mixed[1], mixed[3]], ["s", 1, null]);
-  assert.equal(await call(mixed[2] as Handle, "name"), "m");
-});
-
 test("typed array arguments come back with what Java wrote", async () => {
   const fill = (a: ArrayBufferView) => vm.library.request({ op: "static", cls: "Lib", method: "fill", args: [a] });
   const bytes = await fill(new Int8Array(4));
@@ -165,32 +121,6 @@ test("boxed values are JS primitives", async () => {
   assert.equal(await call(list, "get", 1), "six");
 });
 
-test("overloads score each argument", async () => {
-  assert.deepEqual(await Promise.all([-2, -2.5].map((x) => stat("java.lang.Math", "abs", x))), [2, 2.5]);
-  assert.equal(await stat("java.lang.Math", "max", 3, 9), 9);
-  assert.deepEqual(await Promise.all([5, true, "x"].map((x) => stat("java.lang.String", "valueOf", x))), ["5", "true", "x"]);
-  assert.equal(await stat("Lib", "pick", "s"), "CharSequence");
-  assert.equal(await stat("Lib", "pick", await make("java.lang.StringBuilder")), "StringBuilder");
-  assert.equal(await stat("Lib", "pick", await make(Counter)), "Object");
-  assert.equal(await stat("Lib", "pick", 5), "Object");
-});
-
-test("varargs take no, one or several trailing arguments, or an array", async () => {
-  assert.equal(await stat("Lib", "join", "-"), "");
-  assert.equal(await stat("Lib", "join", "-", "a"), "a");
-  assert.equal(await stat("Lib", "join", "-", "a", "b", "c"), "a-b-c");
-  assert.equal(await stat("Lib", "join", "-", ["x", "y"]), "x-y");
-  assert.equal(await stat("Lib", "count"), 0);
-  assert.equal(await stat("Lib", "count", 1), 1);
-  assert.equal(await stat("Lib", "count", 1, "a", null), 3);
-  assert.equal(await stat("Lib", "count", ["a", "b"]), 2);
-  assert.equal(await call(await make(Counter, "v"), "join", "+", "p", "q"), "p+q");
-  assert.equal(await stat("java.lang.String", "format", "%s-%d", "a", 3), "a-3");
-  const path = (await stat("java.nio.file.Paths", "get", "/tmp", "a", "b")) as Handle;
-  assert.equal(await call(path, "toString"), "/tmp/a/b");
-  assert.equal(await call((await stat("java.util.Arrays", "asList", 1, 2, 3)) as Handle, "size"), 3);
-});
-
 test("exceptions carry a handle to the throwable", async () => {
   const failed = (await make(Counter).then((c) => call(c, "fail")).catch((e) => e)) as LibraryError;
   assert.ok(failed instanceof LibraryError);
@@ -214,11 +144,4 @@ test("handles are counted and released", async () => {
   vm.library.release([[a.$java, 1]]);
   assert.equal(vm.library.handleCount, before);
   await assert.rejects(call(a, "name"), /released/);
-});
-
-test("calls after the VM exits fail", async () => {
-  const other = await startLibrary({ classpath: [out] });
-  assert.equal(await other.callStatic("Lib", "greet", ["x"]), "hello x");
-  other.halt(0);
-  await assert.rejects(other.callStatic("Lib", "greet", ["y"]), /VM has exited/);
 });

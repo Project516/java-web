@@ -1,4 +1,4 @@
-# tests that run with --locale-data (see docs/development.md)
+# tests that run with --locale-data (see docs/operations/development.md)
 java/io/PrintStream/FormatLocale.java
 java/lang/invoke/LFInterpret/ReflectionInInterpretTest.java
 java/text/BreakIterator/NewVSOld_th_TH.java

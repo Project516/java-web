@@ -99,10 +99,6 @@ register();
 
 // ---- solid loops ----------------------------------------------------------
 
-export function drawRun(s: Surf, x: number, y: number, pixel: number, steps: number, error: number, majorMask: number, errMajor: number, minorMask: number, errMinor: number, pen: Pen = plainPen) {
-  pen.run(s, x, y, pixel, steps, error, majorMask, errMajor, minorMask, errMinor);
-}
-
 const OUT_TOP = 1, OUT_BOTTOM = 2, OUT_LEFT = 4, OUT_RIGHT = 8;
 
 function outcode(x: number, y: number, b: Bounds) {
@@ -147,7 +143,7 @@ function stepsOf(a: number, b: number, c: number, d: number): number {
 
 // LineUtils_SetupBresenham, then the loop. Coordinates beyond 15 bits use
 // 64-bit step math, and beyond 30 bits are pre-clipped with doubles first.
-export function bresenham(s: Surf, b: Bounds, pixel: number, ox1: number, oy1: number, ox2: number, oy2: number, shorten: number, pen: Pen = plainPen) {
+function bresenham(s: Surf, b: Bounds, pixel: number, ox1: number, oy1: number, ox2: number, oy2: number, shorten: number, pen: Pen = plainPen) {
   if (overflowsSmall(ox1) || overflowsSmall(oy1) || overflowsSmall(ox2) || overflowsSmall(oy2)) {
     if (overflowsBig(ox1) || overflowsBig(oy1) || overflowsBig(ox2) || overflowsBig(oy2)) {
       const dx = ox2 - ox1, dy = oy2 - oy1;

@@ -39,7 +39,13 @@ jobs:
             build/jdk
             build/jdk.inputs
           key: image-${{ hashFiles('scripts/build-jdk.sh', 'scripts/*.java', 'scripts/tls/**') }}
+      # Eclipse JDT's JDI, which test/jdi.test.ts fetches from Maven Central when missing
+      - uses: actions/cache@v6
+        with:
+          path: build/eclipse-jdi/jdimodel.jar
+          key: eclipse-jdi-${{ hashFiles('test/jdi.test.ts') }}
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
       - run: pnpm jdk
       - run: pnpm typecheck
       - run: pnpm test

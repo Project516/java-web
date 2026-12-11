@@ -89,7 +89,7 @@ export const MAX_DGRAM = 65507;
 // SO_RCVBUF of a fresh UDP socket (rmem_default): the bytes it queues before dropping
 export const DGRAM_RCVBUF = 212992;
 
-export type SockKind = "stream" | "dgram" | "event" | "epoll";
+type SockKind = "stream" | "dgram" | "event" | "epoll";
 
 export class Sock {
   fd = -1;
@@ -184,7 +184,6 @@ export class Sock {
     for (const f of this.watchers) f();
   }
 
-  // Appends received stream bytes.
   push(data: Uint8Array) {
     if (data.length === 0) return;
     this.rx.push(data);
@@ -192,7 +191,6 @@ export class Sock {
     this.notify();
   }
 
-  // Moves up to len received bytes into dst at off.
   take(dst: Uint8Array, off: number, len: number): number {
     let n = 0;
     while (n < len && this.rx.length > 0) {
@@ -230,8 +228,7 @@ export class Sock {
   }
 }
 
-// The sockets of one VM by descriptor.
-export class SockTable {
+class SockTable {
   readonly socks = new Map<number, Sock>();
 }
 
@@ -276,7 +273,6 @@ export function closePeer(s: Sock, reset = false) {
   p.notify();
 }
 
-// A pipe: the read end and the write end.
 export function newPipe(): [Sock, Sock] {
   const r = new Sock("stream"), w = new Sock("stream");
   r.pipe = w.pipe = true;
@@ -296,7 +292,7 @@ export function preCloseSock(state: Map<string, any>, fd: number) {
   s.notify();
 }
 
-export const isMulticast = (a: Uint8Array) => (a[0] & 0xf0) === 0xe0;
+const isMulticast = (a: Uint8Array) => (a[0] & 0xf0) === 0xe0;
 export const addrKey = (a: Uint8Array) => `${a[0]}.${a[1]}.${a[2]}.${a[3]}`;
 export const isLoopback = (a: Uint8Array) => a[0] === 127;
 export const isWildcard = (a: Uint8Array) => a[0] === 0 && a[1] === 0 && a[2] === 0 && a[3] === 0;

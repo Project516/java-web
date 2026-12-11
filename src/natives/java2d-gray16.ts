@@ -37,7 +37,7 @@ const apply = (o: Ops, a: number) => (((a & o.and) ^ o.xor) + o.add) | 0;
 // the extra alpha as C rounds it for 16-bit math, from the AlphaComposite's float
 const extraAlpha16 = (c: Ctx | undefined) => Math.floor(c!.ea! * 65535.0 + 0.5);
 
-export const srcMaskFill16: MaskFillFn = (s, o0, mask, mo, ms, w, h, fg) => {
+const srcMaskFill16: MaskFillFn = (s, o0, mask, mo, ms, w, h, fg) => {
   let srcA = promote(fg >>> 24);
   let srcG = argbGray16(fg);
   let fill: number;
@@ -71,7 +71,7 @@ export const srcMaskFill16: MaskFillFn = (s, o0, mask, mo, ms, w, h, fg) => {
   }
 };
 
-export const srcOverMaskFill16: MaskFillFn = (s, o0, mask, mo, ms, w, h, fg) => {
+const srcOverMaskFill16: MaskFillFn = (s, o0, mask, mo, ms, w, h, fg) => {
   const srcA = promote(fg >>> 24);
   let srcG = argbGray16(fg);
   if (srcA !== 0xffff) {
@@ -116,7 +116,7 @@ export const srcOverMaskFill16: MaskFillFn = (s, o0, mask, mo, ms, w, h, fg) => 
   }
 };
 
-export const alphaMaskFill16: MaskFillFn = (s, o0, mask, mo, ms, w, h, fg, rule) => {
+const alphaMaskFill16: MaskFillFn = (s, o0, mask, mo, ms, w, h, fg, rule) => {
   const srcA = promote(fg >>> 24);
   let srcG = argbGray16(fg);
   if (srcA !== 0xffff) srcG = mul16(srcA, srcG);
@@ -170,7 +170,7 @@ export const alphaMaskFill16: MaskFillFn = (s, o0, mask, mo, ms, w, h, fg, rule)
 // source alpha as 16 bits, and the source gray, for the mask blits
 const srcAlpha = (sf: Fmt, p: number) => (sf.opaque ? 0xffff : promote(p >>> 24));
 
-export function srcOverMaskBlit16(sf: Fmt): MaskBlitFn {
+function srcOverMaskBlit16(sf: Fmt): MaskBlitFn {
   return (d, dOff, sr, sOff, mask, mo, ms, w, h, _rule, _extra, c) => {
     const extraA = extraAlpha16(c);
     for (let y = 0; y < h; y++) {
@@ -200,7 +200,7 @@ export function srcOverMaskBlit16(sf: Fmt): MaskBlitFn {
   };
 }
 
-export function alphaMaskBlit16(sf: Fmt): MaskBlitFn {
+function alphaMaskBlit16(sf: Fmt): MaskBlitFn {
   return (d, dOff, sr, sOff, mask, mo, ms, w, h, rule, _extra, c) => {
     const extraA = extraAlpha16(c);
     const sop = ops16(RULES[rule][0]), dop = ops16(RULES[rule][1]);

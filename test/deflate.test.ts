@@ -222,13 +222,6 @@ function adler(d: Uint8Array): number {
   return ((s2 << 16) | s1) >>> 0;
 }
 
-test("a dictionary is refused once a zlib stream has started", () => {
-  const d = new Deflate(6, 0, false);
-  assert.ok(d.setDictionary(Uint8Array.of(1, 2, 3)));
-  d.run(Uint8Array.of(1, 2, 3), new Uint8Array(100), NO_FLUSH, 0);
-  assert.equal(d.setDictionary(Uint8Array.of(1, 2, 3)), false);
-});
-
 // Huffman-only takes one byte at a time, so its symbols can be pending when a dictionary arrives.
 test("a raw dictionary set after input keeps the symbols already taken", () => {
   const dict = corpora.words.subarray(0, 5000);

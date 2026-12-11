@@ -136,7 +136,7 @@ function wrAbgr(s: Surf, o: number, v: number) {
 }
 
 // non-premultiplied ARGB of a pixel, and a store from it
-export function rdArgb(f: Fmt, s: Surf, o: number): number {
+function rdArgb(f: Fmt, s: Surf, o: number): number {
   const p = f.rd(s, o);
   if (!f.pre) return p;
   const a = p >>> 24;
@@ -150,7 +150,7 @@ export function premul(argb: number): number {
   return (a << 24) | (MUL8(a, (argb >> 16) & 255) << 16) | (MUL8(a, (argb >> 8) & 255) << 8) | MUL8(a, argb & 255);
 }
 
-export function wrArgb(f: Fmt, s: Surf, o: number, argb: number, dither = 0) {
+function wrArgb(f: Fmt, s: Surf, o: number, argb: number, dither = 0) {
   f.wr(s, o, f.pre ? premul(argb) : argb, dither);
 }
 
@@ -523,7 +523,7 @@ export function alphaMaskBlit(sf: Fmt, df: Fmt): MaskBlitFn {
 export type BlitFn = (d: Surf, dOff: number, sr: Surf, sOff: number, w: number, h: number, c?: Ctx) => void;
 export type ScaleFn = (d: Surf, dOff: number, sr: Surf, sOff: number, w: number, h: number, sx: number, sy: number, sxinc: number, syinc: number, shift: number, c?: Ctx) => void;
 
-export function copyBlit(ps: number): BlitFn {
+function copyBlit(ps: number): BlitFn {
   return (d, dOff, sr, sOff, w, h) => {
     const n = w * ps;
     const same = (d.i32 ?? d.u16 ?? d.u8) === (sr.i32 ?? sr.u16 ?? sr.u8);

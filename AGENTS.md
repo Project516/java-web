@@ -17,13 +17,12 @@ Node, which is how the tests run.
   dependencies; the runtime has none.
 - The browser API mirrors CheerpJ's (`cheerpjInit`, `cheerpjRunMain`,
   `cheerpjRunJar`, `/app/` and `/files/` paths) so existing pages can switch.
-- Headless Java first: console apps, libraries and javac. The
-  image has every Java SE module, `java.desktop` for its headless parts (2D
-  geometry, images, `Graphics2D` drawing on a `BufferedImage`, JavaBeans);
-  GUI apps (AWT and Swing windows) are out of scope for now. Text draws with
-  one bundled font, DejaVu Sans, rasterized in JS; its pixels differ from
-  HotSpot's FreeType output, everything else follows a Linux HotSpot that has
-  only that font.
+- Headless Java first: console apps, libraries and javac. The image has every
+  Java SE module, `java.desktop` for its headless parts (2D geometry, images,
+  `Graphics2D` drawing on a `BufferedImage`, JavaBeans); GUI apps (AWT and
+  Swing windows) are out of scope for now. Text draws with one bundled font,
+  DejaVu Sans, rasterized in JS; its pixels differ from HotSpot's FreeType
+  output, everything else follows a Linux HotSpot that has only that font.
 - For Java in general, not for one user. Docs, examples, benchmarks and the
   reasons given for changes use general Java programs and libraries, never one
   downstream project's code, jars or domain.
@@ -33,92 +32,96 @@ Node, which is how the tests run.
   (`natives`, `javaProperties`), `cheerpjRunMain`, `cheerpjRunLibrary`
   (static String calls), `cheerpOSAddStringFile`, `cjFileBlob`, `/files/` in
   IndexedDB and one VM per about:blank iframe. Keep these working.
-- The release form is an npm package of the built files only
-  (`java-web.js`, `java-web-worker.js`, `node.js` (the Node entry), `cli.js` (the
-  `java-web` command), `boot.pack`, the `jdk/*.jar` image files,
-  `jdk/app.pack`, `jdk/javac.pack`, and OpenJDK's notices in `jdk/legal/`), versioned, with
-  nothing built at install. A GitHub Actions workflow triggered by a release
-  publishes it to npm; never publish by hand.
+- The release is an npm package of the built files in `dist/` only (the
+  `files` list in `package.json`), versioned, with nothing built at install.
+  `release.yml` publishes it when a GitHub release is created; never publish
+  by hand.
 
-## Layout
+## Terminology
 
-- `src/classfile.ts` class file parser
-- `src/runtime.ts` classes, methods, fields, objects, arrays
-- `src/interp.ts` bytecode interpreter and per-thread run loop
-- `src/jvm.ts` loading, linking, initialization, resolution, scheduler, boot; `src/jimage.ts` reads the linked JDK image
-- `src/indy.ts` invokedynamic, method handles
-- `src/snapshot.ts` boot snapshots: saving and restoring the VM as it is after boot
-- `src/library.ts` library mode in the VM: object handles, calls, field access,
-  value conversion; `src/bridge.ts` the JS proxies over it
-- `src/natives/` JS implementations of JDK native methods, by package;
-  `java2d*.ts` port libawt's Java2D loops and must match HotSpot's pixels;
-  `font*.ts` are the font natives (scaler, fontconfig, layout) over one TrueType font;
-  `crypto.ts` the SHA, AES, BigInteger and P-256 field methods HotSpot replaces with intrinsics
-- `src/sockets.ts` sockets (`Sock`, POSIX readiness) and the in-VM loopback backend;
-  `src/net-node.ts` host sockets, DNS and interfaces for Node
-- `src/node.ts` Node entry, over `build/jdk` or, built as `dist/node.js`, the
-  packaged image (`src/image.ts`); `scripts/build-jdk.sh` builds `build/jdk`
-- `src/bootpath.ts` class files on the `-Xbootclasspath/a` and `--patch-module` paths;
-  `src/posixtz.ts` POSIX `TZ` rules such as `MEZ-1MESZ,M3.5.0,M10.5.0/3`
-- `src/http-proxy.ts` the browser's virtual HTTP proxy (`fetch`); `scripts/tls/` the
-  `javaweb.tls` pass-through TLS provider it relies on for `https:`
+Domain terms (native, intrinsic, NativeFrame, re-execute, mirror, object
+layout, boot snapshot, Sock and the rest): [glossary.md](docs/internals/glossary.md).
 
-## Commands
+## Verifying
 
-- `pnpm jdk` downloads the pinned JDK 25 and builds `build/jdk` from it (needed before anything runs)
-- `node src/node.ts -cp DIR Main` runs a class; `--debug` logs VM events
-- `pnpm test` runs the tests, `pnpm typecheck` checks types; the OpenJDK suite
-  needs inputs first (see docs/development.md)
-- `JW_JIT_STATS=1` prints what the JIT compiled, fell back on and entered
-  through the run loop; `JW_JIT_DUMP=<method>` prints a method's generated JS
-- Pull requests run the OpenJDK tests in `test/jtreg/passing.txt` that their
-  changes need (`scripts/jtreg/select.ts`); releases run all of them. A test
-  that fails without a code change is fixed or taken out of `passing.txt`, so
-  a green pull request stays green on `master` and at release
+- `pnpm jdk` downloads the pinned JDK 25 and builds `build/jdk`. Nothing runs
+  without it.
+- Before you push, run `pnpm lint`, `pnpm typecheck` and `pnpm test`. A change
+  to `scripts/build-web.ts` or the Node entry also needs `pnpm build` and
+  `node --expose-gc --test test/image.test.ts`.
+- `node src/node.ts -cp DIR Main` runs a class; `--debug` logs VM events.
+  `JW_JIT_STATS=1` prints what the JIT compiled, fell back on and entered
+  through the run loop; `JW_JIT_DUMP=<method>` prints a method's generated JS.
+- A behavior fix gets a program in `test/java` whose output matches HotSpot,
+  or an OpenJDK test added to `test/jtreg/passing.txt`. Running OpenJDK's
+  tests locally is in [development.md](docs/operations/development.md).
+- A test in `passing.txt` that fails without a code change is fixed or taken
+  out of the list, so a green pull request stays green on master and at
+  release.
+- Performance claims need numbers: median and spread, master against the
+  branch, and `java`, all on the same machine.
+
+## Pull requests
+
+- Titles follow Conventional Commits: `type(scope): summary`, one sentence.
+  Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `ci`, `build`,
+  `chore`. The scope is optional and names the area (`jit`, `net`, `fs`,
+  `zip`, `jtreg`). Mark a change that breaks the page API or the package
+  layout with `!` (`feat!: ...`). PRs merge by squash, so the title becomes
+  the commit on master.
+- The body follows [the PR template](.github/pull_request_template.md).
+- Each push runs the OpenJDK tests the change needs (`scripts/jtreg/select.ts`).
+  A change to the VM with no narrow mapping there runs all of `passing.txt`
+  on up to 8 parallel jobs, so push finished work, not every step.
 - `project516-review-bot` reviews every PR. Merge only once its review of the
   head commit has every finding fixed or answered on its thread. When it
-  cannot read the whole diff, a subagent reviews the files it skipped
-- Commit messages and PR titles follow Conventional Commits:
-  `type(scope): summary`, one sentence. Types: `feat`, `fix`, `perf`,
-  `refactor`, `test`, `docs`, `ci`, `build`, `chore`. The scope is optional
-  and names the area (`jit`, `net`, `fs`, `zip`, `jtreg`). Mark a change that
-  breaks the page API or the package layout with `!` (`feat!: ...`). PRs merge
-  by squash, so the PR title becomes the commit on `master`. PR bodies follow
-  `.github/pull_request_template.md`
-- A release is a `chore: release X.Y.Z` PR that bumps `package.json`, then
-  `gh release create vX.Y.Z --target <its commit on master>`. The notes are a
-  few sentences for users, then the output of
-  `node scripts/release-notes.ts vPREVIOUS vX.Y.Z`: the merged PRs by type,
-  linked, and a compare link. The release workflow publishes to npm
+  cannot read the whole diff, a subagent reviews the files it skipped.
+- Releases: [development.md](docs/operations/development.md#release).
 
-## Glossary
+## Documentation
 
-- **java.home image**: `build/jdk`, a linked image with the Linux x64 JDK's
-  class library in `lib/modules`, built the same on every host and mounted at
-  `/jdk` in the VFS.
-- **VFS**: the virtual file system the Java side sees (`src/fs.ts`).
-- **native**: a JS function implementing a Java `native` method, keyed by
-  `class.name(desc)`. A plain native returns its result; a generator native
-  yields requests (call Java, wait on a promise) and returns at the end.
-- **NativeFrame**: a frame on a Java thread's stack that runs a generator
-  native or VM work such as class initialization.
-- **re-execute**: an instruction that needs class loading or initialization
-  pushes that work and leaves its pc unchanged, so it runs again afterwards.
-- **PendingThrow**: thrown by JS code to raise a new Java exception; the
-  interpreter builds it with its real constructor.
-- **mirror**: the `java.lang.Class` object of a runtime class.
-- **object layout**: a Java object is a JS object with `cls`, `s` (identity
-  hash, monitor and VM data, once it has any) and its instance fields as
-  properties `f0`, `f1`, ... (`JField.key`). Classes whose fields have the same
-  kinds share one generated constructor, so one JS shape. An object whose class
-  has a finalizer keeps its fields in a second object, `st`, that the Finalizer
-  also holds.
-- **handle**: how the VM names a Java object it gave to JS; the page's proxy
-  holds it until the proxy is dropped.
-- **wire value**: a value as it crosses between the VM and JS (library.ts).
-- **boot snapshot**: the VM right after the JDK's boot, saved and loaded on
-  later starts with the same key (build, class path, properties, options,
-  working directory) instead of booting. Kept in `~/.cache/java-web/snapshots`
-  under Node (docs/node.md) and IndexedDB in browsers.
-- **Sock**: a socket, event or epoll file descriptor behind the `sun.nio.ch` natives. A
-  backend (host sockets under Node, loopback inside the VM) moves its bytes.
+Most code changes need no doc change. Agents can read the code.
+
+- `docs/internals/` holds decisions and their reasons, constraints that span
+  components, and traps that are hard to see in the source. If reading the
+  code answers the question, leave it out.
+- Do not list fields, options, constants or files, narrate control flow, or
+  append PR summaries. A local reason goes in a short code comment next to
+  the code.
+- When a documented decision changes, rewrite or remove the text. Do not
+  append the new behavior after the old.
+- `docs/user/` helps people run Java with java-web: what works, how to start,
+  and what differs from HotSpot or CheerpJ. No implementation details.
+- `docs/operations/` holds maintainer setup, test and release runbooks.
+
+## Plans and work artifacts
+
+- Do not commit plans, research notes or scratch files. Keep them outside the
+  worktree.
+- Track work in its GitHub issue. A merged PR is the record of the change.
+
+## Where code lives
+
+- `src/classfile.ts`, `src/runtime.ts`: class files; classes, methods, fields,
+  objects and arrays.
+- `src/interp.ts`, `src/jit.ts`, `src/thread.ts`: the interpreter and run
+  loop, the JIT to JS, Java threads and frames.
+- `src/jvm.ts`: loading, linking, initialization, resolution, the scheduler
+  and boot. `src/indy.ts`: invokedynamic and method handles.
+- `src/natives/`: JS implementations of JDK native methods and intrinsics, by
+  package. `java2d*.ts` port libawt's Java2D loops and must match HotSpot's
+  pixels; `font*.ts` are the font natives over one TrueType font; `crypto.ts`
+  has the methods HotSpot replaces with intrinsics.
+- `src/fs.ts`, `src/jimage.ts`, `src/image.ts`: the VFS and the JDK image.
+  `src/sockets.ts`, `src/net-node.ts`, `src/http-proxy.ts`: sockets, host
+  networking under Node, and the browser's HTTP proxy over `fetch`.
+- `src/snapshot.ts`: boot and warm snapshots. `src/library.ts`,
+  `src/bridge.ts`: library mode and its JS proxies.
+- `src/jdwp.ts`, `src/debug.ts`, `src/redefine.ts`, `src/agents.ts`: the
+  debugger agent, class redefinition and `-javaagent`.
+- `src/node.ts`: the Node entry and `java-web` command. `src/browser/`: the
+  page API and its worker.
+- `scripts/build-jdk.sh` builds `build/jdk`; `scripts/build-web.ts` builds
+  `dist/`; `scripts/jtreg/` runs and selects OpenJDK tests; `scripts/tls/` is
+  the `javaweb.tls` provider the browser's `https:` relies on.
+- `test/java/`: programs compared with HotSpot; `test/*.test.ts`: the rest.

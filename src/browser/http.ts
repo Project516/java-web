@@ -85,7 +85,6 @@ export function parsePack(buf: ArrayBuffer): Pack {
   return pack;
 }
 
-// Adds a lazily fetched pack's files and ranges to pack.
 export function addPack(pack: Pack, more: Pack) {
   for (const [p, d] of more.files) pack.files.set(p, d);
   for (const [p, parts] of more.ranges) {

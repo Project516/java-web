@@ -234,7 +234,6 @@ export class Bridge {
     return self;
   }
 
-  // The object or class a member belongs to.
   private async owner(m: MemberInfo): Promise<{ obj: number } | { cls: string }> {
     if (!("via" in m.target)) return m.target;
     const o = await this.read(m.target.via);

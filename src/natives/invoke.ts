@@ -27,14 +27,14 @@ export function memberTarget(t: JThread, mn: JObject): JMethod {
   return m;
 }
 
-export function memberField(mn: JObject): JField {
+function memberField(mn: JObject): JField {
   const f = dataOf(mn)?.f;
   if (!f) throw new PendingThrow("java/lang/InternalError", "unresolved field MemberName");
   return f;
 }
 
 // Descriptor of a MethodType, Class or String member type.
-export function typeDescriptor(t: JThread, type: JObject): string {
+function typeDescriptor(t: JThread, type: JObject): string {
   const vm = t.vm;
   if (type.cls.name === "java/lang/String") return vm.jsString(type);
   if (type.cls.name === "java/lang/Class") return vm.classOf(type).desc;
@@ -80,7 +80,7 @@ export function resolvedMethodName(t: JThread, m: JMethod): JObject {
   return o;
 }
 
-export function initMethodMember(t: JThread, mn: JObject, m: JMethod, refKind: number) {
+function initMethodMember(t: JThread, mn: JObject, m: JMethod, refKind: number) {
   const vm = t.vm;
   let flags = m.access & METHOD_MODIFIERS;
   let kind: number;
@@ -103,7 +103,7 @@ export function initMethodMember(t: JThread, mn: JObject, m: JMethod, refKind: n
   setData(mn, { m });
 }
 
-export function initFieldMember(t: JThread, mn: JObject, f: JField, setter: boolean) {
+function initFieldMember(t: JThread, mn: JObject, f: JField, setter: boolean) {
   const vm = t.vm;
   let flags = (f.access & FIELD_MODIFIERS) | IS_FIELD;
   const isRecord = f.cls.superclass?.name === "java/lang/Record";

@@ -16,7 +16,7 @@ function hostError(e: unknown) {
 
 export type HostNative = (args: unknown[]) => NativeReply | Promise<NativeReply>;
 
-export function mangle(s: string): string {
+function mangle(s: string): string {
   let out = "";
   for (const ch of s) {
     const c = ch.charCodeAt(0);

@@ -39,7 +39,7 @@ export function unixError(errno: number): never {
   throw new PendingThrow("sun/nio/fs/UnixException", null, { desc: "(I)V", args: [errno] });
 }
 
-export function cstring(t: JThread, addr: bigint): string {
+function cstring(t: JThread, addr: bigint): string {
   const u8 = t.vm.mem.u8;
   let end = Number(addr);
   while (u8[end] !== 0) end++;

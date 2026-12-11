@@ -159,7 +159,7 @@ function sockOf(t: JThread, fdObj: JObject, cls = "java/net/SocketException"): S
 }
 
 // handleSocketError in libnio
-export function socketError(errno: number, msg?: string): PendingThrow {
+function socketError(errno: number, msg?: string): PendingThrow {
   let cls = "java/net/SocketException";
   switch (errno) {
     case EPROTO: cls = "java/net/ProtocolException"; break;
@@ -964,22 +964,6 @@ export const natives: Natives = {
   "sun/nio/ch/IOUtil.drain(I)Z": (t, [fd]) => (drain(t, fd, 16) > 0 ? 1 : 0),
   "sun/nio/ch/IOUtil.drain1(I)I": (t, [fd]) => drain(t, fd, 1),
 
-  "sun/nio/ch/EPollPort.socketpair([I)V": (t, [sv]) => {
-    const [r, w] = newPipe();
-    r.blocking = w.blocking = false;
-    sv.a[0] = register(t, r);
-    sv.a[1] = register(t, w);
-  },
-  "sun/nio/ch/EPollPort.interrupt(I)V": (t, [fd]) => {
-    const s = socksOf(t.vm.state).get(fd);
-    if (!s) throw ioError(EBADF);
-    writeToPeer(s, Uint8Array.of(1));
-  },
-  "sun/nio/ch/EPollPort.drain1(I)V": (t, [fd]) => void drain(t, fd, 1),
-  "sun/nio/ch/EPollPort.close0(I)V": (t, [fd]) => void closeFd(t, fd),
-  "sun/nio/ch/UnixAsynchronousServerSocketChannelImpl.accept0(Ljava/io/FileDescriptor;Ljava/io/FileDescriptor;[Ljava/net/InetSocketAddress;)I": function* (t, [fd, newfd, isaa]): NativeGen {
-    return yield* acceptInto(t, fd, newfd, isaa);
-  },
   "sun/nio/ch/UnixAsynchronousSocketChannelImpl.checkConnect(I)V": (t, [fd]) => {
     const s = socksOf(t.vm.state).get(fd);
     if (!s) throw ioError(EBADF);

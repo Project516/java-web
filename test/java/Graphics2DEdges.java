@@ -4,8 +4,9 @@ import java.awt.image.*;
 import java.util.function.Consumer;
 import java.util.zip.CRC32;
 
-// Graphics2D corner cases on every image type, including the indexed, packed and 16-bit gray ones: XOR mode, lines and polylines
-// with huge or wrapping coordinates, rectangles near Integer.MAX_VALUE and
+// Graphics2D corner cases on every image type, including the indexed, packed
+// and 16-bit gray ones: XOR mode, lines and polylines with huge or wrapping
+// coordinates, rectangles near Integer.MAX_VALUE and
 // transforms that collapse the image. Each scene prints a CRC32 of the getRGB
 // pixels and one of the raw DataBuffer words, and both must equal HotSpot's.
 public class Graphics2DEdges {

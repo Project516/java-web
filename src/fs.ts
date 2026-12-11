@@ -34,7 +34,7 @@ export interface Stat {
 
 // The same in every mount layout, so SecureRandom and the like work in the
 // browser too. Host devices are never touched.
-export const DEVICES = new Set(["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"]);
+const DEVICES = new Set(["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"]);
 
 // Errors carry an errno name in `code`, as Node's do.
 export interface FileHandle {
@@ -204,10 +204,6 @@ export class VFS {
     this.warmTraceSize += path.length + hash.length;
     if (this.warmTraceSize > TRACE_LIMIT) { this.warmTraceTooLarge = true; return; }
     reads.push([path, hash]);
-  }
-
-  validateWarmTrace(trace: WarmTrace): boolean {
-    return this.warmTraceMismatch(trace) === null;
   }
 
   warmTraceMismatch(trace: WarmTrace): string | null {
@@ -405,7 +401,6 @@ export class VFS {
     };
   }
 
-  // Whether part of a file can be read without reading all of it.
   canReadRange(path: string): boolean {
     const r = this.resolve(path);
     return !!r && !!r[0].readRange && (r[0].canReadRange?.(r[1]) ?? true);
@@ -693,7 +688,6 @@ export class MemoryBackend implements Backend {
     return f ? (f.id ??= nextFileId++) : undefined;
   }
 
-  // adds a directory and its parents
   putDir(path: string) {
     let dir = "";
     for (const p of normalize(path).split("/").slice(1)) {

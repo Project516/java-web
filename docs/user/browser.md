@@ -1,27 +1,30 @@
 # Using java-web in a page
 
 The npm package holds the built files: `java-web.js`, `java-web-worker.js`,
-`boot.pack` and `jdk/` for pages, and `node.js` and `cli.js` (the `java-web` command) for Node ([node.md](node.md)). Serve `node_modules/@project516/java-web/dist/` as static files
+`boot.pack` and `jdk/` for pages, and `node.js` and `cli.js` (the `java-web` command) for Node ([node.md](node.md)).
+Serve `node_modules/@project516/java-web/dist/` as static files
 and load `java-web.js` with a classic `<script>` tag. It finds the other files
 next to itself, or where `cheerpjInit({ runtime: "/path/to/dist/" })` says.
 
 - The server should answer range requests for the `jdk/*.jar` files, the JDK
   image, so a page reads only the classes it needs. `jdk/image.jar` holds
-  `java.base` and the files around the classes, each other module is in
-  `jdk/<module>.jar`, and `jdk/ct.sym.jar` holds what `javac --release` reads.
-  `boot.pack` holds what a bare start reads, from a class folder or a jar. `jdk/app.pack` holds what a
-  typical program reads beyond that, and `jdk/javac.pack` what javac adds; a
-  page fetches each the first time it reads a class in it. A host that compresses ranged responses still works, at the cost of one
+  `java.base` and the files around the classes. Each other module is in
+  `jdk/<module>.jar`. `jdk/ct.sym.jar` holds what `javac --release` reads.
+  `boot.pack` holds what a bare start reads, from a class folder or a jar.
+  `jdk/app.pack` holds what a typical program reads beyond that.
+  `jdk/javac.pack` holds what javac adds.
+  A page fetches each pack the first time it reads a class in it.
+  A host that compresses ranged responses still works, at the cost of one
   full download of each image file a page reads.
 - A host can leave out the `jdk/<module>.jar` of a module its pages never
   load, and `jdk/ct.sym.jar` when nothing compiles with `--release`. A class of
   a left-out module does not load (`NoClassDefFoundError`), and the console
   names the missing file. The `jrt:/` file system lists a left-out module in
-  neither `/modules` nor `/packages`, as an image linked without it would, so
-  programs that walk the JDK, such as IDE indexers, read the rest. The first
+  neither `/modules` nor `/packages`, as an image linked without it would.
+  Programs that walk the JDK, such as IDE indexers, read the rest. The first
   time a program lists those folders, the VM sends one `HEAD` request for each
   module's file to learn which are there. Without `localeData` nothing reads
-  `jdk/jdk.localedata.jar` (26 MB); javac reads `jdk.compiler`,
+  `jdk/jdk.localedata.jar` (26 MB). javac reads `jdk.compiler`,
   `java.compiler` and `jdk.zipfs`.
 - The JIT compiles hot Java methods with `new Function`, so a page with a
   Content Security Policy needs `'unsafe-eval'` in `script-src`. Without it,
@@ -47,7 +50,7 @@ and `cjFileBlob(path)` also work.
 - `env: ["KEY=value"]` sets what `System.getenv()` returns, as in CheerpJ 5. A page
   has no environment otherwise. Under Node, Java sees the host's environment.
 - `preloadProgress(done, total)` reports the bytes of the runtime downloaded at start.
-  `total` is 0 while the server has not sent a length; the last call has `done === total`.
+  `total` is 0 while the server has not sent a length. The last call has `done === total`.
 - `cheerpjInit({ warmSnapshot: true })` saves a library VM once its calls have warmed it up (see below).
 - `cheerpjInit({ jdwp: "transport=dt_socket,server=y,suspend=n,address=5005" })` serves a Java debugger in each program run, as `-agentlib:jdwp=` does ([debugging.md](debugging.md)).
 - `cheerpjInit({ javaAgents: ["/app/agent.jar=options"] })` starts Java agents in each program run, as `-javaagent:` does ([support.md](support.md#java-agents)).
@@ -58,18 +61,18 @@ and `cjFileBlob(path)` also work.
 - The browser console gets whole lines, so two `print` calls and a `println` log one
   line. A partial line is logged after 100 ms.
 - `javaWebWriteStdin(text)` feeds `System.in` (CheerpJ has no such call). A read
-  waits until the page sends text, and text sent before Java reads it is kept.
+  waits until the page sends text. Text sent before Java reads it is kept.
   `javaWebWriteStdin(null)` ends the input. Nothing is echoed, so the page shows
   what the user typed itself.
 - `javaWebConnect(port)` connects the page to a TCP port a VM listens on at
   127.0.0.1 (CheerpJ has no such call). It resolves to `{ readable, writable, close() }`:
   a `ReadableStream` and a `WritableStream` of `Uint8Array`s, as `WebSocketStream`
   gives. Java sees a connection from 127.0.0.1. Closing `writable` shuts down
-  the page's side of the connection, `close()` closes it. It rejects when nothing
+  the page's side of the connection. `close()` closes it. It rejects when nothing
   listens on the port. With `sharedLoopback: true` it also reaches other frames' VMs.
 
 Library mode calls Java from JS, as in CheerpJ's library mode guide. The VM
-stays up between calls:
+keeps running between calls:
 
 ```js
 const lib = await cheerpjRunLibrary("/app/tools.jar");   // "" for the JDK alone
@@ -87,18 +90,18 @@ try {
 ```
 
 - A Java exception rejects the call with a proxy of the throwable. It works with
-  `instanceof` and its methods, and also is an `Error` whose `message` is
+  `instanceof` and its methods. It is also an `Error` whose `message` is
   `java.io.IOException: text`.
 - Read a field with `await`, write it by assignment. A field read can also be
   passed on without awaiting it: `a.y = a.x`. Writes and calls run in order.
   An assignment cannot be awaited, so a failed write is an unhandled
-  rejection; call a setter to wait for the write.
+  rejection. Call a setter to wait for the write.
 - Overloads are chosen by how well each argument fits the parameter type, then
   varargs as a last resort. Pass an array or the elements for a varargs parameter.
   Instance calls expose public methods. Static calls also expose package-private
-  and protected helpers used by native callbacks; private methods are excluded.
+  and protected helpers used by native callbacks. Private methods are excluded.
 - Java strings are JS strings. Boxed `Integer`, `Double`, `Boolean` and the
-  other numbers are JS primitives, and a JS number passed as an `Object` becomes
+  other numbers are JS primitives. A JS number passed as an `Object` becomes
   an `Integer` when it is whole and a `Double` otherwise. Any other object is a proxy.
 - Java `long` and boxed `Long` results are JS numbers, following
   [CheerpJ's LiveConnect conversion rules](https://cheerpj.com/docs/reference/CJ3Library).
@@ -110,8 +113,8 @@ try {
   a JS array. A typed array you pass to a call is updated with what Java wrote
   to it, so `Arrays.fill(buf, 7)` and `stream.read(buf)` work. Changing an array
   you got back does not change the Java array.
-- The VM keeps each object it hands out until the page drops its proxy; a
-  `FinalizationRegistry` tells the VM then.
+- The VM keeps each object it gave to the page until the page drops its proxy.
+  A `FinalizationRegistry` tells the VM then.
 - `cheerpjRunLibrary` can be called before `cheerpjInit`. Its promise settles once
   `cheerpjInit` has been called and finished, so do not `await` it first.
 
@@ -119,7 +122,7 @@ Java `native` methods can be written in JS the CheerpJ way: name the function
 after the JNI name and pass it in `natives`. It gets `lib` first, then `this`
 for instance methods, then the arguments, and uses the same proxies as library
 mode. `lib` calls back into the Java VM that made the call. An `async` function
-makes only the calling Java thread wait, and that thread runs the callbacks and
+makes only the calling Java thread wait. That thread runs the callbacks and
 any other library call meanwhile.
 
 ```js
@@ -142,26 +145,26 @@ that no directory has a `.js` file for throws `UnsatisfiedLinkError`, as on HotS
 unless it is one of the JDK's own libraries, which are built in.
 
 Natives run on the page's main thread while Java runs in a Worker, so a typed
-array argument is a copy; what the native writes to it goes back to Java when it
+array argument is a copy. What the native writes to it goes back to Java when it
 returns. Output goes to the element with id `console`, or to the display. `/files/`
-is writable storage, kept in IndexedDB.
+is writable storage in IndexedDB.
 
 ## Directories under /app/
 
 HTTP cannot list a directory, so `File.list()` of a directory under `/app/`
-returns null. A path is taken for a directory when its name has no dot and the
+returns null. The VM treats a path as a directory when its name has no dot and the
 server has no file there, or answers with an HTML page.
 
 A site can publish listings. A file named `java-web.list` in a directory holds
 the names in it, one per line, with `/` after each directory name, as `ls -p`
 prints them. The VM reads listings only when the directory `/app/` maps to has
-one, so a site without listings sees one extra request per page.
+one. A site without listings sees one extra request per page.
 
 `/app/` maps to the server root, so a site served under a subpath, such as
 `https://example.org/sub/`, has its own root listing at `/app/sub/java-web.list`.
 Such a site passes that folder as `cheerpjInit({ listingRoot: "/app/sub/" })`.
 The VM then reads listings for that folder and the folders below it, only when
-it has one, and never asks for listings elsewhere. A page that knows its base
+it has one. It never asks for listings elsewhere. A page that knows its base
 URL can work out the folder itself:
 
 ```js
@@ -173,7 +176,7 @@ In folders with listings:
 - `list()` of a directory returns the names in its listing, without
   `java-web.list` itself. A directory without a listing still lists as null.
 - In a directory with a listing, a name with `/` is a directory, dots in it or
-  not, and a name the listing lacks is missing without asking the server. A
+  not. A name the listing lacks is missing, without asking the server. A
   file's size still comes from a `HEAD` request. Class files are fetched
   directly, listing or not.
 
@@ -193,21 +196,21 @@ also adds up the live bytes of every array of 4 KB or more, and throws
 smaller arrays do not count, so a program that only allocates those is not
 capped. The cap is at most 1 GB.
 
-Browsers have no `gc()`, and `performance.memory` does not exist in a Worker, so
-the VM counts arrays itself, from allocation until the engine collects the array
-and runs its finalizer. An array Java dropped keeps counting until then. When
-the sum passes the cap, the VM allocates a throwaway 256 MB buffer, which makes
-Chromium collect, and pauses its threads for a few milliseconds at a time. It
-throws only when finalizers have stopped running for 100 ms with the sum still
-over the cap, or after 1 s over. A program that drops its data is not stopped,
-and one that holds it is stopped slightly past the cap. In headless Chromium, a
+Browsers have no `gc()`, and `performance.memory` does not exist in a Worker.
+The VM counts arrays itself, from allocation until the engine collects the array
+and runs its finalizer. An array Java dropped keeps counting until then.
+When the sum passes the cap, the VM allocates a temporary 256 MB buffer, which makes
+Chromium collect, and pauses its threads for a few milliseconds at a time.
+It throws only when finalizers have stopped running for 100 ms with the sum still
+over the cap, or after 1 s over. A program that drops its data is not stopped.
+One that holds it is stopped slightly past the cap. In headless Chromium, a
 loop that keeps 256 KB arrays held 1.06 times the cap for `maxHeap: "256m"`, 1.1
-times for `"64m"` and 1.3 times for `"32m"`, and the error came after about
+times for `"64m"` and 1.3 times for `"32m"`. The error came after about
 0.1 s.
 
 The check needs `FinalizationRegistry` (Chrome 84, Firefox 79, Safari 14.1).
 Where it is missing, only the per-array cap applies. It has been run in Chromium
-only; other engines may collect later and stop a program further past the cap.
+only. Other engines may collect later and stop a program further past the cap.
 The snapshot cache is per `maxHeap` value.
 
 After a VM boots, the worker keeps a snapshot of it, in memory and in
@@ -221,14 +224,14 @@ compile loads over a thousand) and no library handles are live. Later library
 starts with the same class path restore that image, after checking that the
 files, missing paths and directory listings those calls used are unchanged. In
 Chromium, the first javac compile after it takes about half the time of one
-after a boot snapshot. An image is about 20 MB; it holds the JS the JIT
-generated for the methods compiled so far, and a restored method compiles that
+after a boot snapshot. An image is about 20 MB. It holds the JS the JIT
+generated for the methods compiled so far. A restored method compiles that
 code on its first call. IndexedDB keeps the 2 most recent warm images separately
 from boot snapshots. With `debug: true`, the console says whether a VM was
 saved, skipped as busy (with the reason) or restored, and why a restore missed.
 
 The image is only reused while every file the warm-up read is unchanged, so
-warm up with calls that read fixed files: for example, compile a small source
+warm up with calls that read fixed files. For example, compile a small source
 that never changes before the first real compile. A first compile of the user's
 own project records that project's files and directory listings, and the image
 then misses as soon as one of them changes.

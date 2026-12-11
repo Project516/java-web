@@ -15,7 +15,7 @@ export interface Bounds { x1: number; y1: number; x2: number; y2: number }
 
 // A native primitive: its Java class, the types it is registered under, and
 // the loop that runs it. The index is the Java object's pNativePrim.
-export interface Prim {
+interface Prim {
   cls: string;
   src: string;
   comp: string;
@@ -133,6 +133,6 @@ export function lockBounds(b: Bounds, s: Surf) {
   return b.x2 > b.x1 && b.y2 > b.y1;
 }
 
-export type Sg = (vm: JVM, o: JObject, n: string) => number;
+type Sg = (vm: JVM, o: JObject, n: string) => number;
 export const sgInt: Sg = (vm, o, n) => vm.getField(o, "sun/java2d/SunGraphics2D", n);
 
