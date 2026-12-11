@@ -4,19 +4,19 @@
 import type { Assertions } from "./assertions.ts";
 import { cpA, cpB, cpTag, cpValue, BadMagic, ClassFormatError, MAX_MAJOR, Tag, UnsupportedVersion, className, parseClass, utf8 } from "./classfile.ts";
 import type { ClassFile } from "./classfile.ts";
-import { deliver, raise, runThread } from "./interp.ts";
+import { runThread } from "./interp.ts";
 import { NativeMemory } from "./memory.ts";
 import type { VFS } from "./fs.ts";
 import { JImage } from "./jimage.ts";
 import {
-  ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE, ACC_NATIVE, ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC,
-  ACC_STATIC, ACC_SUPER, ACC_VARARGS, ERRONEOUS, INITIALIZED, INITIALIZING, JArray, JClass, JField,
+  ACC_ABSTRACT, ACC_FINAL, ACC_NATIVE, ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC,
+  ACC_SUPER, ACC_VARARGS, ERRONEOUS, INITIALIZED, INITIALIZING, JArray, JClass, JField,
   JMethod, JObject, LINKED, Monitor, dataOf, defaultValue, dropsWithLoader, hashOf, monitorFor, monitorOf, newArrayData, noteYield,
   fieldKey, removeReclaim, sched, setData, setHash,
 } from "./runtime.ts";
 import type { CallSite, FieldKey, NativeFn } from "./runtime.ts";
 import {
-  Frame, JThread, JavaThrow, NativeFrame, PendingThrow, RUNNABLE, Signal, STATUS_BLOCKED, STATUS_RUNNABLE, STATUS_TERMINATED,
+  Frame, JThread, JavaThrow, PendingThrow, RUNNABLE, Signal, STATUS_BLOCKED, STATUS_RUNNABLE, STATUS_TERMINATED,
   TERMINATED, WAITING,
 } from "./thread.ts";
 import type { NativeGen, Request } from "./thread.ts";
@@ -42,12 +42,12 @@ import type { NetBackend } from "./sockets.ts";
 
 // What the VM keeps per Java class loader: classes it is the initiating
 // loader of, and package -> named Module for modules defined to it.
-export interface LoaderData {
+interface LoaderData {
   classes: Map<string, JClass>;
   modules: Map<string, JObject>;
 }
 
-export interface JvmOptions {
+interface JvmOptions {
   fs: VFS;
   // VFS path of java.home (the output of scripts/build-jdk.sh)
   javaHome: string;
@@ -69,7 +69,6 @@ export interface JvmOptions {
   closeOutput?: (fd: number) => void;
   // runs before the first OutOfMemoryError the VM throws is created
   onOutOfMemory?: (message: string | null) => void;
-  // log VM internals to the host console
   debug?: boolean;
   assertions?: Assertions;
   // run class files that use this release's preview features
@@ -1213,7 +1212,6 @@ export class JVM {
     const t = new JThread(this);
     t.obj = obj;
     setData(obj, t);
-    const vm = this;
     const holder = this.getField(obj, "java/lang/Thread", "holder") as JObject;
     t.daemon = this.getField(holder, "java/lang/Thread$FieldHolder", "daemon") === 1;
     t.pushNative(this.threadBody(t, obj, false), null, "V", false);

@@ -2,7 +2,7 @@
 
 A JVM written in TypeScript that runs Java 25 class files and JARs in the
 browser and under Node. It runs the real OpenJDK 25 class library unmodified,
-and its page API matches CheerpJ's, so existing pages can switch.
+and its page API matches CheerpJ's. Existing pages can switch.
 
 ## Use it in a page
 
@@ -10,9 +10,7 @@ and its page API matches CheerpJ's, so existing pages can switch.
 pnpm add @project516/java-web
 ```
 
-Serve `node_modules/@project516/java-web/dist/` as static files (on a GitHub
-Pages project site, `/app/` is the site root `user.github.io`, so the page's
-files are under `/app/<repo>/`), then:
+Serve `node_modules/@project516/java-web/dist/` as static files, then:
 
 ```html
 <script src="java-web.js"></script>
@@ -23,8 +21,10 @@ files are under `/app/<repo>/`), then:
 </script>
 ```
 
+On a GitHub Pages project site, `/app/` is `user.github.io`, so the page's
+files are under `/app/<repo>/`.
 `cheerpjRunMain`, `cheerpjRunLibrary` (call Java from JS), JS natives and
-`/files/` storage work too. See [docs/browser.md](docs/browser.md).
+`/files/` storage work too. See [browser.md](docs/user/browser.md).
 
 ## Use it under Node
 
@@ -37,7 +37,7 @@ import { runNode } from "@project516/java-web";
 const code = await runNode({ classpath: ["classes"], mainClass: "Main" });
 ```
 
-See [docs/node.md](docs/node.md). To debug a program with `jdb` or an IDE, see [docs/debugging.md](docs/debugging.md).
+See [node.md](docs/user/node.md). To debug a program with `jdb` or an IDE, see [debugging.md](docs/user/debugging.md).
 
 ## What runs
 
@@ -45,21 +45,21 @@ See [docs/node.md](docs/node.md). To debug a program with `jdb` or an IDE, see [
   `jdk.httpserver` and a few more.
 - The headless parts of `java.desktop`, including `Graphics2D` on a
   `BufferedImage`, with HotSpot's pixels except for text.
-- Sockets: real ones under Node; in the browser, loopback inside the VM and
+- Sockets: real ones under Node. In the browser, loopback inside the VM and
   `http:`/`https:` through `fetch`.
 - Child processes under Node, through the host's own programs.
 - Not yet: AWT and Swing windows, child processes in the browser, IPv6.
 
-Details: [docs/support.md](docs/support.md).
+Details: [support.md](docs/user/support.md).
 
 ## Compared with CheerpJ
 
 [CheerpJ](https://cheerpj.com/) 5.0 takes the same page calls (`cheerpjInit`,
 `cheerpjRunMain`), so the two can be compared on one page. The table gives
 medians of 10 runs, measured 2026-12-03 in headless Chrome 158 on a 4-core x64
-Linux machine. java-web was built from master at `08b233f`, and CheerpJ 5.0
-loaded from its CDN with `version: 25`. Cold means an empty browser cache, and
-warm means a reload of the same page. Downloads count the runtime and JDK
+Linux machine. java-web was built from master at `08b233f`.
+CheerpJ 5.0 loaded from its CDN with `version: 25`. Cold means an empty browser cache.
+Warm means a reload of the same page. Downloads count the runtime and JDK
 only, not the program's own jar. The javac row compiles 26 small programs
 (2,135 lines) through `javax.tools`. The npm release, 0.1.3, takes 1.3 s for
 hello world and 19.2 s for javac, both cold.
@@ -87,14 +87,21 @@ You need Node 23.6+, pnpm, curl and bzip2 on Linux or macOS.
 ```sh
 pnpm install
 pnpm jdk          # downloads the pinned JDK 25 and builds the image
+pnpm lint
+pnpm typecheck
 pnpm test         # compares programs against HotSpot
 pnpm build        # builds dist/
 ```
 
-More: [docs/development.md](docs/development.md).
+To make a change, branch from master and open a pull request with a
+Conventional Commits title. Fill in the
+[PR template](.github/pull_request_template.md). A fix comes with a program in
+`test/java` whose output matches HotSpot's, or an OpenJDK test added to
+`test/jtreg/passing.txt`. More, including OpenJDK's tests and releases:
+[development.md](docs/operations/development.md).
 
 ## License
 
 AGPL-3.0-only. The OpenJDK class library is GPL-2.0 with the Classpath
-Exception, and the bundled DejaVu Sans font has its own license; both notices
+Exception. The bundled DejaVu Sans font has its own license. Both notices
 ship in `dist/jdk/legal/`.

@@ -26,7 +26,7 @@ import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./threa
 import type { JThread } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
 
-export const RET = 0, SUSPEND = 1;
+export const SUSPEND = 1;
 export type Compiled = (t: JThread, f: Frame) => number;
 
 const THRESHOLD = 500;
@@ -1679,7 +1679,7 @@ function genInvoke(
   g: Gen, op: number, pc: number, next: number, d: number, target: JMethod, cls: JClass,
   slowDepth = d, inline = slowDepth === d, known = false, plain = false,
 ): string {
-  const { t, K, exit, call } = g;
+  const { t, K, exit } = g;
   const n = target.argSlots;
   const base = d - n;
   const args = Array.from({ length: n }, (_, i) => `s${base + i}`);
@@ -1724,7 +1724,6 @@ function genInvoke(
     }
   }
   const parts: string[] = [`f.pc=${pc};`];
-  // pick the method
   if (op === 0xb6 || op === 0xb9) {
     if (target.isPrivate) parts.push(`tm=${K(target)};${known ? "" : `if(${args[0]}===null)np(${pc});`}`);
     else {
@@ -1737,7 +1736,6 @@ function genInvoke(
   } else parts.push(`tm=${K(target)};`);
   const ret = target.ret;
   const res = (v: string) => (ret === "V" ? "" : `s${base}=${v};`);
-  // compiled callee: direct call
   const recv = target.isStatic ? "null" : args[0];
   parts.push(`if(tm.jit!==null&&(cf=t.enter(tm,${recv}))!==null){`);
   parts.push(`r=tm.jit(t,cf${args.map((x) => "," + x).join("")});if(r!==0){t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}`);

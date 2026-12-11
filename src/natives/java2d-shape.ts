@@ -10,7 +10,7 @@ import { dataOf, setData } from "../runtime.ts";
 const SSI = "sun/java2d/pipe/ShapeSpanIterator";
 const SCR = "sun/java2d/pipe/SpanClipRenderer";
 
-export interface SpanIter {
+interface SpanIter {
   getPathBox(box: Int32Array): void;
   intersectClipBox(x1: number, y1: number, x2: number, y2: number): void;
   nextSpan(out: Int32Array): boolean;

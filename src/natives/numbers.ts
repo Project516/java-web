@@ -58,7 +58,7 @@ function rounds(b: Binary, d: bigint, k: number): boolean {
 }
 
 function distance(b: Binary, d: bigint, k: number): [bigint, bigint] {
-  const [c, v, unit] = scaled(b, d, k);
+  const [c, v] = scaled(b, d, k);
   // compared across candidates, so both scale by the same 10^max(0,-k) only when k matches
   return [c > v ? c - v : v - c, pow(10n, Math.max(0, -k))];
 }
@@ -209,7 +209,7 @@ function toDecimal(q: number, c: number, dk: number): [string, number] {
 }
 
 // Java's layout: plain from 10^-3 up to 10^7, else d.dddEn, one fraction digit at least.
-export function javaDecimal(v: number, isFloat: boolean): string {
+function javaDecimal(v: number, isFloat: boolean): string {
   if (Number.isNaN(v)) return "NaN";
   if (v === Infinity) return "Infinity";
   if (v === -Infinity) return "-Infinity";

@@ -573,7 +573,7 @@ class Builder {
 }
 
 // Returns null where HotSpot prints no message.
-export function npeMessage(m: JMethod, bci: number): string | null {
+function npeMessage(m: JMethod, bci: number): string | null {
   try {
     const b = new Builder(m, bci);
     const slotNr = b.nullSlot(bci);

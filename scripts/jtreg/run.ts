@@ -657,7 +657,6 @@ function shard(tests: TestCase[]): TestCase[] {
   return order.map((o) => o.tc).filter((tc) => mine.has(tc));
 }
 
-// test ids in a list file
 function readList(file: string): string[] {
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));

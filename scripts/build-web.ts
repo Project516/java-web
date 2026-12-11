@@ -77,7 +77,6 @@ mkdirSync(join(dist, "selftest"), { recursive: true });
 execFileSync(hotspot("javac"), ["-d", join(dist, "selftest"), join(selftest, "SelfTest.java")]);
 for (const f of ["index.html", "native.js", "worker.js"]) cpSync(join(selftest, f), join(dist, "selftest", f));
 
-// Record the JDK files the samples read.
 class Recorder implements Backend {
   readonly writable = false;
   readonly seen = new Set<string>();

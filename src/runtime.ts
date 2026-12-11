@@ -15,17 +15,13 @@ export const ACC_PRIVATE = 0x0002;
 export const ACC_PROTECTED = 0x0004;
 export const ACC_STATIC = 0x0008;
 export const ACC_FINAL = 0x0010;
-export const ACC_SYNCHRONIZED = 0x0020;
+const ACC_SYNCHRONIZED = 0x0020;
 export const ACC_SUPER = 0x0020;
-export const ACC_VOLATILE = 0x0040;
-export const ACC_BRIDGE = 0x0040;
 export const ACC_VARARGS = 0x0080;
 export const ACC_NATIVE = 0x0100;
 export const ACC_INTERFACE = 0x0200;
 export const ACC_ABSTRACT = 0x0400;
 export const ACC_SYNTHETIC = 0x1000;
-export const ACC_ANNOTATION = 0x2000;
-export const ACC_ENUM = 0x4000;
 
 export const LOADED = 0, LINKED = 1, INITIALIZING = 2, INITIALIZED = 3, ERRONEOUS = 4;
 
@@ -285,7 +281,7 @@ export function addField(o: JObject, slot: number, d: any, long: boolean): any {
 }
 
 // dump and load read and write all instance fields at once, by slot.
-export interface ObjCtor {
+interface ObjCtor {
   new (cls: JClass): JObject;
   dump(o: JObject): any[];
   load(o: JObject, f: ArrayLike<any>): void;
@@ -402,7 +398,7 @@ const lazyCtor = function (cls: JClass): JObject {
   return new (ensureCtor(cls))(cls);
 } as unknown as ObjCtor;
 
-export function ensureCtor(c: JClass): ObjCtor {
+function ensureCtor(c: JClass): ObjCtor {
   if (c.ctor !== lazyCtor) return c.ctor;
   const kinds = kindsOf(c);
   return (c.ctor = c.finalizable ? finalizableCtorFor(kinds) : ctorFor(kinds));
@@ -578,7 +574,6 @@ export class JClass {
   initError: JObject | null = null;
   initWaiters: (() => void)[] = [];
   mirror: JObject | null = null;
-  // arrays
   component: JClass | null = null;
   arrayClass: JClass | null = null;
   // descriptor char for primitive classes
@@ -623,7 +618,6 @@ export class JClass {
 
   get isInterface() { return (this.access & ACC_INTERFACE) !== 0; }
   get isArray() { return this.name[0] === "["; }
-  get isPrimitive() { return this.prim !== null; }
   get javaName() {
     if (this.prim) return primName(this.prim);
     // hidden classes keep the "/0x..." suffix: Foo$$Lambda/0x01
@@ -681,10 +675,6 @@ export class JClass {
     return this.superclass ? this.superclass.findField(name, desc) : null;
   }
 
-  declaredMethod(key: string): JMethod | undefined {
-    return this.methodMap.get(key);
-  }
-
   // JVMS 5.4.3.3 method resolution: class chain first, then interfaces
   findMethod(key: string): JMethod | null {
     for (let c: JClass | null = this; c; c = c.superclass) {
@@ -739,7 +729,7 @@ export class JClass {
   }
 }
 
-export function primName(c: string) {
+function primName(c: string) {
   switch (c) {
     case "Z": return "boolean";
     case "B": return "byte";

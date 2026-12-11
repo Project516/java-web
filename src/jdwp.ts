@@ -17,7 +17,7 @@ import type { AnyFrame, NativeGen } from "./thread.ts";
 
 // ---- options ----------------------------------------------------------------
 
-export interface JdwpOptions {
+interface JdwpOptions {
   server: boolean;
   suspend: boolean;
   address: string;
@@ -100,7 +100,8 @@ const METHOD_EVENTS = [EV.METHOD_ENTRY, EV.METHOD_EXIT, EV.METHOD_EXIT_WITH_RETU
 const FIELD_EVENTS = [EV.FIELD_ACCESS, EV.FIELD_MODIFICATION];
 
 const POLICY_NONE = 0, POLICY_EVENT_THREAD = 1, POLICY_ALL = 2;
-const STEP_MIN = 0, STEP_INTO = 0, STEP_OVER = 1, STEP_OUT = 2;
+// JDWP StepSize.MIN, StepDepth.INTO and StepDepth.OUT (OVER is 1)
+const STEP_MIN = 0, STEP_INTO = 0, STEP_OUT = 2;
 const INVOKE_SINGLE_THREADED = 1, INVOKE_NONVIRTUAL = 2;
 const MOD_SYNTHETIC = 0xf0000000;
 const METHOD_FLAGS = 0x19ff;

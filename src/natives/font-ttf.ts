@@ -645,7 +645,7 @@ export function outlineBBox(o: Outline): [number, number, number, number] {
 
 // ---- rasterizer ------------------------------------------------------------
 
-export interface Bitmap {
+interface Bitmap {
   left: number;
   top: number;
   width: number;

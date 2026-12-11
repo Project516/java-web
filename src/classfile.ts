@@ -9,7 +9,7 @@ export const Tag = {
 
 // a and b are constant pool indexes, except a is the reference kind for
 // MethodHandle and the bootstrap method index for (Invoke)Dynamic.
-export interface CpEntry {
+interface CpEntry {
   tag: number;
   value?: string | number | bigint;
   a: number;
@@ -27,7 +27,7 @@ export interface ConstantPool {
   bytes: Uint8Array;
 }
 
-export interface ExceptionEntry {
+interface ExceptionEntry {
   start: number;
   end: number;
   handler: number;
@@ -115,7 +115,7 @@ export interface Member {
   code: Code | null;
 }
 
-export interface BootstrapMethod {
+interface BootstrapMethod {
   ref: number;
   args: number[];
 }

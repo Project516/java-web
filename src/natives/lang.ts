@@ -191,7 +191,7 @@ function typeName(a: JArray) {
   return `${elemName(a.cls.component!)}[${a.a.length}]`;
 }
 
-export function cloneObject(t: JThread, o: JObject): JObject {
+function cloneObject(t: JThread, o: JObject): JObject {
   if (o instanceof JArray) {
     const a = o.a;
     if (Array.isArray(a)) return new JArray(o.cls, a.slice());
@@ -214,7 +214,6 @@ const PRIMS: Record<string, string> = {
 };
 
 export const natives: Natives = {
-  // Object
   "java/lang/Object.getClass()Ljava/lang/Class;": (t, [o]) => t.vm.mirror(o.cls),
   "java/lang/Object.hashCode()I": (t, [o]) => t.vm.identityHash(o),
   "java/lang/Object.clone()Ljava/lang/Object;": (t, [o]) => cloneObject(t, o),
@@ -229,7 +228,6 @@ export const natives: Natives = {
   },
   "java/lang/Object.wait0(J)V": (t, [o, ms]) => waitImpl(t, o, ms),
 
-  // System
   "java/lang/System.setIn0(Ljava/io/InputStream;)V": (t, [v]) => t.vm.setStatic(t.vm.loadBoot("java/lang/System")!, "in", v),
   "java/lang/System.setOut0(Ljava/io/PrintStream;)V": (t, [v]) => t.vm.setStatic(t.vm.loadBoot("java/lang/System")!, "out", v),
   "java/lang/System.setErr0(Ljava/io/PrintStream;)V": (t, [v]) => t.vm.setStatic(t.vm.loadBoot("java/lang/System")!, "err", v),
@@ -245,7 +243,6 @@ export const natives: Natives = {
     return t.vm.str(found ? `${name}.js` : `lib${name}.so`);
   },
 
-  // Class
   "java/lang/Class.getPrimitiveClass(Ljava/lang/String;)Ljava/lang/Class;": (t, [n]) => {
     const d = PRIMS[t.vm.jsString(n)];
     if (!d) throw new PendingThrow("java/lang/ClassNotFoundException", t.vm.jsString(n));
@@ -283,7 +280,6 @@ export const natives: Natives = {
   "java/lang/Class.forName0(Ljava/lang/String;ZLjava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/Class;":
     (t, [name, init, loader]) => forName(t, t.vm.jsString(nonNull(name)), init === 1, loader),
 
-  // Thread
   "java/lang/Thread.currentThread()Ljava/lang/Thread;": (t) => t.mounted ?? t.obj,
   "java/lang/Thread.currentCarrierThread()Ljava/lang/Thread;": (t) => t.obj,
   "java/lang/Thread.setCurrentThread(Ljava/lang/Thread;)V": (t, [, thread]) => void (t.mounted = thread === t.obj ? null : thread),
@@ -335,7 +331,6 @@ export const natives: Natives = {
     return BigInt(addr);
   },
 
-  // Throwable
   "java/lang/Throwable.fillInStackTrace(I)Ljava/lang/Throwable;": (t, [self]) => {
     const frames: { m: any; pc: number }[] = [];
     let skipping = true;
@@ -361,13 +356,11 @@ export const natives: Natives = {
 
   // String and boxes
   "java/lang/String.intern()Ljava/lang/String;": (t, [s]) => t.vm.internObject(s),
-  "java/lang/StringUTF16.isBigEndian()Z": () => 0,
   "java/lang/Float.floatToRawIntBits(F)I": (_t, [v]) => { f32[0] = v; return i32[0]; },
   "java/lang/Float.intBitsToFloat(I)F": (_t, [v]) => { i32[0] = v; return f32[0]; },
   "java/lang/Double.doubleToRawLongBits(D)J": (_t, [v]) => { f64[0] = v; return i64[0]; },
   "java/lang/Double.longBitsToDouble(J)D": (_t, [v]) => { i64[0] = v; return f64[0]; },
 
-  // Runtime
   "java/lang/Runtime.availableProcessors()I": () => 1,
   // free <= total <= max, as callers that compute available memory expect
   "java/lang/Runtime.freeMemory()J": () => {

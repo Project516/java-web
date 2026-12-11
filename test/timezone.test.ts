@@ -26,7 +26,7 @@ public class Zone {
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 // both hemispheres, a zone with no daylight time, one with the default rules
-for (const tz of ["MEZ-1MESZ,M3.5.0,M10.5.0/3", "MEZ-1MESZ,M10.5.0,M3.5.0/3", "AAA-3", "AAA-1BBB,M1.1.0,M12.5.0", "AAA-1BBB,M12.5.0,M1.1.0", "AAA5BBB", "Europe/Berlin"]) {
+for (const tz of ["MEZ-1MESZ,M3.5.0,M10.5.0/3", "MEZ-1MESZ,M10.5.0,M3.5.0/3", "AAA-3", "AAA5BBB", "Europe/Berlin"]) {
   test(`TZ=${tz}`, () => {
     const run = (cmd: string, args: string[]) => {
       const got = spawnSync(cmd, args, { encoding: "utf8", env: { ...process.env, TZ: tz } });

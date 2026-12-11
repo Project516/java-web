@@ -44,7 +44,7 @@ interface Beans {
   managers: JObject[];
 }
 
-export interface GcStats {
+interface GcStats {
   count: number;
   ms: number;
 }

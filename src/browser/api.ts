@@ -224,7 +224,6 @@ async function callNative(vm: number, id: number, name: string, args: unknown[])
 
 const requests = new Map<number, { resolve: (v: LibraryReply) => void; reject: (e: Error) => void }>();
 
-// Sends a message the worker answers with a reply.
 function request(m: { type: "library"; lib: number; classpath: string[] } | { type: "call"; lib: number; req: LibraryRequest } | { type: "readFile"; path: string }): Promise<LibraryReply> {
   if (!ready) throw new Error("call cheerpjInit() first");
   return ready.then(() => new Promise((resolve, reject) => {

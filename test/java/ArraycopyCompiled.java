@@ -1,5 +1,8 @@
 // System.arraycopy from compiled code: copies, and the exceptions it throws
-// with their stack traces, also from a method inlined into its caller
+// with their stack traces, also from a method inlined into its caller.
+// HotSpot's C2 intrinsic throws some of them without the native frame once
+// it has compiled copy, so HotSpot calls the native every time here.
+// java: -XX:+UnlockDiagnosticVMOptions -XX:DisableIntrinsic=_arraycopy
 public class ArraycopyCompiled {
     static int copy(Object src, int sp, Object dst, int dp, int n) {
         System.arraycopy(src, sp, dst, dp, n);

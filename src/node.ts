@@ -27,9 +27,9 @@ import { heapSize } from "./heapsize.ts";
 import { clearAllocationCheck, collector, hasMaxHeap, MAX_HEAP, resetAllocationCheck, setAllocationCheck, setGc, setMaxHeap } from "./runtime.ts";
 import type { NetBackend } from "./sockets.ts";
 
-// A host directory exposed read-only (or writable) inside the VFS.
 const MAX_FILE = 512 << 20;
 
+// A host directory exposed read-only (or writable) inside the VFS.
 export class NodeBackend implements Backend {
   readonly root: string;
   readonly writable: boolean;
@@ -162,7 +162,8 @@ export class NodeBackend implements Backend {
       return null;
     }
   }
-  // Other open files keep their buffered contents even if the host removes them.
+  // Only the image is read by range. Other files the VFS opens are read whole,
+  // so they keep their contents even if the host removes them.
   canReadRange(p: string) { return !this.writable && p === "/lib/modules"; }
   // this VM's descriptor of the JDK image
   private imageFd: number | undefined;
@@ -369,7 +370,7 @@ export interface NodeRunOptions {
   snapshotDir?: string | null;
   // save and restore the library VM after its first idle call
   warmSnapshot?: boolean;
-  // the options of -agentlib:jdwp=: serve a JDWP debugger from the start (docs/debugging.md)
+  // the options of -agentlib:jdwp=: serve a JDWP debugger from the start (docs/user/debugging.md)
   jdwp?: string;
   // -javaagent options, <jar>[=<options>] each: Java agents whose premain runs before main
   javaAgents?: string[];

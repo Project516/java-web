@@ -14,7 +14,7 @@ import type { Natives } from "./util.ts";
 const REF_SCALE = 4;
 export const WIDTH: Record<string, number> = { Z: 1, B: 1, S: 2, C: 2, I: 4, J: 8, F: 4, D: 8 };
 
-export function indexScale(c: JClass): number {
+function indexScale(c: JClass): number {
   const p = c.component!.prim;
   return p ? WIDTH[p] : REF_SCALE;
 }

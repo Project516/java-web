@@ -37,7 +37,6 @@ export class Code {
     return idx < 256 ? this.op(0x12, idx) : this.u2op(0x13, idx);
   }
   ldcString(s: string) { return this.ldc(this.w.string(s)); }
-  ldc2(idx: number) { return this.u2op(0x14, idx); }
 
   // load / store by descriptor kind
   load(desc: string, slot: number) {
@@ -99,7 +98,7 @@ export class Code {
   }
 }
 
-export class Label {
+class Label {
   pc = -1;
 }
 
@@ -219,10 +218,6 @@ export class ClassWriter {
   // a method without bytecode, whose body the VM supplies
   addNativeMethod(access: number, name: string, desc: string) {
     this.methods.push({ access: access | 0x0100, name, desc });
-  }
-
-  addAttribute(name: string, body: number[]) {
-    this.attrs.push([name, body]);
   }
 
   toBytes(): Uint8Array {

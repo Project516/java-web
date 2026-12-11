@@ -9,12 +9,12 @@ jdb -attach 5005
 ```
 
 The same option works on the `java-web` command, and as `jdwp: "transport=..."` in
-the options of `runNode`. The program prints `Listening for transport dt_socket at address: 5005`
+the options of `runNode`. The program prints `Listening for transport dt_socket at address: 5005`,
 as HotSpot does.
 
 In a page, `cheerpjInit({ jdwp: "transport=dt_socket,server=y,suspend=n,address=5005" })`
 starts the agent in each `cheerpjRunMain` and `cheerpjRunJar` run (not in library mode). The
-agent listens on the VM's loopback, so a debugger reaches it from another VM on the page with
+agent listens on the VM's loopback. A debugger connects to it from another VM on the page with
 `sharedLoopback`, or from page code with `javaWebConnect` ([browser.md](browser.md)).
 
 The debugger can run in java-web too. The image has `jdk.jdi`, the Java Debug Interface, so a
@@ -26,8 +26,8 @@ implementation such as Eclipse JDT's. `jdk.jdi` is in the boot layer, so OSGi fr
 
 - `transport=dt_socket` is the only transport.
 - `server=y` listens for a debugger. `server=n` (connect to one) is not supported.
-- `suspend=y` (the default) holds the main thread before it loads the main class until a
-  debugger attaches, and the VM starts suspended. `suspend=n` runs at once. As on HotSpot, only
+- `suspend=y` (the default) starts the VM suspended and holds the main thread before it loads the main class, until a
+  debugger attaches. `suspend=n` runs at once. As on HotSpot, only
   a debugger the VM waited for gets the VM start event.
 - `address=[host:]port`: `*` listens on every interface, no host on loopback only, port 0 picks a port.
 
@@ -45,13 +45,14 @@ locals, fields, arrays, strings, calls of methods and constructors in a suspende
 code replace).
 
 Not supported, and reported as such in the capabilities: monitor events and monitor
-information, forcing a return, instance counts and `server=n`. Method entry and exit events cover methods with bytecode, and a method left by an
+information, forcing a return, instance counts and `server=n`.
+Method entry and exit events cover methods with bytecode. A method left by an
 exception reports no exit.
 
-Popping frames follows HotSpot: the caller of the last popped frame stands before its invoke
-again with the arguments as the popped frame left them, the locks the popped frames took are
+Popping frames follows HotSpot. The caller of the last popped frame is at its invoke instruction
+again, with the arguments as the popped frame left them. The locks the popped frames took are
 released, and `finally` blocks do not run. A native frame, a frame whose caller is native or VM
-code, and a thread blocked on a monitor cannot be popped (`OPAQUE_FRAME`); a frame with no Java
+code, and a thread blocked on a monitor cannot be popped (`OPAQUE_FRAME`). A frame with no Java
 caller answers `NO_MORE_FRAMES`.
 
 Class redefinition has HotSpot's default limits: only method bodies may change. A new version
@@ -65,6 +66,6 @@ obsolete, and the agent reports its locations with method id 0, as HotSpot's age
 
 Stepping follows HotSpot's agent: a step ends on a new line in the frame it started in, in a
 called method that has line numbers (into), or in the caller when the frame returns.
-A thread that steps or that a method entry or exit request covers runs in the interpreter, and
-so does any method with a breakpoint or with an instruction that may read or write a watched
+A thread that steps or that a method entry or exit request covers runs in the interpreter.
+So does any method with a breakpoint or with an instruction that may read or write a watched
 field. The JIT stops inlining those methods. Without `-agentlib:jdwp` the VM does no extra work.

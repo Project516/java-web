@@ -64,7 +64,7 @@ export function* initialized(t: JThread, name: string): NativeGen {
   return c;
 }
 
-export function* fieldObject(t: JThread, f: JField): NativeGen {
+function* fieldObject(t: JThread, f: JField): NativeGen {
   const vm = t.vm;
   const F = "java/lang/reflect/Field";
   const o = vm.newObject(yield* initialized(t, F));
@@ -82,7 +82,7 @@ export function* fieldObject(t: JThread, f: JField): NativeGen {
   return o;
 }
 
-export function* methodObject(t: JThread, m: JMethod): NativeGen {
+function* methodObject(t: JThread, m: JMethod): NativeGen {
   const vm = t.vm;
   const c = m.cls;
   const isCtor = m.name === "<init>";

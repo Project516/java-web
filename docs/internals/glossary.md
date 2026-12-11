@@ -1,0 +1,40 @@
+# Glossary
+
+- **java.home image**: `build/jdk`, a linked image with the Linux x64 JDK's
+  class library in `lib/modules`, built the same on every host and mounted at
+  `/jdk` in the VFS.
+- **VFS**: the virtual file system the Java side sees (`src/fs.ts`).
+- **native**: a JS function implementing a Java `native` method, keyed by
+  `class.name(desc)`. A plain native returns its result; a generator native
+  yields requests (call Java, wait on a promise) and returns at the end.
+- **intrinsic**: a JS function that replaces a Java method that is not
+  `native`, as HotSpot's intrinsics do. Same key and form as a native.
+- **NativeFrame**: a frame on a Java thread's stack that runs a generator
+  native or VM work such as class initialization.
+- **re-execute**: an instruction that needs class loading or initialization
+  pushes that work and leaves its pc unchanged, so it runs again afterwards.
+- **PendingThrow**: thrown by JS code to raise a new Java exception; the
+  interpreter builds it with its real constructor.
+- **mirror**: the `java.lang.Class` object of a runtime class.
+- **object layout**: a Java object is a JS object with `cls`, `s` (identity
+  hash, monitor and VM data, once it has any) and its instance fields as
+  properties `f0`, `f1`, ... (`JField.key`). Classes whose fields have the same
+  kinds share one generated constructor, so one JS shape. An object whose class
+  has a finalizer keeps its fields in a second object, `st`, that the Finalizer
+  also holds.
+- **handle**: how the VM names a Java object it gave to JS; the page's proxy
+  holds it until the proxy is dropped.
+- **wire value**: a value as it crosses between the VM and JS (`src/library.ts`).
+- **boot snapshot**: the VM right after the JDK's boot, saved and loaded on
+  later starts with the same key (build, class path, properties, options,
+  working directory) instead of booting. Kept in `~/.cache/java-web/snapshots`
+  under Node and in IndexedDB in browsers.
+- **warm snapshot**: a library-mode VM saved after its calls warmed it up,
+  with the JIT's generated code, reused while the files those calls read are
+  unchanged.
+- **Sock**: a socket, event or epoll file descriptor behind the `sun.nio.ch`
+  natives. A backend (host sockets under Node, loopback inside the VM) moves
+  its bytes.
+- **pack**: a file of byte ranges from the JDK image that a page fetches in
+  one request: `boot.pack` for a bare start, `jdk/app.pack` and
+  `jdk/javac.pack` for what typical programs and javac read beyond it.
