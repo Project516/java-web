@@ -3,35 +3,272 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>java-web</title>
+<title>java-web: Java 25 in your browser</title>
+<meta name="description" content="Edit Java 25, compile it with javac and run it, all in this browser tab. A JVM written in TypeScript on the real OpenJDK 25 class library.">
 <script src="java-web.js"></script>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #15120f;
+  --panel: #1d1915;
+  --bar: #24201b;
+  --line: #3a332b;
+  --text: #efe6da;
+  --muted: #a99a8a;
+  --accent: #f08a3c;
+  --accent-hover: #f6a15e;
+  --on-accent: #1b1007;
+  --err: #ff9483;
+  --phase-runtime: #8f7f6f;
+  --phase-javac: #f08a3c;
+  --phase-run: #ecd9a6;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "DejaVu Sans Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); color: var(--text); font: 15px/1.55 var(--sans); }
+body { margin: 0; }
+::selection { background: #f08a3c55; }
+a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(--line); }
+a:hover { text-decoration-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.page { max-width: 1240px; margin: 0 auto; padding: 20px 24px 40px; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.name { font-weight: 650; letter-spacing: -0.01em; }
+nav { display: flex; gap: 18px; color: var(--muted); }
+nav a { color: var(--muted); }
+nav a:hover { color: var(--text); }
+.intro { margin: 44px 0 28px; max-width: 64ch; }
+h1 { font-size: 1.9rem; line-height: 1.2; letter-spacing: -0.02em; margin: 0 0 10px; font-weight: 700; text-wrap: balance; }
+.intro p { margin: 0; color: var(--muted); }
+
+.work { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 8px 8px 14px; background: var(--bar); border-bottom: 1px solid var(--line); min-height: 48px; }
+.file { font: 13px var(--mono); color: var(--muted); }
+.label { font-size: 13px; color: var(--muted); }
+
+button { font: inherit; font-weight: 600; border: 0; border-radius: 7px; padding: 7px 14px; background: var(--accent); color: var(--on-accent); cursor: pointer; display: inline-flex; align-items: center; gap: 10px; transition: background-color 150ms ease-out; }
+button:hover { background: var(--accent-hover); }
+button:disabled { background: var(--line); color: var(--muted); cursor: default; }
+kbd { font: 12px var(--mono); opacity: 0.75; }
+
+.editor { display: grid; grid-template-columns: auto minmax(0, 1fr); height: 300px; }
+.gutter, textarea { font: 14px/1.6 var(--mono); padding: 14px 0; margin: 0; }
+.gutter { color: #6f6357; text-align: right; padding-left: 14px; padding-right: 12px; overflow: hidden; user-select: none; white-space: pre; border-right: 1px solid var(--line); }
+textarea { width: 100%; height: 100%; resize: none; border: 0; background: transparent; color: var(--text); padding-left: 14px; padding-right: 14px; tab-size: 4; white-space: pre; overflow: auto; caret-color: var(--accent); }
+textarea:focus-visible { outline: none; }
+.editor:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
+.hint { font-size: 13px; color: var(--muted); padding: 10px 14px; border-top: 1px solid var(--line); margin: 0; }
+
+.side { display: grid; gap: 20px; }
+.timer { padding: 18px 18px 16px; }
+.clock { font: 600 2.6rem/1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
+.clock small { font-size: 1.1rem; color: var(--muted); margin-left: 4px; letter-spacing: 0; }
+.what { margin: 8px 0 16px; color: var(--muted); min-height: 1.55em; }
+.split { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--bar); margin-bottom: 12px; }
+.split span { transition: flex-grow 200ms ease-out; flex-grow: 0; flex-basis: 0; }
+.split .runtime, .key.runtime { background: var(--phase-runtime); }
+.split .javac, .key.javac { background: var(--phase-javac); }
+.split .run, .key.run { background: var(--phase-run); }
+dl { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 10px; margin: 0; align-items: center; }
+dt { display: contents; }
+.key { width: 10px; height: 10px; border-radius: 2px; }
+dd { margin: 0; font: 14px var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+.phase { color: var(--muted); }
+.phase.active { color: var(--text); }
+.note { margin: 14px 0 0; font-size: 13px; color: var(--muted); }
+
+#console { font: 13.5px/1.55 var(--mono); margin: 0; padding: 14px; min-height: 120px; max-height: 340px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+#console .stderr { color: var(--err); }
+#console .empty { color: var(--muted); font-family: var(--sans); }
+.exit { font: 12px var(--mono); color: var(--muted); }
+
+footer { margin-top: 36px; color: var(--muted); font-size: 13px; max-width: 72ch; }
+
+@media (max-width: 860px) {
+  .page { padding: 16px 16px 32px; }
+  .intro { margin: 28px 0 20px; }
+  h1 { font-size: 1.5rem; }
+  .work { grid-template-columns: minmax(0, 1fr); }
+  .editor { height: 240px; }
+}
+@media (hover: none) { kbd { display: none; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
 </head>
 <body>
-<h1>java-web</h1>
-<p>Java 25 running in your browser on the OpenJDK class library.</p>
-<p>
-  <button data-main="Hello">Hello</button>
-  <button data-main="Primes">Primes</button>
-  <button data-main="Shapes">Shapes</button>
-  <span id="status">loading the runtime...</span>
-</p>
-<pre id="console"></pre>
+<div class="page">
+<header>
+  <span class="name">java-web</span>
+  <nav>
+    <a href="https://github.com/Project516/java-web">GitHub</a>
+    <a href="https://www.npmjs.com/package/@project516/java-web">npm</a>
+    <a href="https://github.com/Project516/java-web/blob/master/docs/user/browser.md">Docs</a>
+  </nav>
+</header>
+
+<section class="intro">
+  <h1>Java 25, compiled and run in this tab</h1>
+  <p>Edit the program, then run it. The real javac compiles it and the OpenJDK 25 class library runs it, on a JVM written in TypeScript. No server compiles or runs anything.</p>
+</section>
+
+<main class="work">
+  <section class="panel" aria-label="Editor">
+    <div class="bar">
+      <span class="file" id="file">HelloWorld.java</span>
+      <button id="run" disabled>Run <kbd>Ctrl+Enter</kbd></button>
+    </div>
+    <div class="editor">
+      <div class="gutter" id="gutter" aria-hidden="true"></div>
+      <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Java source"></textarea>
+    </div>
+    <p class="hint">Tab indents. Press Esc, then Tab, to leave the editor.</p>
+  </section>
+
+  <div class="side">
+    <section class="panel timer" aria-label="Timer">
+      <div class="clock"><span id="clock">0.00</span><small>s</small></div>
+      <p class="what" id="what" aria-live="polite">Loading the runtime</p>
+      <div class="split" aria-hidden="true"><span class="runtime" id="bar-runtime"></span><span class="javac" id="bar-javac"></span><span class="run" id="bar-run"></span></div>
+      <dl>
+        <dt><span class="key runtime"></span><span class="phase" id="name-runtime">Start the runtime</span></dt><dd id="t-runtime">-</dd>
+        <dt><span class="key javac"></span><span class="phase" id="name-javac">Compile with javac</span></dt><dd id="t-javac">-</dd>
+        <dt><span class="key run"></span><span class="phase" id="name-run">Run main</span></dt><dd id="t-run">-</dd>
+      </dl>
+      <p class="note" id="note">Cold start counts from page open: download, boot, compile and run.</p>
+    </section>
+
+    <section class="panel" aria-label="Output">
+      <div class="bar"><span class="label">Output</span><span class="exit" id="exit"></span></div>
+      <pre id="console"><span class="empty">Output appears here.</span></pre>
+    </section>
+  </div>
+</main>
+
+<footer>
+  Each run starts a fresh JVM in a Web Worker. The first run also downloads the parts of the JDK it reads. Later runs reuse them, so they are faster.
+</footer>
+</div>
+
 <script>
-const status = document.getElementById("status");
-const buttons = document.querySelectorAll("button");
-buttons.forEach((b) => (b.disabled = true));
-cheerpjInit().then(() => {
-  status.textContent = "ready";
-  buttons.forEach((b) => (b.disabled = false));
+const sample = `public class HelloWorld {
+    public static void main(String[] args) {
+        System.out.println("Hello, World!");
+    }
+}
+`;
+
+const $ = (id) => document.getElementById(id);
+const source = $("source"), gutter = $("gutter"), runButton = $("run"), out = $("console");
+const phases = ["runtime", "javac", "run"];
+
+source.value = sample;
+function numberLines() {
+  const n = source.value.split("\n").length;
+  gutter.textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n");
+}
+numberLines();
+source.addEventListener("input", numberLines);
+source.addEventListener("scroll", () => { gutter.scrollTop = source.scrollTop; });
+let escaped = false;
+source.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { escaped = true; return; }
+  if (e.key === "Tab" && !escaped && !e.shiftKey) {
+    e.preventDefault();
+    document.execCommand("insertText", false, "    ");
+  }
+  escaped = false;
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runButton.click(); }
 });
-buttons.forEach((b) => b.addEventListener("click", async () => {
-  buttons.forEach((x) => (x.disabled = true));
-  const start = performance.now();
-  status.textContent = "running " + b.dataset.main + "...";
-  const code = await cheerpjRunMain(b.dataset.main, "/app/samples");
-  status.textContent = `${b.dataset.main} exited with ${code} after ${Math.round(performance.now() - start)} ms`;
-  buttons.forEach((x) => (x.disabled = false));
-}));
+
+// The class javac names after the file: the public top-level type, or Main.
+function className(src) {
+  const m = /^\s*public\s+(?:(?:final|abstract|sealed|non-sealed|strictfp)\s+)*(?:class|record|interface|enum)\s+(\w+)/m.exec(src);
+  return m ? m[1] : "Main";
+}
+
+const seconds = (ms) => (ms / 1000).toFixed(2);
+const times = {};
+let active = null, phaseStart = 0, ticking = 0;
+function render() {
+  const now = performance.now();
+  const shown = { ...times };
+  if (active) shown[active] = now - phaseStart;
+  const total = phases.reduce((t, p) => t + (shown[p] ?? 0), 0);
+  $("clock").textContent = seconds(total);
+  for (const p of phases) {
+    $("t-" + p).textContent = shown[p] === undefined ? "-" : seconds(shown[p]) + " s";
+    $("bar-" + p).style.flexGrow = total ? (shown[p] ?? 0) / total : 0;
+    $("name-" + p).classList.toggle("active", p === active);
+  }
+  if (active) ticking = setTimeout(render, 100);
+}
+function phase(name, label, start = performance.now()) {
+  active = name;
+  phaseStart = start;
+  $("what").textContent = label;
+  clearTimeout(ticking);
+  render();
+}
+function endPhase() {
+  times[active] = performance.now() - phaseStart;
+  active = null;
+  clearTimeout(ticking);
+  render();
+}
+
+function print(text, stream) {
+  out.querySelector(".empty")?.remove();
+  const span = document.createElement("span");
+  if (stream === "stderr") span.className = "stderr";
+  span.textContent = text;
+  out.append(span);
+  out.scrollTop = out.scrollHeight;
+}
+
+phase("runtime", "Starting the runtime", 0);
+const ready = cheerpjInit({ onOutput: print }).then(endPhase);
+let cold = true;
+
+async function run() {
+  runButton.disabled = true;
+  out.textContent = "";
+  $("exit").textContent = "";
+  const name = className(source.value);
+  $("file").textContent = name + ".java";
+  if (!cold) {
+    delete times.runtime;
+    delete times.javac;
+    delete times.run;
+  }
+  await ready;
+  cheerpOSAddStringFile(`/str/${name}.java`, source.value);
+  phase("javac", "Compiling with javac");
+  const javac = await cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/demo", `/str/${name}.java`);
+  endPhase();
+  if (javac !== 0) {
+    $("what").textContent = "javac found errors. Fix them and run again.";
+    $("exit").textContent = "javac exit " + javac;
+  } else {
+    phase("run", "Running " + name);
+    const code = await cheerpjRunMain(name, "/files/demo");
+    endPhase();
+    $("exit").textContent = "exit " + code;
+    const total = seconds(phases.reduce((t, p) => t + (times[p] ?? 0), 0));
+    $("what").textContent = cold ? `Cold start: page open to output in ${total} s` : `Warm run: compile and run in ${total} s`;
+    if (cold) $("note").textContent = "Edit and run again: later runs skip the runtime start and reuse what it downloaded.";
+  }
+  if (out.textContent === "") out.innerHTML = '<span class="empty">The program printed nothing.</span>';
+  cold = false;
+  runButton.disabled = false;
+}
+runButton.addEventListener("click", run);
+ready.then(run, (e) => {
+  active = null;
+  $("what").textContent = "The runtime failed to start: " + e.message;
+});
 </script>
 </body>
 </html>

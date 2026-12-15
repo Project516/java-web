@@ -1,3 +1,7 @@
+[Live demo](https://project516.dev/java-web/): edit Java, compile it with javac and run it, all in your browser.
+
+![The demo compiles and runs Hello World, then a warm rerun after an edit. Sped up 2.6 times.](docs/demo.gif)
+
 # java-web
 
 A JVM written in TypeScript that runs Java 25 class files and JARs in the
