@@ -68,7 +68,7 @@ textarea:focus-visible { outline: none; }
 .clock small { font-size: 1.1rem; color: var(--muted); margin-left: 4px; letter-spacing: 0; }
 .what { margin: 8px 0 16px; color: var(--muted); min-height: 1.55em; }
 .split { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--bar); margin-bottom: 12px; }
-.split span { transition: flex-grow 200ms ease-out; flex-grow: 0; flex-basis: 0; }
+.split span { transition: width 200ms ease-out; width: 0; }
 .split .runtime, .key.runtime { background: var(--phase-runtime); }
 .split .javac, .key.javac { background: var(--phase-javac); }
 .split .run, .key.run { background: var(--phase-run); }
@@ -105,7 +105,6 @@ footer { margin-top: 36px; color: var(--muted); font-size: 13px; max-width: 72ch
   <nav>
     <a href="https://github.com/Project516/java-web">GitHub</a>
     <a href="https://www.npmjs.com/package/@project516/java-web">npm</a>
-    <a href="https://github.com/Project516/java-web/blob/master/docs/user/browser.md">Docs</a>
   </nav>
 </header>
 
@@ -197,10 +196,12 @@ function render() {
   const shown = { ...times };
   if (active) shown[active] = now - phaseStart;
   const total = phases.reduce((t, p) => t + (shown[p] ?? 0), 0);
+  // While running, the bar grows against the next round scale; when done, the phases fill it.
+  const scale = active ? [5000, 10000, 20000, 30000, 60000].find((s) => s > total * 1.1) ?? total * 1.2 : total;
   $("clock").textContent = seconds(total);
   for (const p of phases) {
     $("t-" + p).textContent = shown[p] === undefined ? "-" : seconds(shown[p]) + " s";
-    $("bar-" + p).style.flexGrow = total ? (shown[p] ?? 0) / total : 0;
+    $("bar-" + p).style.width = scale ? `${(shown[p] ?? 0) / scale * 100}%` : "0";
     $("name-" + p).classList.toggle("active", p === active);
   }
   if (active) ticking = setTimeout(render, 100);
