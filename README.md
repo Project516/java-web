@@ -4,6 +4,10 @@ A JVM written in TypeScript that runs Java 25 class files and JARs in the
 browser and under Node. It runs the real OpenJDK 25 class library unmodified,
 and its page API matches CheerpJ's. Existing pages can switch.
 
+![The demo compiles and runs Hello World with javac, then runs it again after an edit, in real time.](docs/demo.gif)
+
+[Live demo](https://java-web.project516.dev/): edit Java, compile it with javac and run it, all in your browser.
+
 ## Use it in a page
 
 ```sh
@@ -56,21 +60,21 @@ Details: [support.md](docs/user/support.md).
 
 [CheerpJ](https://cheerpj.com/) 5.0 takes the same page calls (`cheerpjInit`,
 `cheerpjRunMain`), so the two can be compared on one page. The table gives
-medians of 10 runs, measured 2026-12-03 in headless Chrome 158 on a 4-core x64
-Linux machine. java-web was built from master at `08b233f`.
+medians of 10 runs, measured 2026-12-15 in headless Chrome 158 on a 4-core x64
+Linux machine. java-web was built from master at `c627a05`.
 CheerpJ 5.0 loaded from its CDN with `version: 25`. Cold means an empty browser cache.
 Warm means a reload of the same page. Downloads count the runtime and JDK
-only, not the program's own jar. The javac row compiles 26 small programs
-(2,135 lines) through `javax.tools`. The npm release, 0.1.3, takes 1.3 s for
-hello world and 19.2 s for javac, both cold.
+only, not the program's own jar. The javac row compiles 31 small programs
+(2,268 lines) through `javax.tools`. The npm release, 0.1.3, takes 0.85 s for
+hello world and 12.7 s for javac, both cold.
 
 | | java-web master | CheerpJ 5.0 |
 |---|---|---|
 | Java 25 | yes | preview |
-| Hello world, cold | 1.1 s, 2.6 MB | 5.6 s, 11.3 MB |
-| Hello world, warm | 0.5 s | 2.5 s |
-| javac, cold | 17.1 s, 13.8 MB | 21.2 s, 19.3 MB |
-| javac, warm | 16.1 s | 16.8 s |
+| Hello world, cold | 0.86 s, 2.7 MB | 4.00 s, 11.3 MB |
+| Hello world, warm | 0.44 s | 1.74 s |
+| javac, cold | 12.3 s, 14.7 MB | 16.3 s, 20.2 MB |
+| javac, warm | 11.7 s | 12.2 s |
 | AWT and Swing windows | not yet | yes |
 | License | AGPL-3.0 | free for personal, educational, hobby and evaluation use, one-person companies and non-commercial open source, with a credit and loaded from CheerpJ's CDN; business use needs a licence |
 
