@@ -162,15 +162,15 @@ footer { margin-top: 36px; color: var(--muted); font-size: 13px; max-width: 72ch
 
 <section class="compare" aria-labelledby="compare-title">
   <h2 id="compare-title">Compared with CheerpJ 5.0</h2>
-  <p>Both take the same page calls, so one page can run either. Medians of 10 runs in headless Chrome on a 4-core x64 Linux machine, 2026-12-03. Downloads count the runtime and JDK only.</p>
+  <p>Both take the same page calls, so one page can run either. Medians of 10 runs in headless Chrome on a 4-core x64 Linux machine, 2026-12-15. Downloads count the runtime and JDK only.</p>
   <div class="table-scroll"><table>
     <thead><tr><th scope="col"></th><th scope="col">java-web</th><th scope="col">CheerpJ 5.0</th><th scope="col">java-web is</th></tr></thead>
     <tbody>
       <tr><th scope="row">Java 25</th><td>yes</td><td>preview</td><td></td></tr>
-      <tr><th scope="row">Hello world, cold</th><td>1.1 s, 2.6 MB</td><td>5.6 s, 11.3 MB</td><td>5.1x faster, 4.3x smaller</td></tr>
-      <tr><th scope="row">Hello world, warm</th><td>0.5 s</td><td>2.5 s</td><td>5x faster</td></tr>
-      <tr><th scope="row">javac on 26 files, cold</th><td>17.1 s, 13.8 MB</td><td>21.2 s, 19.3 MB</td><td>1.2x faster, 1.4x smaller</td></tr>
-      <tr><th scope="row">javac on 26 files, warm</th><td>16.1 s</td><td>16.8 s</td><td>about the same</td></tr>
+      <tr><th scope="row">Hello world, cold</th><td>0.86 s, 2.7 MB</td><td>4.00 s, 11.3 MB</td><td>4.7x faster, 4.2x smaller</td></tr>
+      <tr><th scope="row">Hello world, warm</th><td>0.44 s</td><td>1.74 s</td><td>4x faster</td></tr>
+      <tr><th scope="row">javac on 31 files, cold</th><td>12.3 s, 14.7 MB</td><td>16.3 s, 20.2 MB</td><td>1.3x faster, 1.4x smaller</td></tr>
+      <tr><th scope="row">javac on 31 files, warm</th><td>11.7 s</td><td>12.2 s</td><td>about the same</td></tr>
       <tr><th scope="row">AWT and Swing windows</th><td>not yet</td><td>yes</td><td></td></tr>
     </tbody>
   </table></div>
