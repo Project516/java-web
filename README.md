@@ -6,7 +6,7 @@ and its page API matches CheerpJ's. Existing pages can switch.
 
 ![The demo compiles and runs Hello World with javac, then runs it again after an edit. Sped up 1.7 times.](docs/demo.gif)
 
-[Live demo](https://project516.dev/java-web/): edit Java, compile it with javac and run it, all in your browser.
+[Live demo](https://java-web.project516.dev/): edit Java, compile it with javac and run it, all in your browser.
 
 ## Use it in a page
 
