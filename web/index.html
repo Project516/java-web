@@ -215,8 +215,10 @@ source.addEventListener("keydown", (e) => {
 
 // The class javac names after the file: the public top-level type, or Main.
 function className(src) {
-  const m = /^\s*public\s+(?:(?:final|abstract|sealed|non-sealed|strictfp)\s+)*(?:class|record|interface|enum)\s+(\w+)/m.exec(src);
-  return m ? m[1] : "Main";
+  for (const m of src.matchAll(/^\s*((?:(?:public|final|abstract|sealed|non-sealed|strictfp)\s+)*)(?:class|record|interface|enum)\s+(\w+)/gm)) {
+    if (/\bpublic\b/.test(m[1])) return m[2];
+  }
+  return "Main";
 }
 
 const seconds = (ms) => (ms / 1000).toFixed(2);
@@ -275,22 +277,27 @@ async function run() {
     delete times.javac;
     delete times.run;
   }
-  await ready;
-  cheerpOSAddStringFile(`/str/${name}.java`, source.value);
-  phase("javac", "Compiling with javac");
-  const javac = await cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/demo", `/str/${name}.java`);
-  endPhase();
-  if (javac !== 0) {
-    $("what").textContent = "javac found errors. Fix them and run again.";
-    $("exit").textContent = "javac exit " + javac;
-  } else {
-    phase("run", "Running " + name);
-    const code = await cheerpjRunMain(name, "/files/demo");
+  try {
+    await ready;
+    cheerpOSAddStringFile(`/str/${name}.java`, source.value);
+    phase("javac", "Compiling with javac");
+    const javac = await cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/demo", `/str/${name}.java`);
     endPhase();
-    $("exit").textContent = "exit " + code;
-    const total = seconds(phases.reduce((t, p) => t + (times[p] ?? 0), 0));
-    $("what").textContent = cold ? `Cold start: page open to output in ${total} s` : `Warm run: compile and run in ${total} s`;
-    if (cold) $("note").textContent = "Edit and run again: later runs skip the runtime start and reuse what it downloaded.";
+    if (javac !== 0) {
+      $("what").textContent = "javac found errors. Fix them and run again.";
+      $("exit").textContent = "javac exit " + javac;
+    } else {
+      phase("run", "Running " + name);
+      const code = await cheerpjRunMain(name, "/files/demo");
+      endPhase();
+      $("exit").textContent = "exit " + code;
+      const total = seconds(phases.reduce((t, p) => t + (times[p] ?? 0), 0));
+      $("what").textContent = cold ? `Cold start: page open to output in ${total} s` : `Warm run: compile and run in ${total} s`;
+      if (cold) $("note").textContent = "Edit and run again: later runs skip the runtime start and reuse what it downloaded.";
+    }
+  } catch (e) {
+    if (active) endPhase();
+    $("what").textContent = "The run failed: " + e.message;
   }
   if (out.textContent === "") out.innerHTML = '<span class="empty">The program printed nothing.</span>';
   cold = false;
@@ -298,8 +305,12 @@ async function run() {
 }
 runButton.addEventListener("click", run);
 ready.then(run, (e) => {
-  active = null;
+  endPhase();
   $("what").textContent = "The runtime failed to start: " + e.message;
+  runButton.textContent = "Reload";
+  runButton.removeEventListener("click", run);
+  runButton.addEventListener("click", () => location.reload());
+  runButton.disabled = false;
 });
 </script>
 </body>
