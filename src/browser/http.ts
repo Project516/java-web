@@ -368,6 +368,16 @@ export class HttpBackend implements Backend {
     return this.moduleDirs.hide(off, data, (m) => this.imageMissing(path, `/${m}.jar`));
   }
 
+  // Asks for every module image file at once, without blocking, so the first
+  // listing of the module folders does not wait on one request per module in
+  // turn. imageMissing asks for any still unanswered.
+  checkImages(): Promise<void> {
+    const images = new Set<string>();
+    for (const path of this.pack.dirs.keys()) for (const p of this.pack.parts.get(path) ?? []) images.add(p.image);
+    return Promise.all([...images].map((image) =>
+      fetch(this.base + encodePath(image), { method: "HEAD" }).then((r) => this.answered(image, r.status), () => {}))).then(() => {});
+  }
+
   // Whether the server lacks the image file of a module of the image at path,
   // asked once.
   private imageMissing(path: string, image: string): boolean {
@@ -381,13 +391,16 @@ export class HttpBackend implements Backend {
     } catch {
       return false;
     }
-    if (xhr.status !== 404) {
-      this.served.add(image);
-      return false;
+    this.answered(image, xhr.status);
+    return this.missing.has(image);
+  }
+
+  private answered(image: string, status: number) {
+    if (status !== 404) this.served.add(image);
+    else if (!this.missing.has(image)) {
+      this.missing.add(image);
+      console.warn(`java-web: ${this.base}${image} is missing, so the classes in it do not load`);
     }
-    this.missing.add(image);
-    console.warn(`java-web: ${this.base}${image} is missing, so the classes in it do not load`);
-    return true;
   }
 
   // Fetches missing 64 KB blocks with Range requests, each run of them in

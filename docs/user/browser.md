@@ -21,9 +21,9 @@ next to itself, or where `cheerpjInit({ runtime: "/path/to/dist/" })` says.
   a left-out module does not load (`NoClassDefFoundError`), and the console
   names the missing file. The `jrt:/` file system lists a left-out module in
   neither `/modules` nor `/packages`, as an image linked without it would.
-  Programs that walk the JDK, such as IDE indexers, read the rest. The first
-  time a program lists those folders, the VM sends one `HEAD` request for each
-  module's file to learn which are there. Without `localeData` nothing reads
+  Programs that walk the JDK, such as IDE indexers, read the rest. To learn
+  which module files are there, the runtime sends a `HEAD` request for each,
+  all at once, as soon as `boot.pack` has loaded. Without `localeData` nothing reads
   `jdk/jdk.localedata.jar` (26 MB). javac reads `jdk.compiler`,
   `java.compiler` and `jdk.zipfs`.
 - The JIT compiles hot Java methods with `new Function`, so a page with a

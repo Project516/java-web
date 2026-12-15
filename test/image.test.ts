@@ -220,12 +220,9 @@ test("a module whose image file is left out is in no jrt:/ directory, and the re
   assert.deepEqual({ stdout: all.stdout, stderr: all.stderr, code: all.status }, { stdout: expect(true), stderr: "", code: 0 });
 });
 
-test("the browser backend hides a module the server lacks as the Node one does", { skip }, (t) => {
-  t.mock.method(console, "warn", () => {});
-  const dir = leftOut();
-  const calls: string[] = [];
-  // serves dir/jdk/ with Range requests
-  class XHR {
+// A synchronous XMLHttpRequest that serves dir/jdk/ with Range requests and logs each request to calls
+function rangeXhr(dir: string, calls: string[]) {
+  return class {
     status = 404;
     response = new ArrayBuffer(0);
     private method = "";
@@ -244,7 +241,14 @@ test("the browser backend hides a module the server lacks as the Node one does",
       const part = this.range ? data.subarray(this.range[0], this.range[1]) : data;
       this.response = part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength);
     }
-  }
+  };
+}
+
+test("the browser backend hides a module the server lacks as the Node one does", { skip }, (t) => {
+  t.mock.method(console, "warn", () => {});
+  const dir = leftOut();
+  const calls: string[] = [];
+  const XHR = rangeXhr(dir, calls);
   const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
   Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
   t.after(() => {
@@ -269,4 +273,34 @@ test("the browser backend hides a module the server lacks as the Node one does",
   const before = calls.length;
   assert.deepEqual(backend.readRange("/lib/modules", start, end - start), local);
   assert.equal(calls.length, before);
+});
+
+test("the browser backend learns which module files the server has in parallel, before a listing", { skip }, async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const dir = leftOut();
+  const sync: string[] = [];
+  const XHR = rangeXhr(dir, sync);
+  let inFlight = 0, most = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    assert.equal(init?.method, "HEAD");
+    most = Math.max(most, ++inFlight);
+    await new Promise((r) => setTimeout(r, 5));
+    inFlight--;
+    return new Response(null, { status: existsSync(join(dir, "jdk", new URL(url).pathname.slice("/jdk".length))) ? 200 : 404 });
+  });
+  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
+    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const boot = readFileSync(join(dir, "boot.pack"));
+  const image = parsePack(boot.buffer.slice(boot.byteOffset, boot.byteOffset + boot.byteLength));
+  const [start, end] = image.dirs.get("/lib/modules")!;
+  const backend = new HttpBackend("https://example.test/jdk/", image);
+  await backend.checkImages();
+  assert.ok(most > 1);
+  assert.deepEqual(backend.readRange("/lib/modules", start, end - start), new ImageBackend(dir).readRange("/lib/modules", start, end - start));
+  assert.deepEqual(sync.filter((c) => c.startsWith("HEAD")), []);
 });
