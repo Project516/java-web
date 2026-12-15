@@ -1,12 +1,12 @@
-[Live demo](https://project516.dev/java-web/): edit Java, compile it with javac and run it, all in your browser.
-
-![The demo compiles and runs Hello World, then a warm rerun after an edit. Sped up 2.6 times.](docs/demo.gif)
-
 # java-web
 
 A JVM written in TypeScript that runs Java 25 class files and JARs in the
 browser and under Node. It runs the real OpenJDK 25 class library unmodified,
 and its page API matches CheerpJ's. Existing pages can switch.
+
+![The demo compiles and runs Hello World with javac, then runs it again after an edit. Sped up 1.7 times.](docs/demo.gif)
+
+[Live demo](https://project516.dev/java-web/): edit Java, compile it with javac and run it, all in your browser.
 
 ## Use it in a page
 
