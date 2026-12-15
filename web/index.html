@@ -216,11 +216,13 @@ source.addEventListener("keydown", (e) => {
 // The public top-level type names the file (else Main); the package qualifies it.
 function entryClass(src) {
   const code = src.replace(/"""[\s\S]*?"""|\/\*[\s\S]*?\*\/|\/\/.*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, " ");
+  const id = "[\\p{L}\\p{Nl}_$][\\p{L}\\p{N}\\p{Mn}\\p{Mc}\\p{Pc}$]*", qualified = `${id}(?:\\s*\\.\\s*${id})*`;
+  const decl = new RegExp(`[{}]|\\bpackage\\s+(${qualified})|(?:\\b(?:public|final|abstract|sealed|non-sealed|strictfp)\\s+|@${qualified}(?:\\s*\\([^)]*\\))?\\s*)*(?:\\b(?:class|record|interface|enum)|@\\s*interface)\\s+(${id})`, "gu");
   let depth = 0, pkg = "", name = "";
-  for (const m of code.matchAll(/[{}]|\bpackage\s+([\w.]+)|(?:\b(?:public|final|abstract|sealed|non-sealed|strictfp)\s+)*\b(?:class|record|interface|enum)\s+(\w+)/g)) {
+  for (const m of code.matchAll(decl)) {
     if (m[0] === "{") depth++;
     else if (m[0] === "}") depth--;
-    else if (depth === 0 && m[1]) pkg = m[1] + ".";
+    else if (depth === 0 && m[1]) pkg = m[1].replace(/\s+/g, "") + ".";
     else if (depth === 0 && !name && /\bpublic\b/.test(m[0])) name = m[2];
   }
   name ||= "Main";
