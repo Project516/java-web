@@ -94,7 +94,9 @@ async function init(m: InitMessage) {
   userFiles.putDir("/uploads");
   vfs = new VFS();
   vfs.mount("/", new MemoryBackend());
-  vfs.mount("/jdk", new HttpBackend(new URL("jdk/", m.runtime).href, pack));
+  const jdk = new HttpBackend(new URL("jdk/", m.runtime).href, pack);
+  void jdk.checkImages();
+  vfs.mount("/jdk", jdk);
   vfs.mount("/app", new HttpBackend(m.app, undefined, m.listingRoot));
   vfs.mount("/files", userFiles);
   vfs.mount("/str", strFiles);
