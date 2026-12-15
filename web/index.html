@@ -217,11 +217,11 @@ source.addEventListener("keydown", (e) => {
 function entryClass(src) {
   const code = src.replace(/"""[\s\S]*?"""|\/\*[\s\S]*?\*\/|\/\/.*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, " ");
   let depth = 0, pkg = "", name = "";
-  for (const m of code.matchAll(/[{}]|\bpackage\s+([\w.]+)|((?:\b(?:public|final|abstract|sealed|non-sealed|strictfp)\s+)*)\b(?:class|record|interface|enum)\s+(\w+)/g)) {
+  for (const m of code.matchAll(/[{}]|\bpackage\s+([\w.]+)|(?:\b(?:public|final|abstract|sealed|non-sealed|strictfp)\s+)*\b(?:class|record|interface|enum)\s+(\w+)/g)) {
     if (m[0] === "{") depth++;
     else if (m[0] === "}") depth--;
     else if (depth === 0 && m[1]) pkg = m[1] + ".";
-    else if (depth === 0 && !name && /\bpublic\b/.test(m[2])) name = m[3];
+    else if (depth === 0 && !name && /\bpublic\b/.test(m[0])) name = m[2];
   }
   name ||= "Main";
   return { file: name, main: pkg + name };
