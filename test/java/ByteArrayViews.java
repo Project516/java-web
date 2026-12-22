@@ -50,7 +50,7 @@ public class ByteArrayViews {
       System.out.println(Arrays.hashCode(b));
     }
 
-    ByteBuffer bb = ByteBuffer.wrap(new byte[48]);
+    ByteBuffer bb = ByteBuffer.wrap(new byte[56]);
     for (ByteOrder order : new ByteOrder[] { ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN }) {
       bb.order(order);
       for (int off = 1; off < 30; off += 3) {
