@@ -403,19 +403,23 @@ const runtime = {
     return a;
   },
   div0(pc?: number): never { throw at(new PendingThrow("java/lang/ArithmeticException", "/ by zero"), pc); },
-  aastore(o: JArray, i: number, v: JObject | null, pc?: number) {
-    const a = runtime.arr(o, i, pc);
-    if (v !== null && !v.cls.isAssignableTo(o.cls.component!)) throw at(new PendingThrow("java/lang/ArrayStoreException", v.cls.javaName), pc);
-    a[i] = v;
+  storable(o: JArray, v: JObject, cell: any[], pc: number) {
+    if (!v.cls.isAssignableTo(o.cls.component!)) throw at(new PendingThrow("java/lang/ArrayStoreException", v.cls.javaName), pc);
+    cell[0] = o.cls;
+    cell[1] = v.cls;
   },
   newarray(c: JClass, elem: string, n: number, pc?: number) {
     if (n < 0) throw at(new PendingThrow("java/lang/NegativeArraySizeException", String(n)), pc);
     return new JArray(c, newArrayData(elem, n));
   },
-  cast(t: JThread, o: JObject, c: JClass, pc?: number) {
-    if (o.cls !== c && !o.cls.isAssignableTo(c)) {
-      throw at(new PendingThrow("java/lang/ClassCastException", t.vm.castMessage(o.cls, c)), pc);
-    }
+  cast(t: JThread, from: JClass, to: JClass, cell: any[], pc: number) {
+    if (!from.isAssignableTo(to)) throw at(new PendingThrow("java/lang/ClassCastException", t.vm.castMessage(from, to)), pc);
+    cell[0] = from;
+  },
+  instance(from: JClass, of: JClass, cell: any[]): boolean {
+    const is = from.isAssignableTo(of);
+    cell[is ? 0 : 1] = from;
+    return is;
   },
   f2i(v: number) {
     if (v !== v) return 0;
@@ -1255,7 +1259,13 @@ function insnCode(g: Gen, b: Body, pc: number) {
     case 0x50: case 0x52:
       emit(`if(${top(3)}===null)np(${pc});a=${top(3)}.a;if(${top(2)}>>>0>=a.length)rt.arr(${top(3)},${top(2)},${pc});a[${top(2)}]=${top(1)};`);
       break;
-    case 0x53: emit(`rt.aastore(${top(2)},${top(1)},${top()},${pc});`); break;
+    case 0x53: {
+      // [array class, value class] of the store checked last here
+      const cell = K([null, null]);
+      emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});` +
+        `if(${top()}!==null&&(${top()}.cls!==${cell}[1]||${top(2)}.cls!==${cell}[0]))rt.storable(${top(2)},${top()},${cell},${pc});a[${top(1)}]=${top()};`);
+      break;
+    }
     case 0x57: case 0x58: break;
     case 0x59: emit(`${S(d)}=${top()};`); break;
     case 0x5a: emit(`${S(d)}=${top()};${top()}=${top(1)};${top(1)}=${S(d)};`); break;
@@ -1429,9 +1439,10 @@ function insnCode(g: Gen, b: Body, pc: number) {
         emit(`if(${top()}===null){${op === 0xc1 ? `${top()}=0;` : ""}}else{${slow(pc, d)}}`);
         break;
       }
-      const kc = K(k);
-      if (op === 0xc0) emit(`if(${top()}!==null)rt.cast(t,${top()},${kc},${pc});`);
-      else emit(`${top()}=${top()}!==null&&(${top()}.cls===${kc}||${top()}.cls.isAssignableTo(${kc}))?1:0;`);
+      // the subclass that passed last here, and for instanceof the class that did not
+      const kc = K(k), cell = K([null, null]);
+      if (op === 0xc0) emit(`if(${top()}!==null&&(v=${top()}.cls)!==${kc}&&v!==${cell}[0])rt.cast(t,v,${kc},${cell},${pc});`);
+      else emit(`${top()}=${top()}!==null&&((v=${top()}.cls)===${kc}||v===${cell}[0]||v!==${cell}[1]&&rt.instance(v,${kc},${cell}))?1:0;`);
       break;
     }
     case 0xc2:
