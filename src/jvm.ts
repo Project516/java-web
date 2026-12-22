@@ -20,7 +20,8 @@ import {
   TERMINATED, WAITING,
 } from "./thread.ts";
 import type { NativeGen, Request } from "./thread.ts";
-import { intrinsics, natives as builtinNatives } from "./natives/index.ts";
+import { intrinsics, limits, natives as builtinNatives } from "./natives/index.ts";
+import type { Limits } from "./natives/util.ts";
 import { canUnmount, dropOwned, unmountBlocked } from "./natives/continuation.ts";
 import { registerFinalizer } from "./natives/ref.ts";
 import { concatJoin, isConcatJoin } from "./natives/strings.ts";
@@ -120,6 +121,15 @@ const RESUMED = Object.freeze({ kind: "resume" }) as unknown as Request;
 export const LM_CLASS = 1, LM_JAR = 2, LM_MODULE = 3;
 
 const intrinsicClasses = new Set(Object.keys(intrinsics).map((k) => k.slice(0, k.indexOf("."))));
+
+// the intrinsic of method index of c where it covers the arguments, else the method's bytecode
+function partial(c: JClass, mm: ConstructorParameters<typeof JMethod>[1], index: number, intrinsic: NativeFn, covers: Limits[string]): NativeFn {
+  const java = new JMethod(c, mm);
+  java.index = index;
+  return (t, args) => covers(t, args) ? intrinsic(t, args) : (function* () {
+    return yield t.call(java, ...args);
+  })();
+}
 
 // Rejects run and startLibrary when a snapshot could not be restored. The
 // snapshot is dropped, so a new VM with the same options boots.
@@ -411,10 +421,12 @@ export class JVM {
     const withIntrinsics = loader === null && intrinsicClasses.has(cf.name);
     const poly = cf.name === "java/lang/invoke/MethodHandle" || cf.name === "java/lang/invoke/VarHandle";
     for (const [i, mm] of cf.methods.entries()) {
-      const intrinsic = withIntrinsics ? intrinsics[`${cf.name}.${mm.name}${mm.desc}`] : undefined;
+      const name = withIntrinsics ? `${cf.name}.${mm.name}${mm.desc}` : "";
+      const intrinsic = withIntrinsics ? intrinsics[name] : undefined;
       const m = new JMethod(c, intrinsic ? { ...mm, code: null, access: mm.access | ACC_NATIVE } : mm);
       if (intrinsic) {
-        m.native = intrinsic;
+        const covers = limits[name];
+        m.native = covers ? partial(c, mm, i, intrinsic, covers) : intrinsic;
         m.intrinsic = true;
       }
       m.index = i;

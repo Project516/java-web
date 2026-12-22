@@ -5,6 +5,9 @@ import { NativeFrame, PendingThrow } from "../thread.ts";
 import type { AnyFrame, JThread } from "../thread.ts";
 
 export type Natives = Record<string, NativeFn>;
+// whether the intrinsic of the same name covers these arguments; the method's
+// bytecode runs when it does not
+export type Limits = Record<string, (t: JThread, args: any[]) => boolean>;
 
 export function u16(b: Uint8Array, p: number) {
   return (b[p] << 8) | b[p + 1];

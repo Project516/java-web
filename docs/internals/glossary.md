@@ -8,7 +8,8 @@
   `class.name(desc)`. A plain native returns its result; a generator native
   yields requests (call Java, wait on a promise) and returns at the end.
 - **intrinsic**: a JS function that replaces a Java method that is not
-  `native`, as HotSpot's intrinsics do. Same key and form as a native.
+  `native`, as HotSpot's intrinsics do. Same key and form as a native. One with
+  a limit runs the method's bytecode for arguments the limit rejects.
 - **NativeFrame**: a frame on a Java thread's stack that runs a generator
   native or VM work such as class initialization.
 - **re-execute**: an instruction that needs class loading or initialization

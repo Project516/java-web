@@ -4,7 +4,8 @@
 // operations on large operands are done as BigInts.
 //
 // Only methods whose arguments the Java callers have already checked are
-// replaced. Magnitudes are big-endian int[]: a BigInteger's has no leading
+// replaced, and operands too large for a BigInt go to the bytecode (limits).
+// Magnitudes are big-endian int[]: a BigInteger's has no leading
 // zeros, a MutableBigInteger's is value[offset, offset + intLen).
 
 import { JArray, newArrayData } from "../runtime.ts";
@@ -12,7 +13,7 @@ import type { FieldKey, JObject } from "../runtime.ts";
 import type { JVM } from "../jvm.ts";
 import { PendingThrow } from "../thread.ts";
 import type { JThread } from "../thread.ts";
-import type { Natives } from "./util.ts";
+import type { Limits, Natives } from "./util.ts";
 
 const BI = "java/math/BigInteger";
 const MBI = "java/math/MutableBigInteger";
@@ -67,9 +68,14 @@ function mulWord(x: Int32Array, xo: number, n: number, k: number, z: Int32Array,
 // products of at most this many word pairs are faster limb by limb
 const SCHOOLBOOK = 1024;
 
+// The most words an operand or product has as a BigInt. V8 holds 2^30 bits, and
+// less as a hex string; far below that, Java's algorithms are also the faster
+// ones on the sparse values such sizes tend to be.
+const MAX_WORDS = 1 << 20;
+
 // z[0, xlen + ylen) = x * y
 function multiply(x: Int32Array, xlen: number, y: Int32Array, ylen: number, z: Int32Array) {
-  if (xlen * ylen > SCHOOLBOOK) {
+  if (xlen * ylen > SCHOOLBOOK && xlen + ylen <= MAX_WORDS) {
     const a = toBig(x, 0, xlen);
     fromHex((a * (x === y && xlen === ylen ? a : toBig(y, 0, ylen))).toString(16), z, 0, xlen + ylen);
     return;
@@ -303,21 +309,33 @@ function lucas(z: number, k: bigint, n: bigint): bigint {
 
 // ---- intrinsics ----------------------------------------------------------------
 
-// V8 caps a BigInt at 2^30 bits
-function checkProduct(words: number) {
-  if (words > 1 << 25) throw new PendingThrow("java/lang/OutOfMemoryError", "Java heap space");
-}
-
-function product(t: JThread, x: JObject, y: JObject): JObject {
-  checkProduct(magOf(t, x).length + magOf(t, y).length);
-  return newBig(t, value(t, x) * value(t, y));
-}
-
 function square(t: JThread, x: JObject): JObject {
-  checkProduct(2 * magOf(t, x).length);
   const m = magnitude(t, x);
   return newBig(t, m * m);
 }
+
+const length = (t: JThread, o: JObject) => magOf(t, o).length;
+const intLen = (t: JThread, o: JObject) => o[keys(t).intLen] as number;
+const productFits: Limits[string] = (t, [x, y]) => length(t, x) + length(t, y) <= MAX_WORDS;
+const squareFits: Limits[string] = (t, [x]) => 2 * length(t, x) <= MAX_WORDS;
+const dividendFits: Limits[string] = (t, [self]) => intLen(t, self) <= MAX_WORDS;
+
+export const limits: Limits = {
+  [`${BI}.multiplyKaratsuba(L${BI};L${BI};)L${BI};`]: productFits,
+  [`${BI}.multiplyToomCook3(L${BI};L${BI};ZI)L${BI};`]: productFits,
+  [`${BI}.squareKaratsuba()L${BI};`]: squareFits,
+  [`${BI}.squareToomCook3(ZI)L${BI};`]: squareFits,
+  [`${BI}.toString(I)Ljava/lang/String;`]: (t, [self]) => length(t, self) <= MAX_WORDS,
+  [`${BI}.oddModPow(L${BI};L${BI};)L${BI};`]: (t, [, , z]) => 2 * length(t, z) <= MAX_WORDS,
+  [`${BI}.lucasLehmerSequence(IL${BI};L${BI};)L${BI};`]: (t, [, , n]) => 2 * length(t, n) <= MAX_WORDS,
+  // a one-word divisor takes the limb loop, at any length
+  [`${MBI}.divideKnuth(L${MBI};L${MBI};Z)L${MBI};`]: (t, [self, b]) => intLen(t, b) === 1 || intLen(t, self) <= MAX_WORDS,
+  [`${MBI}.divideAndRemainderBurnikelZiegler(L${MBI};L${MBI};)L${MBI};`]: dividendFits,
+  [`${MBI}.divideLongMagnitude(JL${MBI};)L${MBI};`]: dividendFits,
+  [`${MBI}.mutableModInverse(L${MBI};)L${MBI};`]: (t, [, p]) => intLen(t, p) <= MAX_WORDS,
+  [`${MBI}.hybridGCD(L${MBI};)L${MBI};`]: (t, [self, b]) => intLen(t, self) <= MAX_WORDS && intLen(t, b) <= MAX_WORDS,
+  [`${MBI}.sqrtRem(Z)[L${MBI};`]: dividendFits,
+};
 
 export const intrinsics: Natives = {
   [`${BI}.add([I[I)[I`]: (t, [x, y]) => {
@@ -358,8 +376,8 @@ export const intrinsics: Natives = {
     return z;
   },
   // the sizes above the Karatsuba thresholds
-  [`${BI}.multiplyKaratsuba(L${BI};L${BI};)L${BI};`]: (t, [x, y]) => product(t, x, y),
-  [`${BI}.multiplyToomCook3(L${BI};L${BI};ZI)L${BI};`]: (t, [x, y]) => product(t, x, y),
+  [`${BI}.multiplyKaratsuba(L${BI};L${BI};)L${BI};`]: (t, [x, y]) => newBig(t, value(t, x) * value(t, y)),
+  [`${BI}.multiplyToomCook3(L${BI};L${BI};ZI)L${BI};`]: (t, [x, y]) => newBig(t, value(t, x) * value(t, y)),
   [`${BI}.squareKaratsuba()L${BI};`]: (t, [self]) => square(t, self),
   [`${BI}.squareToomCook3(ZI)L${BI};`]: (t, [self]) => square(t, self),
 

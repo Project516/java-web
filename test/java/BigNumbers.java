@@ -192,6 +192,15 @@ public class BigNumbers {
       add(x.stripTrailingZeros());
     }
     section("decimal");
+
+    // past the size an operand is converted at, on values that are mostly zeros
+    BigInteger wide = BigInteger.ONE.shiftLeft(34_000_000);
+    big(wide.multiply(wide));
+    big(wide.multiply(wide.negate().subtract(BigInteger.ONE)));
+    for (BigInteger q : wide.add(BigInteger.TEN).divideAndRemainder(BigInteger.ONE.shiftLeft(1568))) big(q);
+    for (BigInteger q : wide.divideAndRemainder(BigInteger.valueOf(1_000_003))) add(q.bitLength() + " " + q.getLowestSetBit());
+    attempt(() -> big(BigInteger.ONE.shiftLeft(1 << 30).pow(2)));
+    section("wide");
   }
 
   static BigDecimal decimal(int i) {
