@@ -3,22 +3,34 @@
 
 import { PendingThrow } from "./thread.ts";
 
-const ALIGN = 16;
+const ALIGN = 16, PAGE = 4096;
 // Like a failed malloc in HotSpot, going past this throws OutOfMemoryError.
 const LIMIT = 512 << 20;
 const MIN_SHRINK = 2 << 20;
+
+// Each block has a header of four words right before it. Tables beside the
+// memory would do, but a JS Map with many entries is slow to update, and
+// malloc and free would update several. Blocks are never split or merged, so
+// the block before one stays the same.
+const HEADER = 16;
+// words of the header, from the block's address back
+const SIZE = -4, BEFORE = -3, STATE = -2, CHECK = -1;
+// STATE of a block in use; a free one has its place in its free list
+const USED = 0xffffffff;
+// CHECK of a block is its address with these bits flipped, so that freeing
+// anything else does nothing
+const MARK = 0x5ca1ab1e;
 
 export class NativeMemory {
   buf: ArrayBuffer;
   u8: Uint8Array;
   dv: DataView;
+  private words: Uint32Array;
+  // the highest block, 0 for none, and the end of it
+  private last = 0;
   private top = ALIGN;
-  private sizes = new Map<number, number>();
-  // free blocks by size
+  // free blocks by size, those that start a page under the negated size
   private free = new Map<number, number[]>();
-  // end address to size, and start address to list index, for the free blocks
-  private freeEnds = new Map<number, number>();
-  private freeAt = new Map<number, number>();
 
   private initial: number;
 
@@ -27,14 +39,20 @@ export class NativeMemory {
     this.buf = new ArrayBuffer(initial);
     this.u8 = new Uint8Array(this.buf);
     this.dv = new DataView(this.buf);
+    this.words = new Uint32Array(this.buf);
   }
 
   private resize(size: number) {
     const next = new ArrayBuffer(size);
     new Uint8Array(next).set(this.u8.subarray(0, Math.min(this.top, size)));
-    this.buf = next;
-    this.u8 = new Uint8Array(next);
-    this.dv = new DataView(next);
+    this.use(next);
+  }
+
+  private use(buf: ArrayBuffer) {
+    this.buf = buf;
+    this.u8 = new Uint8Array(buf);
+    this.dv = new DataView(buf);
+    this.words = new Uint32Array(buf);
   }
 
   private grow(need: number) {
@@ -49,68 +67,89 @@ export class NativeMemory {
     }
   }
 
-  // The saved state of a snapshot: the bytes up to top and the block tables.
-  restore(bytes: Uint8Array, top: number, sizes: Map<number, number>, free: Map<number, number[]>) {
-    this.buf = new ArrayBuffer(Math.max(this.buf.byteLength, bytes.length));
-    this.u8 = new Uint8Array(this.buf);
-    this.dv = new DataView(this.buf);
+  // The state of a snapshot: the bytes in use, headers included, and the highest block.
+  save(): { bytes: Uint8Array; last: number } {
+    return { bytes: this.u8.slice(0, this.top), last: this.last };
+  }
+
+  restore({ bytes, last }: { bytes: Uint8Array; last: number }) {
+    this.use(new ArrayBuffer(Math.max(this.buf.byteLength, bytes.length)));
     this.u8.set(bytes);
-    this.top = top;
-    this.sizes = sizes;
-    this.free = free;
-    this.freeEnds.clear();
-    this.freeAt.clear();
-    for (const [size, blocks] of free) {
-      blocks.forEach((start, i) => { this.freeEnds.set(start + size, size); this.freeAt.set(start, i); });
+    this.top = bytes.length;
+    this.last = last;
+    this.free.clear();
+    for (let addr = last; addr !== 0; addr = this.word(addr, BEFORE)) {
+      if (this.word(addr, STATE) !== USED) this.putFree(addr);
     }
+  }
+
+  private word(addr: number, i: number): number {
+    return this.words[(addr >> 2) + i];
+  }
+
+  private set(addr: number, i: number, v: number) {
+    this.words[(addr >> 2) + i] = v;
+  }
+
+  private inUse(addr: number): boolean {
+    return addr > ALIGN && addr < this.top && addr % ALIGN === 0 && this.word(addr, CHECK) === (addr ^ MARK) && this.word(addr, STATE) === USED;
+  }
+
+  private listOf(addr: number): number {
+    const size = this.word(addr, SIZE);
+    return addr % PAGE === 0 ? -size : size;
+  }
+
+  private putFree(addr: number) {
+    const key = this.listOf(addr);
+    let list = this.free.get(key);
+    if (!list) this.free.set(key, (list = []));
+    this.set(addr, STATE, list.push(addr) - 1);
   }
 
   // The order of a free list does not matter, so the last block fills the gap.
-  private takeFree(size: number, list: number[], at: number): number {
-    const addr = list[at];
+  private takeFree(addr: number) {
+    const key = this.listOf(addr), list = this.free.get(key)!;
+    const at = this.word(addr, STATE);
     const last = list.pop()!;
-    if (at < list.length) { list[at] = last; this.freeAt.set(last, at); }
-    if (!list.length) this.free.delete(size);
-    this.freeAt.delete(addr);
-    this.freeEnds.delete(addr + size);
-    return addr;
+    if (last !== addr) {
+      list[at] = last;
+      this.set(last, STATE, at);
+    }
+    if (!list.length) this.free.delete(key);
+    this.set(addr, STATE, USED);
   }
 
-  malloc(n: number, alignment = ALIGN): number {
+  malloc(n: number, alignment: typeof ALIGN | typeof PAGE = ALIGN): number {
     const size = Math.max(ALIGN, Math.ceil(n / ALIGN) * ALIGN);
-    const list = this.free.get(size);
-    const reuse = list?.findIndex((addr) => addr % alignment === 0) ?? -1;
-    if (list && reuse >= 0) {
-      const addr = this.takeFree(size, list, reuse);
-      this.sizes.set(addr, size);
+    const list = (alignment === ALIGN ? this.free.get(size) : undefined) ?? this.free.get(-size);
+    if (list) {
+      const addr = list[0];
+      this.takeFree(addr);
       return addr;
     }
-    const addr = Math.ceil(this.top / alignment) * alignment;
+    const addr = Math.ceil((this.top + HEADER) / alignment) * alignment;
     const top = addr + size;
     if (top > this.buf.byteLength) this.grow(top);
+    this.set(addr, SIZE, size);
+    this.set(addr, BEFORE, this.last);
+    this.set(addr, STATE, USED);
+    this.set(addr, CHECK, addr ^ MARK);
+    this.last = addr;
     this.top = top;
-    this.sizes.set(addr, size);
     return addr;
   }
 
   freeBlock(addr: number) {
-    const size = this.sizes.get(addr);
-    if (size === undefined) return;
-    this.sizes.delete(addr);
-    if (addr + size < this.top) {
-      let list = this.free.get(size);
-      if (!list) this.free.set(size, (list = []));
-      this.freeAt.set(addr, list.push(addr) - 1);
-      this.freeEnds.set(addr + size, size);
-      return;
-    }
-    // Lower top over this block and any free blocks that end where it starts.
-    let top = addr;
-    for (let below = this.freeEnds.get(top); below !== undefined; below = this.freeEnds.get(top)) {
-      top -= below;
-      this.takeFree(below, this.free.get(below)!, this.freeAt.get(top)!);
-    }
-    this.top = Math.max(top, ALIGN);
+    if (!this.inUse(addr)) return;
+    if (addr !== this.last) return this.putFree(addr);
+    // Lower top over this block and the free blocks right below it.
+    do {
+      if (this.word(this.last, STATE) !== USED) this.takeFree(this.last);
+      this.set(this.last, CHECK, 0);
+      this.last = this.word(this.last, BEFORE);
+    } while (this.last !== 0 && this.word(this.last, STATE) !== USED);
+    this.top = this.last === 0 ? ALIGN : this.last + this.word(this.last, SIZE);
     if (this.buf.byteLength >= MIN_SHRINK && this.top <= this.buf.byteLength / 4) {
       const size = Math.max(this.initial, 2 ** Math.ceil(Math.log2(this.top)));
       // best effort: a free must not fail
@@ -123,7 +162,7 @@ export class NativeMemory {
 
   realloc(addr: number, n: number): number {
     if (addr === 0) return this.malloc(n);
-    const old = this.sizes.get(addr) ?? 0;
+    const old = this.inUse(addr) ? this.word(addr, SIZE) : 0;
     if (n <= old) return addr;
     const next = this.malloc(n);
     this.u8.copyWithin(next, addr, addr + old);

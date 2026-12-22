@@ -18,7 +18,7 @@ import { Frame, JThread, NativeFrame, STATUS_RUNNABLE, Signal } from "./thread.t
 import type { NativeGen } from "./thread.ts";
 
 // Bump when the layout of an image changes; images of another format are ignored.
-export const SNAPSHOT_FORMAT = 4;
+export const SNAPSHOT_FORMAT = 5;
 
 export interface SnapshotImage {
   format: number;
@@ -71,7 +71,7 @@ interface VmRec {
   classCount: number;
   state: [string, unknown][];
   pending: unknown;
-  mem: { buf: Uint8Array; top: number; sizes: unknown; free: unknown };
+  mem: { bytes: Uint8Array; last: number };
 }
 
 interface ThreadRec {
@@ -438,7 +438,6 @@ export function dumpVM(vm: JVM, main: JThread, key: string, library = false): Sn
   });
   const s = vm.state;
   const refs = s.get("refs") as { pending: JObject[] } | undefined;
-  const mem = vm.mem as any;
   const vmRec: VmRec = {
     boot: e.enc(vm.boot, "boot"),
     bootPackages: e.enc(vm.bootPackages, "bootPackages"),
@@ -456,7 +455,7 @@ export function dumpVM(vm: JVM, main: JThread, key: string, library = false): Sn
       return !TRANSIENT.has(k) && !k.startsWith("parked:");
     }).map(([k, v]) => [k, k === "fds" ? snapshotFds(v) : e.enc(v, `state.${k}`)]),
     pending: e.enc(refs?.pending ?? [], "refs.pending"),
-    mem: { buf: mem.u8.slice(0, mem.top), top: mem.top, sizes: e.enc(mem.sizes, "mem"), free: e.enc(mem.free, "mem") },
+    mem: vm.mem.save(),
   };
   const threadRec = (t: JThread, isMain = false): ThreadRec => {
     const p = `thread ${t.name}`;
@@ -589,7 +588,7 @@ export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
       vm.state.set(k, { next: fds.next, files });
     } else vm.state.set(k, d.dec(x));
   }
-  vm.mem.restore(v.mem.buf, v.mem.top, d.dec(v.mem.sizes), d.dec(v.mem.free));
+  vm.mem.restore(v.mem);
   d.flush();
 
   const mainRec = image.threads[0];
