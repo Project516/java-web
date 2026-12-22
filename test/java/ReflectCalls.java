@@ -42,8 +42,10 @@ public class ReflectCalls {
 
     static int calls;
 
-    static void show(String what, java.util.concurrent.Callable<Object> c) {
-        for (int k = 0; k < 40; k++) {
+    static void show(String what, java.util.concurrent.Callable<Object> c) { show(what, 40, c); }
+
+    static void show(String what, int times, java.util.concurrent.Callable<Object> c) {
+        for (int k = 0; k < times; k++) {
             String line;
             try {
                 Object r = c.call();
@@ -52,10 +54,10 @@ public class ReflectCalls {
                 StringBuilder b = new StringBuilder(e.toString());
                 for (Throwable x = e.getCause(); x != null; x = x.getCause()) b.append(" / ").append(x);
                 Throwable last = e.getCause() == null ? e : e.getCause();
-                if (k == 0 || k == 39) for (StackTraceElement f : last.getStackTrace()) { if (f.getMethodName().contains("lambda")) break; b.append("\n    ").append(f); }
+                if (k == 0 || k == times - 1) for (StackTraceElement f : last.getStackTrace()) { if (f.getMethodName().contains("lambda")) break; b.append("\n    ").append(f); }
                 line = b.toString();
             }
-            if (k == 0 || k == 39) System.out.println(what + ": " + line);
+            if (k == 0 || k == times - 1) System.out.println(what + ": " + line);
             calls++;
         }
     }
@@ -134,7 +136,8 @@ public class ReflectCalls {
             show("setByte " + f.getName(), () -> { f.setByte(o, (byte) 11); return f.get(o); });
             show("setLong " + f.getName(), () -> { f.setLong(o, 12); return f.get(o); });
             show("setChar " + f.getName(), () -> { f.setChar(o, 'z'); return f.get(o); });
-            show("get null " + f.getName(), () -> f.get(null));
+            // few enough that HotSpot does not drop the stack trace
+            show("get null " + f.getName(), 2, () -> f.get(null));
             show("get wrong " + f.getName(), () -> f.get("x"));
             show("set wrong " + f.getName(), () -> { f.set("x", f.get(o)); return "set"; });
         }
