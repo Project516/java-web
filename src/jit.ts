@@ -646,6 +646,8 @@ interface Loop {
 interface LoopPlan {
   loops: Loop[];
   byHeader: Map<number, Loop>;
+  // back edges of loops that need not count every turn, with the loop's counter
+  counted: Map<number, number>;
   // the innermost loop whose body holds pc: its header is before pc, its last back edge at or after
   owner: (pc: number) => Loop | null;
   endingAt: Map<number, Loop[]>;
@@ -698,7 +700,75 @@ function planLoops(c: Uint8Array, a: Analysis): LoopPlan {
     if (list) list.push(l);
     else endingAt.set(l.e, [l]);
   }
-  return { loops, byHeader, owner, endingAt };
+  const counted = new Map<number, number>();
+  for (const l of loops) {
+    const i = countedBy(c, a, l);
+    if (i >= 0) counted.set(l.e, i);
+  }
+  return { loops, byHeader, owner, endingAt, counted };
+}
+
+// The local that l steps by one right before its only back edge, and changes
+// nowhere else, or -1. Such a loop passes a multiple of COUNT_STEP often
+// enough to spend its thread's slice only there, which leaves the engine a
+// loop without a store of its own. One with a call or a monitor counts every
+// turn, as another thread may be waiting for what it does.
+const COUNT_STEP = 64;
+function countedBy(c: Uint8Array, a: Analysis, l: Loop): number {
+  let last = -1, i = -1;
+  for (const pc of a.pcs) {
+    if (pc < l.h || pc >= l.e) continue;
+    const op = c[pc];
+    if ((op >= 0xb6 && op <= 0xba) || op === 0xc2 || op === 0xc3) return -1;
+    if (branchTargets(c, pc).includes(l.h)) return -1;
+    last = pc;
+  }
+  const step = last < 0 || c[last] !== 0x84 ? 0 : (c[last + 2] << 24) >> 24;
+  if (c[l.e] !== 0xa7 || (step !== 1 && step !== -1) || a.targets.has(l.e)) return -1;
+  i = c[last + 1];
+  for (const pc of a.pcs) if (pc >= l.h && pc < last && storesTo(c, pc, i)) return -1;
+  return i;
+}
+
+function storesTo(c: Uint8Array, pc: number, i: number): boolean {
+  const op = c[pc];
+  let at = -1, wide = false;
+  if (op >= 0x36 && op <= 0x3a) { at = c[pc + 1]; wide = op === 0x37 || op === 0x39; }
+  else if (op >= 0x3b && op <= 0x4e) { at = (op - 0x3b) % 4; wide = (op >= 0x3f && op <= 0x42) || (op >= 0x47 && op <= 0x4a); }
+  else if (op === 0x84) at = c[pc + 1];
+  else if (op === 0xc4) { at = u16(c, pc + 2); wide = true; }
+  return at === i || (wide && at + 1 === i);
+}
+
+// The JS that makes a local's value the one number type it holds for the whole
+// method, "|0" or "+", by local. A frame's values come from arrays, where the
+// engine cannot tell their type; without this it checks them on every turn of
+// a loop. Locals that hold references, longs or several types have none.
+function localTypes(m: JMethod, pcs: number[]): (string | undefined)[] {
+  const types: (string | undefined)[] = [];
+  const mixed = new Set<number>();
+  const use = (i: number, type: string | null) => {
+    if (type === null || (types[i] !== undefined && types[i] !== type)) mixed.add(i);
+    else types[i] = type;
+  };
+  const byKind = ["|0", null, "+", "+", null];
+  let slot = 0;
+  if (!m.isStatic) use(slot++, null);
+  for (const p of m.params) {
+    use(slot, "ZBCSI".includes(p[0]) ? "|0" : p[0] === "F" || p[0] === "D" ? "+" : null);
+    slot += isWide(p) ? 2 : 1;
+  }
+  const c = m.code!.code;
+  for (const pc of pcs) {
+    const wide = c[pc] === 0xc4, op = wide ? c[pc + 1] : c[pc], i = wide ? u16(c, pc + 2) : c[pc + 1];
+    if (op >= 0x15 && op <= 0x19) use(i, byKind[op - 0x15]);
+    else if (op >= 0x36 && op <= 0x3a) use(i, byKind[op - 0x36]);
+    else if (op >= 0x1a && op <= 0x2d) use((op - 0x1a) % 4, byKind[(op - 0x1a) >> 2]);
+    else if (op >= 0x3b && op <= 0x4e) use((op - 0x3b) % 4, byKind[(op - 0x3b) >> 2]);
+    else if (op === 0x84) use(i, "|0");
+  }
+  for (const i of mixed) types[i] = undefined;
+  return types;
 }
 
 interface RegionInfo {
@@ -916,7 +986,11 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
     if (i + 1 < a.pcs.length) resumes.add(a.pcs[i + 1]);
   });
   const entries = new Set([...a.targets, ...resumes]);
-  const mark = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)));
+  // The exits read every stack slot, so a value left in one would live, boxed,
+  // through each turn of a loop. A loop that starts on an empty stack drops them.
+  const drop = `${Array.from({ length: ns }, (_, i) => `${S(i)}=`).join("")}0;`;
+  const dropAt = (pc: number) => (a.depth.get(pc) === 0 ? drop : "");
+  const mark = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)), dropAt);
   for (const [pc, i] of marks) top.out[i] = mark(pc);
 
   const params = Array.from({ length: m.argSlots }, (_, i) => `a${i}`);
@@ -925,7 +999,10 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   // direct calls pass arguments as parameters and a frame without arrays
   out.push(`const W=rt.w64,W32=rt.w32;return (function ${fname}(t,f${params.map((p) => "," + p).join("")}){let L=f.locals,S=f.stack;const vm=t.vm,H=rt.hooks,np=rt.npe;`);
   out.push(`let pc=f.pc,tm,cf,r,a,v,ic,ifs=0,dpc=0,dsp=0,rp=0,x=0,xs=0,xe=null,${[...g.vars].join(",")};`);
-  out.push(`if(L===null){${params.map((p, i) => `${L(i)}=${p};`).join("")}}else{${Array.from({ length: nl }, (_, i) => `${L(i)}=L[${i}];`).join("")}${Array.from({ length: ns }, (_, i) => `${S(i)}=S[${i}];`).join("")}}`);
+  const types = plan.loops.length ? localTypes(m, a.pcs) : [];
+  const typed = (i: number, v: string) => `${L(i)}=${types[i] === "|0" ? `${v}|0` : types[i] === "+" ? `+${v}` : v};`;
+  const unset = types.map((type, i) => (type && i >= params.length ? `${L(i)}=0;` : "")).join("");
+  out.push(`if(L===null){${params.map((p, i) => typed(i, p)).join("")}${unset}}else{${Array.from({ length: nl }, (_, i) => typed(i, `L[${i}]`)).join("")}${Array.from({ length: ns }, (_, i) => `${S(i)}=S[${i}];`).join("")}}`);
   out.push(`X:{D:for(;;){try{switch(pc){`);
   out.push(...top.out);
   // a frame the interpreter left elsewhere steps to the next entry
@@ -947,7 +1024,7 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
 // outermost loop, which saves pc in rp.
 // Each loop starts with its own switch on rp, which breaks to the block that
 // ends at the resume pc, or at the header of the loop around it.
-function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resumes: Set<number>, handlers: Set<number>): (pc: number) => string {
+function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resumes: Set<number>, handlers: Set<number>, start: (header: number) => string): (pc: number) => string {
   // the block of l that ends at or around entry p
   const blockOf = (l: Loop, p: number) => {
     let o = plan.owner(p)!;
@@ -964,7 +1041,7 @@ function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resu
   const open = (l: Loop) => {
     // a resume pc in an inner loop leaves rp for that loop's own switch
     const cases = l.ent.map((p) => { const b = blockOf(l, p); return `case ${p}:${b === p ? "" : "rp=xs;"}break B${b};`; });
-    return `L${l.h}:for(;;){${[...blocks.get(l)!].sort((x, y) => y - x).map((b) => `B${b}:{`).join("")}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}`;
+    return `L${l.h}:for(;;){${[...blocks.get(l)!].sort((x, y) => y - x).map((b) => `B${b}:{`).join("")}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}${start(l.h)}`;
   };
   return (pc) => {
     const o = plan.owner(pc);
@@ -1123,7 +1200,9 @@ function insnCode(g: Gen, b: Body, pc: number) {
     // loops spend the thread's slice wherever they are on the stack, so a loop
     // calling others' loops still yields
     // a branch target is an entry already, and the frame resumes right there
-    if (target <= pc) return `{if(--t.slice<=0){x=${exitCode(target, b.a.depth.get(target)!, EXIT_SUSPEND)};break X;}${plan.byHeader.has(target) ? `continue L${target};` : `pc=${target};continue D;`}}`;
+    const counter = plan.counted.get(pc);
+    const spend = counter === undefined ? "--t.slice<=0" : `(${L(counter)}&${COUNT_STEP - 1})===0&&(t.slice-=${COUNT_STEP})<=0`;
+    if (target <= pc) return `{if(${spend}){x=${exitCode(target, b.a.depth.get(target)!, EXIT_SUSPEND)};break X;}${plan.byHeader.has(target) ? `continue L${target};` : `pc=${target};continue D;`}}`;
     return plan.owner(target) ? `break B${target};` : `{pc=${target};continue D;}`;
   };
   const idx2 = u16(c, pc + 1);
