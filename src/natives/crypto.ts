@@ -1,11 +1,10 @@
-// The methods HotSpot replaces with intrinsics for MD5 and SHA digests, AES blocks
-// and elliptic-curve field arithmetic. As bytecode they run on Java longs, which
-// are JS BigInts here, so a 64-bit step allocates; these do the same work on
-// numbers, or in far fewer BigInt steps.
+// The methods HotSpot replaces with intrinsics for MD5 and SHA digests. As
+// bytecode they run on Java longs, which are JS BigInts here, so a 64-bit step
+// allocates; these do the same work on numbers, or in far fewer BigInt steps.
 
-import type { FieldKey, JArray, JObject } from "../runtime.ts";
-import type { JThread } from "../thread.ts";
-import type { JVM } from "../jvm.ts";
+import type { JArray, JClass, JObject } from "../runtime.ts";
+import type { JThread, NativeGen } from "../thread.ts";
+import { field, word } from "./crypto-cipher.ts";
 import type { Natives } from "./util.ts";
 
 const MD5 = "sun/security/provider/MD5";
@@ -13,24 +12,9 @@ const SHA1 = "sun/security/provider/SHA";
 const SHA2 = "sun/security/provider/SHA2";
 const SHA5 = "sun/security/provider/SHA5";
 const SHA3 = "sun/security/provider/SHA3";
-const AES = "com/sun/crypto/provider/AESCrypt";
-const P256 = "sun/security/util/math/intpoly/MontgomeryIntegerPolynomialP256";
+const DIGEST = "sun/security/provider/DigestBase";
 
-// a digest field's slot in each VM
-const slots = new WeakMap<JVM, Map<string, FieldKey>>();
-function field(t: JThread, self: JObject, cls: string, name = "state"): any {
-  let m = slots.get(t.vm);
-  if (!m) slots.set(t.vm, (m = new Map()));
-  let slot = m.get(cls + name);
-  if (slot === undefined) m.set(cls + name, (slot = t.vm.keyOf(cls, name)));
-  return self[slot];
-}
-const state = (t: JThread, self: JObject, cls: string) => field(t, self, cls) as JArray;
-
-// big-endian 32-bit word of a byte array
-function word(b: Int8Array, p: number): number {
-  return (b[p] << 24) | ((b[p + 1] & 255) << 16) | ((b[p + 2] & 255) << 8) | (b[p + 3] & 255);
-}
+const state = (t: JThread, self: JObject, cls: string) => field(t, self, cls, "state") as JArray;
 
 // Scratch for one block, shared: a VM runs all its Java threads on one JS
 // thread and these natives never yield, so calls cannot interleave.
@@ -207,55 +191,123 @@ function sha512(s: BigInt64Array, b: Int8Array, ofs: number) {
 
 // ---- SHA-3: Keccak-f[1600] on 32-bit halves of the 25 lanes -----------------
 
-const KECCAK_RC = [
+// (high, low) of each round
+const KECCAK_RC = Int32Array.from([
   "0000000000000001", "0000000000008082", "800000000000808a", "8000000080008000", "000000000000808b", "0000000080000001",
   "8000000080008081", "8000000000008009", "000000000000008a", "0000000000000088", "0000000080008009", "000000008000000a",
   "000000008000808b", "800000000000008b", "8000000000008089", "8000000000008003", "8000000000008002", "8000000000000080",
   "000000000000800a", "800000008000000a", "8000000080008081", "8000000000008080", "0000000080000001", "8000000080008008",
-].map((x) => [parseInt(x.slice(0, 8), 16) | 0, parseInt(x.slice(8), 16) | 0]);
-// rotation of lane x + 5y, and the lane it moves to
-const KECCAK_ROT = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14];
-const KECCAK_TO = Array.from({ length: 25 }, (_, i) => Math.floor(i / 5) + 5 * ((2 * (i % 5) + 3 * Math.floor(i / 5)) % 5));
-const kc = new Int32Array(10), kb = new Int32Array(50);
+].flatMap((x) => [parseInt(x.slice(0, 8), 16) | 0, parseInt(x.slice(8), 16) | 0]));
 
 // a long[25] as little-endian int pairs: lane i is (s[2i], s[2i+1]) as (low, high)
 function lanes(a: BigInt64Array): Int32Array {
   return new Int32Array(a.buffer, a.byteOffset, 50);
 }
 
+// Lanes are kept in locals, lane x + 5y as the halves l and h of that index.
 function keccak(s: Int32Array) {
-  const c = kc, b = kb;
-  for (let round = 0; round < 24; round++) {
-    for (let x = 0; x < 5; x++) {
-      c[2 * x] = s[2 * x] ^ s[2 * x + 10] ^ s[2 * x + 20] ^ s[2 * x + 30] ^ s[2 * x + 40];
-      c[2 * x + 1] = s[2 * x + 1] ^ s[2 * x + 11] ^ s[2 * x + 21] ^ s[2 * x + 31] ^ s[2 * x + 41];
-    }
-    for (let x = 0; x < 5; x++) {
-      const p = 2 * ((x + 4) % 5), n = 2 * ((x + 1) % 5);
-      // C[x-1] ^ rotl(C[x+1], 1)
-      const dl = c[p] ^ ((c[n] << 1) | (c[n + 1] >>> 31)), dh = c[p + 1] ^ ((c[n + 1] << 1) | (c[n] >>> 31));
-      for (let y = 0; y < 25; y += 5) {
-        s[2 * (x + y)] ^= dl;
-        s[2 * (x + y) + 1] ^= dh;
-      }
-    }
-    for (let i = 0; i < 25; i++) {
-      const lo = s[2 * i], hi = s[2 * i + 1], r = KECCAK_ROT[i], to = 2 * KECCAK_TO[i];
-      if (r === 0) { b[to] = lo; b[to + 1] = hi; }
-      else if (r < 32) { b[to] = (lo << r) | (hi >>> (32 - r)); b[to + 1] = (hi << r) | (lo >>> (32 - r)); }
-      else if (r === 32) { b[to] = hi; b[to + 1] = lo; }
-      else { const q = r - 32; b[to] = (hi << q) | (lo >>> (32 - q)); b[to + 1] = (lo << q) | (hi >>> (32 - q)); }
-    }
-    for (let y = 0; y < 25; y += 5) {
-      for (let x = 0; x < 5; x++) {
-        const i = 2 * (x + y), j = 2 * ((x + 1) % 5 + y), k = 2 * ((x + 2) % 5 + y);
-        s[i] = b[i] ^ (~b[j] & b[k]);
-        s[i + 1] = b[i + 1] ^ (~b[j + 1] & b[k + 1]);
-      }
-    }
-    s[0] ^= KECCAK_RC[round][1];
-    s[1] ^= KECCAK_RC[round][0];
+  let l0 = s[0], h0 = s[1], l1 = s[2], h1 = s[3], l2 = s[4], h2 = s[5], l3 = s[6], h3 = s[7], l4 = s[8], h4 = s[9];
+  let l5 = s[10], h5 = s[11], l6 = s[12], h6 = s[13], l7 = s[14], h7 = s[15], l8 = s[16], h8 = s[17], l9 = s[18], h9 = s[19];
+  let l10 = s[20], h10 = s[21], l11 = s[22], h11 = s[23], l12 = s[24], h12 = s[25], l13 = s[26], h13 = s[27], l14 = s[28], h14 = s[29];
+  let l15 = s[30], h15 = s[31], l16 = s[32], h16 = s[33], l17 = s[34], h17 = s[35], l18 = s[36], h18 = s[37], l19 = s[38], h19 = s[39];
+  let l20 = s[40], h20 = s[41], l21 = s[42], h21 = s[43], l22 = s[44], h22 = s[45], l23 = s[46], h23 = s[47], l24 = s[48], h24 = s[49];
+  for (let round = 0; round < 48; round += 2) {
+    // theta: D[x] = C[x-1] ^ rotl(C[x+1], 1)
+    const cl0 = l0 ^ l5 ^ l10 ^ l15 ^ l20, ch0 = h0 ^ h5 ^ h10 ^ h15 ^ h20;
+    const cl1 = l1 ^ l6 ^ l11 ^ l16 ^ l21, ch1 = h1 ^ h6 ^ h11 ^ h16 ^ h21;
+    const cl2 = l2 ^ l7 ^ l12 ^ l17 ^ l22, ch2 = h2 ^ h7 ^ h12 ^ h17 ^ h22;
+    const cl3 = l3 ^ l8 ^ l13 ^ l18 ^ l23, ch3 = h3 ^ h8 ^ h13 ^ h18 ^ h23;
+    const cl4 = l4 ^ l9 ^ l14 ^ l19 ^ l24, ch4 = h4 ^ h9 ^ h14 ^ h19 ^ h24;
+    const dl0 = cl4 ^ ((cl1 << 1) | (ch1 >>> 31)), dh0 = ch4 ^ ((ch1 << 1) | (cl1 >>> 31));
+    const dl1 = cl0 ^ ((cl2 << 1) | (ch2 >>> 31)), dh1 = ch0 ^ ((ch2 << 1) | (cl2 >>> 31));
+    const dl2 = cl1 ^ ((cl3 << 1) | (ch3 >>> 31)), dh2 = ch1 ^ ((ch3 << 1) | (cl3 >>> 31));
+    const dl3 = cl2 ^ ((cl4 << 1) | (ch4 >>> 31)), dh3 = ch2 ^ ((ch4 << 1) | (cl4 >>> 31));
+    const dl4 = cl3 ^ ((cl0 << 1) | (ch0 >>> 31)), dh4 = ch3 ^ ((ch0 << 1) | (cl0 >>> 31));
+    // rho and pi
+    const a0 = l0 ^ dl0, z0 = h0 ^ dh0;
+    const bl0 = a0, bh0 = z0;
+    const a1 = l1 ^ dl1, z1 = h1 ^ dh1;
+    const bl10 = (a1 << 1) | (z1 >>> 31), bh10 = (z1 << 1) | (a1 >>> 31);
+    const a2 = l2 ^ dl2, z2 = h2 ^ dh2;
+    const bl20 = (z2 << 30) | (a2 >>> 2), bh20 = (a2 << 30) | (z2 >>> 2);
+    const a3 = l3 ^ dl3, z3 = h3 ^ dh3;
+    const bl5 = (a3 << 28) | (z3 >>> 4), bh5 = (z3 << 28) | (a3 >>> 4);
+    const a4 = l4 ^ dl4, z4 = h4 ^ dh4;
+    const bl15 = (a4 << 27) | (z4 >>> 5), bh15 = (z4 << 27) | (a4 >>> 5);
+    const a5 = l5 ^ dl0, z5 = h5 ^ dh0;
+    const bl16 = (z5 << 4) | (a5 >>> 28), bh16 = (a5 << 4) | (z5 >>> 28);
+    const a6 = l6 ^ dl1, z6 = h6 ^ dh1;
+    const bl1 = (z6 << 12) | (a6 >>> 20), bh1 = (a6 << 12) | (z6 >>> 20);
+    const a7 = l7 ^ dl2, z7 = h7 ^ dh2;
+    const bl11 = (a7 << 6) | (z7 >>> 26), bh11 = (z7 << 6) | (a7 >>> 26);
+    const a8 = l8 ^ dl3, z8 = h8 ^ dh3;
+    const bl21 = (z8 << 23) | (a8 >>> 9), bh21 = (a8 << 23) | (z8 >>> 9);
+    const a9 = l9 ^ dl4, z9 = h9 ^ dh4;
+    const bl6 = (a9 << 20) | (z9 >>> 12), bh6 = (z9 << 20) | (a9 >>> 12);
+    const a10 = l10 ^ dl0, z10 = h10 ^ dh0;
+    const bl7 = (a10 << 3) | (z10 >>> 29), bh7 = (z10 << 3) | (a10 >>> 29);
+    const a11 = l11 ^ dl1, z11 = h11 ^ dh1;
+    const bl17 = (a11 << 10) | (z11 >>> 22), bh17 = (z11 << 10) | (a11 >>> 22);
+    const a12 = l12 ^ dl2, z12 = h12 ^ dh2;
+    const bl2 = (z12 << 11) | (a12 >>> 21), bh2 = (a12 << 11) | (z12 >>> 21);
+    const a13 = l13 ^ dl3, z13 = h13 ^ dh3;
+    const bl12 = (a13 << 25) | (z13 >>> 7), bh12 = (z13 << 25) | (a13 >>> 7);
+    const a14 = l14 ^ dl4, z14 = h14 ^ dh4;
+    const bl22 = (z14 << 7) | (a14 >>> 25), bh22 = (a14 << 7) | (z14 >>> 25);
+    const a15 = l15 ^ dl0, z15 = h15 ^ dh0;
+    const bl23 = (z15 << 9) | (a15 >>> 23), bh23 = (a15 << 9) | (z15 >>> 23);
+    const a16 = l16 ^ dl1, z16 = h16 ^ dh1;
+    const bl8 = (z16 << 13) | (a16 >>> 19), bh8 = (a16 << 13) | (z16 >>> 19);
+    const a17 = l17 ^ dl2, z17 = h17 ^ dh2;
+    const bl18 = (a17 << 15) | (z17 >>> 17), bh18 = (z17 << 15) | (a17 >>> 17);
+    const a18 = l18 ^ dl3, z18 = h18 ^ dh3;
+    const bl3 = (a18 << 21) | (z18 >>> 11), bh3 = (z18 << 21) | (a18 >>> 11);
+    const a19 = l19 ^ dl4, z19 = h19 ^ dh4;
+    const bl13 = (a19 << 8) | (z19 >>> 24), bh13 = (z19 << 8) | (a19 >>> 24);
+    const a20 = l20 ^ dl0, z20 = h20 ^ dh0;
+    const bl14 = (a20 << 18) | (z20 >>> 14), bh14 = (z20 << 18) | (a20 >>> 14);
+    const a21 = l21 ^ dl1, z21 = h21 ^ dh1;
+    const bl24 = (a21 << 2) | (z21 >>> 30), bh24 = (z21 << 2) | (a21 >>> 30);
+    const a22 = l22 ^ dl2, z22 = h22 ^ dh2;
+    const bl9 = (z22 << 29) | (a22 >>> 3), bh9 = (a22 << 29) | (z22 >>> 3);
+    const a23 = l23 ^ dl3, z23 = h23 ^ dh3;
+    const bl19 = (z23 << 24) | (a23 >>> 8), bh19 = (a23 << 24) | (z23 >>> 8);
+    const a24 = l24 ^ dl4, z24 = h24 ^ dh4;
+    const bl4 = (a24 << 14) | (z24 >>> 18), bh4 = (z24 << 14) | (a24 >>> 18);
+    // chi, then iota
+    l0 = bl0 ^ (~bl1 & bl2); h0 = bh0 ^ (~bh1 & bh2);
+    l1 = bl1 ^ (~bl2 & bl3); h1 = bh1 ^ (~bh2 & bh3);
+    l2 = bl2 ^ (~bl3 & bl4); h2 = bh2 ^ (~bh3 & bh4);
+    l3 = bl3 ^ (~bl4 & bl0); h3 = bh3 ^ (~bh4 & bh0);
+    l4 = bl4 ^ (~bl0 & bl1); h4 = bh4 ^ (~bh0 & bh1);
+    l5 = bl5 ^ (~bl6 & bl7); h5 = bh5 ^ (~bh6 & bh7);
+    l6 = bl6 ^ (~bl7 & bl8); h6 = bh6 ^ (~bh7 & bh8);
+    l7 = bl7 ^ (~bl8 & bl9); h7 = bh7 ^ (~bh8 & bh9);
+    l8 = bl8 ^ (~bl9 & bl5); h8 = bh8 ^ (~bh9 & bh5);
+    l9 = bl9 ^ (~bl5 & bl6); h9 = bh9 ^ (~bh5 & bh6);
+    l10 = bl10 ^ (~bl11 & bl12); h10 = bh10 ^ (~bh11 & bh12);
+    l11 = bl11 ^ (~bl12 & bl13); h11 = bh11 ^ (~bh12 & bh13);
+    l12 = bl12 ^ (~bl13 & bl14); h12 = bh12 ^ (~bh13 & bh14);
+    l13 = bl13 ^ (~bl14 & bl10); h13 = bh13 ^ (~bh14 & bh10);
+    l14 = bl14 ^ (~bl10 & bl11); h14 = bh14 ^ (~bh10 & bh11);
+    l15 = bl15 ^ (~bl16 & bl17); h15 = bh15 ^ (~bh16 & bh17);
+    l16 = bl16 ^ (~bl17 & bl18); h16 = bh16 ^ (~bh17 & bh18);
+    l17 = bl17 ^ (~bl18 & bl19); h17 = bh17 ^ (~bh18 & bh19);
+    l18 = bl18 ^ (~bl19 & bl15); h18 = bh18 ^ (~bh19 & bh15);
+    l19 = bl19 ^ (~bl15 & bl16); h19 = bh19 ^ (~bh15 & bh16);
+    l20 = bl20 ^ (~bl21 & bl22); h20 = bh20 ^ (~bh21 & bh22);
+    l21 = bl21 ^ (~bl22 & bl23); h21 = bh21 ^ (~bh22 & bh23);
+    l22 = bl22 ^ (~bl23 & bl24); h22 = bh22 ^ (~bh23 & bh24);
+    l23 = bl23 ^ (~bl24 & bl20); h23 = bh23 ^ (~bh24 & bh20);
+    l24 = bl24 ^ (~bl20 & bl21); h24 = bh24 ^ (~bh20 & bh21);
+    l0 ^= KECCAK_RC[round + 1];
+    h0 ^= KECCAK_RC[round];
   }
+  s[0] = l0; s[1] = h0; s[2] = l1; s[3] = h1; s[4] = l2; s[5] = h2; s[6] = l3; s[7] = h3; s[8] = l4; s[9] = h4;
+  s[10] = l5; s[11] = h5; s[12] = l6; s[13] = h6; s[14] = l7; s[15] = h7; s[16] = l8; s[17] = h8; s[18] = l9; s[19] = h9;
+  s[20] = l10; s[21] = h10; s[22] = l11; s[23] = h11; s[24] = l12; s[25] = h12; s[26] = l13; s[27] = h13; s[28] = l14; s[29] = h14;
+  s[30] = l15; s[31] = h15; s[32] = l16; s[33] = h16; s[34] = l17; s[35] = h17; s[36] = l18; s[37] = h18; s[38] = l19; s[39] = h19;
+  s[40] = l20; s[41] = h20; s[42] = l21; s[43] = h21; s[44] = l22; s[45] = h22; s[46] = l23; s[47] = h23; s[48] = l24; s[49] = h24;
 }
 
 // SHA3.implCompress0: XORs a block into the state, little-endian, then permutes
@@ -266,129 +318,53 @@ function sha3(s: Int32Array, block: number, b: Int8Array, ofs: number) {
   keccak(s);
 }
 
-// AESCrypt's round tables and the slots of its key schedule fields
-interface Aes { T1: Int32Array; T2: Int32Array; T3: Int32Array; T4: Int32Array; S: Int8Array; K: FieldKey; limit: FieldKey }
-const aesTables = new WeakMap<JVM, Aes>();
-function aes(t: JThread, self: JObject): Aes {
-  let a = aesTables.get(t.vm);
-  if (!a) {
-    const vm = t.vm, c = self.cls;
-    const table = (name: string) => (vm.getStatic(c, name) as JArray).a as any;
-    a = {
-      T1: table("T1"), T2: table("T2"), T3: table("T3"), T4: table("T4"), S: table("S"),
-      K: vm.keyOf(AES, "K"), limit: vm.keyOf(AES, "limit"),
-    };
-    aesTables.set(vm, a);
+// Each digest's compression function over one block of buf.
+type Compress = (t: JThread, self: JObject, buf: Int8Array, ofs: number) => void;
+const COMPRESS: Record<string, Compress> = {
+  [MD5]: (t, self, buf, ofs) => md5(state(t, self, MD5).a as Int32Array, buf, ofs),
+  [SHA1]: (t, self, buf, ofs) => sha1(state(t, self, SHA1).a as Int32Array, buf, ofs),
+  [SHA2]: (t, self, buf, ofs) => sha256(state(t, self, SHA2).a as Int32Array, buf, ofs),
+  [SHA5]: (t, self, buf, ofs) => sha512(state(t, self, SHA5).a as BigInt64Array, buf, ofs),
+  [SHA3]: (t, self, buf, ofs) =>
+    sha3(lanes(state(t, self, SHA3).a as BigInt64Array), field(t, self, DIGEST, "blockSize") as number, buf, ofs),
+};
+
+// the compression of a digest's class, or of the one it extends
+const compressors = new WeakMap<JClass, Compress | null>();
+function compressorOf(cls: JClass): Compress | null {
+  let f = compressors.get(cls);
+  if (f === undefined) {
+    f = null;
+    for (let c: JClass | null = cls; c && !f; c = c.superclass) f = COMPRESS[c.name] ?? null;
+    compressors.set(cls, f);
   }
-  return a;
+  return f;
 }
 
-// the last round's four output bytes for one column
-function aesLast(out: Int8Array, o: number, S: Int8Array, a: number, b: number, c: number, d: number, k: number) {
-  out[o] = S[a >>> 24] ^ (k >>> 24);
-  out[o + 1] = S[(b >>> 16) & 255] ^ (k >>> 16);
-  out[o + 2] = S[(c >>> 8) & 255] ^ (k >>> 8);
-  out[o + 3] = S[d & 255] ^ k;
-}
-
-// AESCrypt.implEncryptBlock. Like HotSpot's intrinsic it does no bounds checks:
-// its callers (FeedbackCipher.encrypt and the modes) make them.
-function aesEncrypt(t: JThread, self: JObject, inp: Int8Array, i: number, out: Int8Array, o: number) {
-  const { T1, T2, T3, T4, S, K: kSlot, limit: limitSlot } = aes(t, self);
-  const K = (self[kSlot] as JArray).a as Int32Array, limit = self[limitSlot] as number;
-  let t0 = word(inp, i) ^ K[0], t1 = word(inp, i + 4) ^ K[1], t2 = word(inp, i + 8) ^ K[2], t3 = word(inp, i + 12) ^ K[3];
-  let k = 4;
-  while (k < limit) {
-    const a0 = T1[t0 >>> 24] ^ T2[(t1 >>> 16) & 255] ^ T3[(t2 >>> 8) & 255] ^ T4[t3 & 255] ^ K[k];
-    const a1 = T1[t1 >>> 24] ^ T2[(t2 >>> 16) & 255] ^ T3[(t3 >>> 8) & 255] ^ T4[t0 & 255] ^ K[k + 1];
-    const a2 = T1[t2 >>> 24] ^ T2[(t3 >>> 16) & 255] ^ T3[(t0 >>> 8) & 255] ^ T4[t1 & 255] ^ K[k + 2];
-    t3 = T1[t3 >>> 24] ^ T2[(t0 >>> 16) & 255] ^ T3[(t1 >>> 8) & 255] ^ T4[t2 & 255] ^ K[k + 3];
-    t0 = a0; t1 = a1; t2 = a2;
-    k += 4;
-  }
-  aesLast(out, o, S, t0, t1, t2, t3, K[k]);
-  aesLast(out, o + 4, S, t1, t2, t3, t0, K[k + 1]);
-  aesLast(out, o + 8, S, t2, t3, t0, t1, K[k + 2]);
-  aesLast(out, o + 12, S, t3, t0, t1, t2, K[k + 3]);
-}
-
-// MontgomeryIntegerPolynomialP256.mult: r = a * b * 2^-260 mod p over five
-// 52-bit limbs, step for step as the Java code, whose limbs are below 2^52
-// (HotSpot's x64 intrinsic reads only those bits too). Every value stays
-// below 2^63 until the final subtraction, so exact BigInt steps give its
-// 64-bit results without wrapping.
-const LIMB = 0xfffffffffffffn;
-const P256_MOD = [0xfffffffffffffn, 0xfffffffffffn, 0n, 0x1000000000n, 0xffffffff0000n];
-const d = [0n, 0n, 0n, 0n, 0n], dd = [0n, 0n, 0n, 0n, 0n], c = Array<bigint>(9).fill(0n);
-
-function p256Mult(av: BigInt64Array, bv: BigInt64Array, r: BigInt64Array) {
-  const a0 = av[0] & LIMB, a1 = av[1] & LIMB, a2 = av[2] & LIMB, a3 = av[3] & LIMB, a4 = av[4] & LIMB;
-  const b = [bv[0] & LIMB, bv[1] & LIMB, bv[2] & LIMB, bv[3] & LIMB, bv[4] & LIMB];
-  const a = [a0, a1, a2, a3, a4];
-  for (let i = 0; i < 5; i++) {
-    for (let j = 0; j < 5; j++) {
-      const p = a[i] * b[j];
-      d[j] = p & LIMB;
-      dd[j] = p >> 52n;
-    }
-    // row i reduces out column i: add it, then the multiple of p that clears it
-    if (i > 0) d[0] += c[i];
-    const n = d[0] & LIMB;
-    for (let j = 0; j < 5; j++) {
-      const q = n * P256_MOD[j];
-      dd[j] += q >> 52n;
-      d[j] += q & LIMB;
-    }
-    if (i < 4) {
-      c[i + 1] = (i === 0 ? 0n : c[i + 1]) + d[1] + dd[0] + (d[0] >> 52n);
-      for (let j = 2; j < 5; j++) c[i + j] = (i === 0 ? 0n : c[i + j]) + d[j] + dd[j - 1];
-      c[i + 5] = dd[4];
-    }
-  }
-  // the last row carries through
-  let c5 = c[5] + d[1] + dd[0] + (d[0] >> 52n);
-  let c6 = c[6] + d[2] + dd[1] + (c5 >> 52n);
-  let c7 = c[7] + d[3] + dd[2] + (c6 >> 52n);
-  let c8 = c[8] + d[4] + dd[3] + (c7 >> 52n);
-  const c9 = dd[4] + (c8 >> 52n);
-  c5 &= LIMB; c6 &= LIMB; c7 &= LIMB; c8 &= LIMB;
-  // subtract p once; keep the difference unless it went negative
-  let c0 = c5 - P256_MOD[0];
-  let c1 = c6 - P256_MOD[1] + (c0 >> 52n);
-  c0 &= LIMB;
-  let c2 = c7 - P256_MOD[2] + (c1 >> 52n);
-  c1 &= LIMB;
-  let c3 = c8 - P256_MOD[3] + (c2 >> 52n);
-  c2 &= LIMB;
-  const c4 = c9 - P256_MOD[4] + (c3 >> 52n);
-  c3 &= LIMB;
-  if (c4 < 0n) {
-    r[0] = c5; r[1] = c6; r[2] = c7; r[3] = c8; r[4] = c9;
-  } else {
-    r[0] = c0; r[1] = c1; r[2] = c2; r[3] = c3; r[4] = c4;
-  }
+// DigestBase.implCompressMultiBlock0 for the digests with no native compression
+function* compressEach(t: JThread, self: JObject, buf: JArray, ofs: number, limit: number, size: number): NativeGen {
+  for (; ofs <= limit; ofs += size) yield t.callVirtual(self, "implCompress", "([BI)V", buf, ofs);
+  return ofs;
 }
 
 export const intrinsics: Natives = {
   "java/lang/Math.multiplyHigh(JJ)J": (_t, [x, y]) => ((x as bigint) * (y as bigint)) >> 64n,
   "java/lang/Math.unsignedMultiplyHigh(JJ)J": (_t, [x, y]) =>
     BigInt.asIntN(64, (BigInt.asUintN(64, x as bigint) * BigInt.asUintN(64, y as bigint)) >> 64n),
-  [`${P256}.mult([J[J[J)V`]: (_t, [, a, b, r]) =>
-    p256Mult((a as JArray).a as BigInt64Array, (b as JArray).a as BigInt64Array, (r as JArray).a as BigInt64Array),
-
-  [`${AES}.implEncryptBlock([BI[BI)V`]: (t, [self, inp, i, out, o]) =>
-    aesEncrypt(t, self, (inp as JArray).a as Int8Array, i, (out as JArray).a as Int8Array, o),
-
-  [`${MD5}.implCompress0([BI)V`]: (t, [self, buf, ofs]) =>
-    md5(state(t, self, MD5).a as Int32Array, (buf as JArray).a as Int8Array, ofs),
-  [`${SHA1}.implCompress0([BI)V`]: (t, [self, buf, ofs]) =>
-    sha1(state(t, self, SHA1).a as Int32Array, (buf as JArray).a as Int8Array, ofs),
-  [`${SHA2}.implCompress0([BI)V`]: (t, [self, buf, ofs]) =>
-    sha256(state(t, self, SHA2).a as Int32Array, (buf as JArray).a as Int8Array, ofs),
-  [`${SHA5}.implCompress0([BI)V`]: (t, [self, buf, ofs]) =>
-    sha512(state(t, self, SHA5).a as BigInt64Array, (buf as JArray).a as Int8Array, ofs),
-  [`${SHA3}.implCompress0([BI)V`]: (t, [self, buf, ofs]) =>
-    sha3(lanes(state(t, self, SHA3).a as BigInt64Array), field(t, self, "sun/security/provider/DigestBase", "blockSize") as number, (buf as JArray).a as Int8Array, ofs),
+  ...Object.fromEntries(Object.entries(COMPRESS).map(([cls, compress]) => [
+    `${cls}.implCompress0([BI)V`,
+    (t: JThread, [self, buf, ofs]: any[]) => compress(t, self, (buf as JArray).a as Int8Array, ofs),
+  ])),
+  [`${DIGEST}.implCompressMultiBlock0([BII)I`]: (t, [self, buf, ofs, limit]) => {
+    const size = field(t, self, DIGEST, "blockSize") as number;
+    const compress = compressorOf((self as JObject).cls);
+    if (!compress) return compressEach(t, self, buf, ofs, limit, size);
+    const data = (buf as JArray).a as Int8Array;
+    for (; ofs <= limit; ofs += size) compress(t, self, data, ofs);
+    return ofs;
+  },
+  // not a HotSpot intrinsic: SHAKE output calls it for every block it squeezes
+  [`${SHA3}.keccak([J)V`]: (_t, [a]) => keccak(lanes((a as JArray).a as BigInt64Array)),
   [`${SHA3}Parallel.doubleKeccak([J[J)I`]: (_t, [a, b]) => {
     keccak(lanes((a as JArray).a as BigInt64Array));
     keccak(lanes((b as JArray).a as BigInt64Array));

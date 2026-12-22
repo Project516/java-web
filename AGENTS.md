@@ -110,8 +110,8 @@ Most code changes need no doc change. Agents can read the code.
   and boot. `src/indy.ts`: invokedynamic and method handles.
 - `src/natives/`: JS implementations of JDK native methods and intrinsics, by
   package. `java2d*.ts` port libawt's Java2D loops and must match HotSpot's
-  pixels; `font*.ts` are the font natives over one TrueType font; `crypto.ts`
-  has the methods HotSpot replaces with intrinsics.
+  pixels; `font*.ts` are the font natives over one TrueType font; `crypto*.ts`
+  and `base64.ts` have the digest, cipher and field arithmetic methods.
 - `src/fs.ts`, `src/jimage.ts`, `src/image.ts`: the VFS and the JDK image.
   `src/sockets.ts`, `src/net-node.ts`, `src/http-proxy.ts`: sockets, host
   networking under Node, and the browser's HTTP proxy over `fetch`.

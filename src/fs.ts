@@ -472,13 +472,28 @@ export class VFS {
     return true;
   }
 
+  // whether paths can go through this one: a directory, or a link that may lead to one
+  holdsPaths(path: string): boolean {
+    const st = this.lstat(path);
+    return !!st && (st.dir || st.link !== undefined);
+  }
+
   rename(from: string, to: string): boolean {
     const a = this.resolve(from), b = this.resolve(to);
-    if (!a || !b || a[0] !== b[0] || !a[0].writable || !a[0].rename?.(a[1], b[1])) return false;
+    if (!a || !b || a[0] !== b[0] || !a[0].writable) return false;
+    const tree = this.setTimes.size > 0 && this.holdsPaths(from);
+    if (!a[0].rename?.(a[1], b[1])) return false;
     this.changed(from, "delete");
     this.changed(to, "create");
     // set times move with the files, which keep their times
     const src = normalize(from), dst = normalize(to);
+    if (!tree) {
+      const set = this.setTimes.get(src);
+      this.setTimes.delete(src);
+      if (set) this.setTimes.set(dst, set);
+      else this.setTimes.delete(dst);
+      return true;
+    }
     const under = (p: string, root: string) => p === root || p.startsWith(root + "/");
     const moved = [...this.setTimes].filter(([p]) => under(p, src));
     for (const p of [...this.setTimes.keys()]) if (under(p, src) || under(p, dst)) this.setTimes.delete(p);
@@ -654,12 +669,23 @@ export class MemoryBackend implements Backend {
 
   rename(from: string, to: string) {
     const f = this.files.get(from);
-    if (!f || this.dirs.has(to) || !this.dirs.has(parentOf(to))) return false;
+    if (!f) return this.renameDir(from, to);
+    if (this.dirs.has(to) || !this.dirs.has(parentOf(to))) return false;
     this.files.delete(from);
     this.dirs.get(parentOf(from))!.delete(nameOf(from));
     this.changed(from, null);
     this.setFile(to, f);
     return true;
+  }
+
+  // as rename(2): the target may be an empty directory, and not in the one renamed
+  private renameDir(from: string, to: string): boolean {
+    if (from === to) return this.dirs.has(from);
+    if (from === "/" || !this.dirs.has(from) || this.files.has(to) || !this.dirs.has(parentOf(to)) || to.startsWith(from + "/")) return false;
+    if (this.dirs.has(to) && !this.remove(to)) return false;
+    this.addDir(to);
+    for (const name of this.list(from)!) this.rename(`${from}/${name}`, `${to}/${name}`);
+    return this.remove(from);
   }
 
   // directories keep no time

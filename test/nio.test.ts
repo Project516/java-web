@@ -137,7 +137,8 @@ test("an open host file keeps its inode when its path is deleted and recreated",
     const f = fileOf(t, fd);
     let replacement = -1;
     try {
-      assert.ok(f.contents.pin);
+      // its handle keeps the inode, as the pin of a file held in memory does
+      assert.ok(f.contents.host);
       const original = fs.stat("/file")!.ino;
       assert.equal(removePath(t, "/file"), true);
       replacement = openFile(t, "/file", true, false, false);
@@ -147,7 +148,7 @@ test("an open host file keeps its inode when its path is deleted and recreated",
       if (replacement >= 0) closeFd(t, replacement);
       closeFd(t, fd);
     }
-    assert.equal(f.contents.pin, undefined);
+    assert.equal(f.contents.host, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

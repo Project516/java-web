@@ -64,7 +64,8 @@ const affects: [string, string[]][] = [
   ["src/process-node.ts", processTests],
   ["src/natives/java2d*.ts", awtTests],
   ["src/natives/font*.ts", awtTests],
-  ["src/natives/crypto.ts", cryptoTests],
+  ["src/natives/crypto*.ts", cryptoTests],
+  ["src/natives/base64.ts", ["java/util/Base64", ...cryptoTests]],
   ["src/natives/management.ts", managementTests],
 ];
 const patterns = affects.map(([file, dirs]) =>

@@ -47,6 +47,8 @@ export async function persist(backend: MemoryBackend): Promise<void> {
     const store = db.transaction(STORE, "readwrite").objectStore(STORE);
     for (const [path, entry] of pending) {
       if (entry === null) store.delete(path);
+      // a view is stored with its whole buffer, spare room included
+      else if (entry !== "dir" && entry.data.length < entry.data.buffer.byteLength) store.put({ ...entry, data: entry.data.slice() }, path);
       else store.put(entry, path);
     }
     pending.clear();
