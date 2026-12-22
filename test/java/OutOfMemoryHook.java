@@ -1,3 +1,4 @@
+// throws: OutOfMemoryError
 // java: -XX:OnOutOfMemoryError=echo
 public class OutOfMemoryHook {
     public static void main(String[] args) {

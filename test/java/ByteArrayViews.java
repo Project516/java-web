@@ -35,7 +35,7 @@ public class ByteArrayViews {
     }
     System.out.println(sum);
 
-    byte[] b = new byte[64];
+    byte[] b = new byte[72];
     for (int off = 0; off < 40; off++) {
       SHORT_LE.set(b, off, (short) (0x8001 + off * 257));
       SHORT_BE.set(b, off + 2, (short) (0xfe02 - off));

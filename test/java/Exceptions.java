@@ -1,3 +1,4 @@
+// throws: IllegalArgumentException
 import java.util.*;
 
 public class Exceptions {
