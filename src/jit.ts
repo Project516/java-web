@@ -158,7 +158,11 @@ const f32 = new Float32Array(1), i32 = new Int32Array(f32.buffer);
 // Compiled code converts between int, long and double through this cell:
 // V8 keeps those steps in registers, where BigInt(i) and Number(l) allocate.
 const w64 = new BigInt64Array(1), w32 = new Int32Array(w64.buffer);
-// the low half of the cell: index 0 on little-endian hosts
+// A long that lives through the turns of a loop is allocated on each turn, as
+// V8 boxes a BigInt that a loop carries. Loops that call nothing keep the longs
+// they store in these cells, by local, and copy them back on each way out.
+const c64 = new BigInt64Array(256);
+// the low half of w64: index 0 on little-endian hosts
 const HI = new Uint8Array(new Uint16Array([1]).buffer)[0], LO = 1 - HI;
 const i2l = (a: string) => `(W32[${LO}]=${a},W32[${HI}]=W32[${LO}]>>31,W[0])`;
 const l2i = (a: string) => `(W[0]=${a},W32[${LO}])`;
@@ -443,7 +447,7 @@ const runtime = {
     return runtime.slowCall(t, tm, native, xp, xi);
   },
   longToFloat,
-  w64, w32,
+  w64, w32, c64,
   npe: npeAt,
   arr(o: JArray | null, i: number, pc?: number): any {
     if (o === null) throw at(new PendingThrow("java/lang/NullPointerException"), pc);
@@ -808,21 +812,22 @@ function storesTo(c: Uint8Array, pc: number, i: number): boolean {
 }
 
 // The JS that makes a local's value the one number type it holds for the whole
-// method, "|0" or "+", by local. A frame's values come from arrays, where the
-// engine cannot tell their type; without this it checks them on every turn of
-// a loop. Locals that hold references, longs or several types have none.
-function localTypes(m: JMethod, pcs: number[]): (string | undefined)[] {
+// method, "|0" or "+", by local, or "n" for a long in cells. A frame's values
+// come from arrays, where the engine cannot tell their type; without this it
+// checks them on every turn of a loop. Locals that hold references, other
+// longs or several types have none.
+function localTypes(m: JMethod, pcs: number[], cells: Set<number>): (string | undefined)[] {
   const types: (string | undefined)[] = [];
   const mixed = new Set<number>();
   const use = (i: number, type: string | null) => {
     if (type === null || (types[i] !== undefined && types[i] !== type)) mixed.add(i);
     else types[i] = type;
   };
-  const byKind = ["|0", null, "+", "+", null];
+  const byKind = ["|0", "n", "+", "+", null];
   let slot = 0;
   if (!m.isStatic) use(slot++, null);
   for (const p of m.params) {
-    use(slot, "ZBCSI".includes(p[0]) ? "|0" : p[0] === "F" || p[0] === "D" ? "+" : null);
+    use(slot, "ZBCSI".includes(p[0]) ? "|0" : p[0] === "F" || p[0] === "D" ? "+" : p[0] === "J" ? "n" : null);
     slot += isWide(p) ? 2 : 1;
   }
   const c = m.code!.code;
@@ -834,7 +839,7 @@ function localTypes(m: JMethod, pcs: number[]): (string | undefined)[] {
     else if (op >= 0x3b && op <= 0x4e) use((op - 0x3b) % 4, byKind[(op - 0x3b) >> 2]);
     else if (op === 0x84) use(i, "|0");
   }
-  for (const i of mixed) types[i] = undefined;
+  for (let i = 0; i < types.length; i++) if (mixed.has(i) || (types[i] === "n" && !cells.has(i))) types[i] = undefined;
   return types;
 }
 
@@ -961,6 +966,10 @@ function exitCode(pc: number, sp: number, kind: number): number {
 
 // State of one compilation.
 interface Gen {
+  // the innermost loop around the instruction being emitted, in a method with loops that carry longs
+  loop: Loop | null;
+  // the text to leave the loops around the instruction with, on a jump to target
+  leave: (target: number) => string;
   t: JThread;
   K: (v: any) => string;
   vars: Set<string>;
@@ -993,7 +1002,7 @@ function generate(t: JThread, m: JMethod): { src: string; consts: any[] } {
   }
 }
 
-function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
+function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; consts: any[] } {
   const code = m.code!;
   const a = analyze(m);
   const consts: any[] = [];
@@ -1008,10 +1017,34 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
     return `K[${i}]`;
   };
   const nl = code.maxLocals, ns = code.maxStack + 2;
-  const L = (i: number) => `l${i}`;
+  // the long locals each loop stores, for loops that carry one: that read it before they store it
+  const stored = new Map<Loop, Set<number>>();
+  const plan = planLoops(code.code, a);
+  for (const l of useCells ? plan.loops : []) {
+    const c = code.code, list = new Set<number>(), read = new Set<number>();
+    let carries = false;
+    for (const pc of a.pcs) {
+      if (pc < l.h || pc > l.e) continue;
+      const op = c[pc];
+      if (op === 0x16) read.add(c[pc + 1]);
+      else if (op >= 0x1e && op <= 0x21) read.add(op - 0x1e);
+      const i = op === 0x37 ? c[pc + 1] : op >= 0x3f && op <= 0x42 ? op - 0x3f : -1;
+      if (i < 0) continue;
+      if (read.has(i) && !list.has(i)) carries = true;
+      list.add(i);
+    }
+    if (carries) stored.set(l, list);
+  }
+  const types = plan.loops.length ? localTypes(m, a.pcs, new Set([...stored.values()].flatMap((list) => [...list]))) : [];
+  for (const list of stored.values()) for (const i of list) if (types[i] !== "n") list.delete(i);
+  // Which loops keep cells is known once their code is: until then a use of a
+  // long is a mark of the innermost loop around it.
+  const L = (i: number) => (g.loop !== null && types[i] === "n" ? `§V${g.loop.h},${i}§` : `l${i}`);
+  const leave = (target: number) => (g.loop !== null ? `§J${g.loop.h},${target}§` : "");
+  const calling = new Set<Loop>();
   const S = (i: number) => `s${i}`;
   const alloc = `if(L===null){L=f.locals=new Array(${nl});S=f.stack=new Array(${ns});}`;
-  const spillLocals = () => alloc + Array.from({ length: nl }, (_, i) => `L[${i}]=${L(i)};`).join("");
+  const spillLocals = () => alloc + Array.from({ length: nl }, (_, i) => `L[${i}]=l${i};`).join("");
   const top: Body = { m, a, L, S, out: [], region: null, skip: 0, nn: new Set(), ic: new Map(), lc: new Map() };
   const resume = new Set<number>();
   const xcode = (pc: number, sp: number, kind: number) => {
@@ -1019,9 +1052,8 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
     return exitCode(pc, sp, kind);
   };
   const exit = (pc: number, sp: number, kind: number) => `{x=${xcode(pc, sp, kind)};break X;}`;
-  const plan = planLoops(code.code, a);
   const g: Gen = {
-    t, K, vars: new Set(), regions: [], inlined: 0, top, plan, resume, exit, xcode,
+    loop: null, leave, t, K, vars: new Set(), regions: [], inlined: 0, top, plan, resume, exit, xcode,
     slow: (pc, sp) => exit(pc, sp, EXIT_FALLBACK),
     call: (pc, sp) => exit(pc, sp, EXIT_INTERPRET),
   };
@@ -1033,12 +1065,18 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   for (const pc of a.pcs) {
     if (pc < top.skip) continue;
     if (a.leaders.has(pc)) marks.push([pc, top.out.push("") - 1]);
+    if (stored.size) {
+      // a header's owner is the loop around its own
+      const l = plan.byHeader.get(pc) ?? plan.owner(pc);
+      g.loop = l === null || l.h < 0 ? null : l;
+    }
+    const from = top.out.length;
     if (a.depth.has(pc)) insn(g, top, pc);
+    if (g.loop !== null && RUNS_JAVA.test(top.out.slice(from).join(""))) for (let l: Loop | null = g.loop; l; l = l.parent) calling.add(l);
     // falling out of the last instruction leaves the loop
-    for (const l of plan.endingAt.get(pc) ?? []) top.out.push(code.code[pc] === 0xa7 || code.code[pc] === 0xc8 ? "}" : `break L${l.h};}`);
+    for (const l of plan.endingAt.get(pc) ?? []) top.out.push(code.code[pc] === 0xa7 || code.code[pc] === 0xc8 ? "}" : `break L${l.h};}${g.loop ? `§E${l.h}§` : ""}`);
   }
-  regionCount += g.regions.length;
-  loopCount += plan.loops.length;
+  g.loop = null;
   // A frame resumes at an exit's pc or, once the call there returns, the next
   // one. Other leaders only keep pc right for handlers and line numbers.
   for (const r of g.regions) {
@@ -1055,36 +1093,80 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   const entries = new Set([...a.targets, ...resumes]);
   // The exits read every stack slot, so a value left in one would live, boxed,
   // through each turn of a loop. A loop that starts on an empty stack drops them.
-  const drop = `${Array.from({ length: ns }, (_, i) => `${S(i)}=`).join("")}0;`;
+  // So does one in a variable of an inlined callee.
+  const held = [...g.vars].filter((v) => v[0] === "s" || (stored.size > 0 && v[0] === "i"));
+  const drop = `${held.map((v) => `${v}=`).join("")}0;`;
   const dropAt = (pc: number) => (a.depth.get(pc) === 0 ? drop : "");
-  const { mark, start } = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)), dropAt);
+  const enterAt = (pc: number) => (stored.size ? `§O${pc}§` : "");
+  const landAt = (pc: number) => (stored.size ? `§R${pc}§` : "");
+  const { mark, start } = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)), dropAt, enterAt, landAt);
   for (const [pc, i] of marks) top.out[i] = mark(pc);
 
   const params = Array.from({ length: m.argSlots }, (_, i) => `a${i}`);
   const fname = `${m.cls.name}_${m.name}`.replace(/[^A-Za-z0-9_$]/g, "_");
   const out: string[] = [];
   // direct calls pass arguments as parameters and a frame without arrays
-  out.push(`const W=rt.w64,W32=rt.w32;return (function ${fname}(t,f${params.map((p) => "," + p).join("")}){let L=f.locals,S=f.stack;const vm=t.vm,H=rt.hooks,np=rt.npe;`);
-  out.push(`let pc=f.pc,tm,cf,r,a,v,ic,ifs=0,dpc=0,dsp=0,rp=0,x=0,xs=0,xe=null,${[...g.vars].join(",")};`);
-  const types = plan.loops.length ? localTypes(m, a.pcs) : [];
-  const typed = (i: number, v: string) => `${L(i)}=${types[i] === "|0" ? `${v}|0` : types[i] === "+" ? `+${v}` : v};`;
-  const unset = types.map((type, i) => (type && i >= params.length ? `${L(i)}=0;` : "")).join("");
+  out.push(`const W=rt.w64,W32=rt.w32,C=rt.c64;return (function ${fname}(t,f${params.map((p) => "," + p).join("")}){let L=f.locals,S=f.stack;const vm=t.vm,H=rt.hooks,np=rt.npe;`);
+  out.push(`let pc=f.pc,tm,cf,r,a,v,ic,ifs=0,dpc=0,dsp=0,rp=0,x=0,xs=0,xe=null,cz=0,${[...g.vars].join(",")};`);
+  // a long the frame has not set yet is no BigInt
+  const typed = (i: number, v: string) => `${L(i)}=${types[i] === "|0" ? `${v}|0` : types[i] === "+" ? `+${v}` : types[i] === "n" ? `typeof ${v}==="bigint"?${v}:0n` : v};`;
+  const unset = types.map((type, i) => (type && i >= params.length ? `${L(i)}=0${type === "n" ? "n" : ""};` : "")).join("");
   out.push(`if(L===null){${params.map((p, i) => typed(i, p)).join("")}${unset}}else{${Array.from({ length: nl }, (_, i) => typed(i, `L[${i}]`)).join("")}${Array.from({ length: ns }, (_, i) => `${S(i)}=S[${i}];`).join("")}}`);
   // a frame the interpreter left elsewhere steps to the next entry
   const elsewhere = "default:return rt.viaInterpreter(t,f);}";
   // U holds the code, which breaks out of it with t.thrown set
   const unwound = `if(xs>=0){${S(0)}=t.thrown;t.thrown=null;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=new rt.JavaThrow(t.thrown);break X;}return f.direct?${UNWIND}:1;`;
   out.push(`X:{D:for(;;){try{U:{${plan.body ? `${start}${elsewhere}}` : "switch(pc){"}`);
-  out.push(...top.out);
-  out.push(`${plan.body ? "" : elsewhere}}}catch(e){`);
+  const cells = new Map<number, number[]>();
+  const body = stored.size ? settle(top.out.join("\n"), plan, stored, calling, cells) : null;
+  // every loop calls something: the code made for cells only costs there
+  if (body !== null && cells.size === 0) return generateCode(t, m, false);
+  regionCount += g.regions.length;
+  loopCount += plan.loops.length;
+  const back = cells.size ? `if(cz!==0){switch(cz-1){${[...cells].map(([h, list]) => `case ${h}:${list.map((i) => `l${i}=C[${i}];`).join("")}break;`).join("")}}cz=0;}` : "";
+  if (body === null) out.push(...top.out);
+  else out.push(body);
+  out.push(`${plan.body ? "" : elsewhere}}}catch(e){${back}`);
   if (g.regions.length) out.push(deoptCatch(g));
   out.push(`xs=rt.caught(t,f,pc,e);if(xs>=0){${S(0)}=t.thrown;t.thrown=null;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=e;break X;}return f.direct?${UNWIND}:1;}`);
   // outside the try, since unwind throws when the frames below belong to a nested run of the interpreter
-  out.push(`xs=rt.unwind(t,f,pc);${unwound}}}`);
+  out.push(`${back}xs=rt.unwind(t,f,pc);${unwound}}}`);
   // the shared exit: spill into the frame's arrays, then leave as x says
   const stack = Array.from({ length: ns }, (_, i) => `case ${ns - i}:S[${ns - i - 1}]=${S(ns - i - 1)};`).join("");
-  out.push(`f.pc=x>>>13;xs=x>>>3&1023;${spillLocals()}switch(xs){${stack}}f.sp=xs;return rt.leave(t,f,x,xe);})`);
+  out.push(`${back}f.pc=x>>>13;xs=x>>>3&1023;${spillLocals()}switch(xs){${stack}}f.sp=xs;return rt.leave(t,f,x,xe);})`);
   return { src: out.join("\n"), consts };
+}
+
+// Code that may run other Java code, which uses the cells too.
+const RUNS_JAVA = /t\.enter\(|rt\.(slowCall|callv|callvMany|concat|vhTarget|basicTarget|memberTarget|virtualTarget)\(|vm\.monitor/;
+
+// Replaces the marks generateCode left: the outermost loops that run no other
+// Java code keep the longs they store in cells.
+function settle(src: string, plan: LoopPlan, stored: Map<Loop, Set<number>>, calling: Set<Loop>, cells: Map<number, number[]>): string {
+  const keeper = new Map<number, Loop | null>();
+  for (const l of plan.loops) {
+    let k: Loop | null = null;
+    for (let o: Loop | null = l; o; o = o.parent) if (o.h >= 0 && !calling.has(o) && stored.get(o)?.size) k = o;
+    keeper.set(l.h, k);
+    if (k) cells.set(k.h, [...stored.get(k)!]);
+  }
+  // The loops that jump to each pc after them: the longs are copied back there,
+  // as V8 drops the optimized code of a loop when code in it runs for the first time.
+  const landing = new Map<number, Set<number>>();
+  const load = (h: number) => `${cells.get(h)!.map((i) => `l${i}=C[${i}];`).join("")}cz=0;`;
+  return src.replace(/§([VJREO])(\d+)(?:,(\d+))?§/g, (_, kind: string, header: string, arg: string) => {
+    const k = keeper.get(+header) ?? null, n = +arg;
+    if (kind === "V") return k && cells.get(k.h)!.includes(n) ? `C[${n}]` : `l${n}`;
+    if (kind === "R") return [...landing.get(+header) ?? []].map((h) => `if(cz===${h + 1}){${load(h)}}`).join("");
+    if (k === null) return "";
+    if (kind === "J") {
+      if (n < k.h) return load(k.h);
+      if (n > k.e) landing.set(n, (landing.get(n) ?? new Set()).add(k.h));
+      return "";
+    }
+    if (k.h !== +header) return "";
+    return kind === "E" ? load(k.h) : `${cells.get(k.h)!.map((i) => `C[${i}]=l${i};`).join("")}cz=${k.h + 1};`;
+  });
 }
 
 // The text that starts the code of the leader at pc: it closes the block that
@@ -1097,7 +1179,7 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
 // outermost loop, which saves pc in rp.
 // Each loop starts with its own switch on rp, which breaks to the block that
 // ends at the resume pc, or at the header of the loop around it.
-function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resumes: Set<number>, handlers: Set<number>, dropAt: (header: number) => string): { mark: (pc: number) => string; start: string } {
+function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resumes: Set<number>, handlers: Set<number>, dropAt: (header: number) => string, enterAt: (header: number) => string, landAt: (pc: number) => string): { mark: (pc: number) => string; start: string } {
   // the block of l that ends at or around entry p
   const blockOf = (l: Loop, p: number) => {
     let o = plan.owner(p)!;
@@ -1115,7 +1197,7 @@ function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resu
   const open = (l: Loop) => {
     // a resume pc in an inner loop leaves rp for that loop's own switch
     const cases = l.ent.map((p) => { const b = blockOf(l, p); return `case ${p}:${b === p ? "" : "rp=xs;"}break B${b};`; });
-    return `L${l.h}:for(;;){${openBlocks(l)}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}${dropAt(l.h)}`;
+    return `${enterAt(l.h)}L${l.h}:for(;;){${openBlocks(l)}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}${dropAt(l.h)}`;
   };
   const { body } = plan;
   const start = body === null ? "" : `${openBlocks(body)}if(pc!==0){switch(pc){${body.ent.map((p) => { const b = blockOf(body, p); return `case ${p}:${b === p ? "" : "rp=pc;"}break B${b};`; }).join("")}`;
@@ -1127,7 +1209,7 @@ function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resu
       if (l?.ent.length) s += `${l.ent.map((p) => `case ${p}:`).join("")}rp=pc;`;
       if (entries.has(pc)) s += `case ${pc}:`;
     }
-    return `${s}${l ? open(l) : ""}pc=${pc};`;
+    return `${s}${landAt(pc)}${l ? open(l) : ""}pc=${pc};`;
   };
   return { mark, start };
 }
@@ -1279,9 +1361,12 @@ function insnCode(g: Gen, b: Body, pc: number) {
     // a branch target is an entry already, and the frame resumes right there
     const counter = plan.counted.get(pc);
     const spend = counter === undefined ? "--t.slice<=0" : `(${L(counter)}&${COUNT_STEP - 1})===0&&(t.slice-=${COUNT_STEP})<=0`;
-    if (target <= pc) return `{if(${spend}){x=${exitCode(target, b.a.depth.get(target)!, EXIT_SUSPEND)};break X;}${plan.byHeader.has(target) ? `continue L${target};` : `pc=${target};continue D;`}}`;
-    return plan.owner(target) ? `break B${target};` : `{pc=${target};continue D;}`;
+    if (target <= pc) return `{if(${spend}){x=${exitCode(target, b.a.depth.get(target)!, EXIT_SUSPEND)};break X;}${g.leave(target)}${plan.byHeader.has(target) ? `continue L${target};` : `pc=${target};continue D;`}}`;
+    const leave = g.leave(target);
+    return plan.owner(target) ? (leave ? `{${leave}break B${target};}` : `break B${target};`) : `{${leave}pc=${target};continue D;}`;
   };
+  // V8 keeps a long in a register between operations when each result is known to fit
+  const bits = (o: string) => (g.loop ? `${top(3)}=BigInt.asIntN(64,${top(3)}${o}${top(1)});` : `${top(3)}${o}=${top(1)};`);
   const idx2 = u16(c, pc + 1);
   switch (op) {
     case 0x00: break;
@@ -1361,7 +1446,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
     case 0x6e: emit(`${top(1)}=Math.fround(${top(1)}/${top()});`); break;
     case 0x6f: emit(`${top(3)}/=${top(1)};`); break;
     case 0x70: emit(`if(${top()}===0)rt.div0(${pc});${top(1)}=(${top(1)}%${top()})|0;`); break;
-    case 0x71: emit(`if(${top(1)}===0n)rt.div0(${pc});${top(3)}%=${top(1)};`); break;
+    case 0x71: emit(`if(${top(1)}===0n)rt.div0(${pc});${bits("%")}`); break;
     case 0x72: emit(`${top(1)}=Math.fround(${top(1)}%${top()});`); break;
     case 0x73: emit(`${top(3)}%=${top(1)};`); break;
     case 0x74: emit(`${top()}=(-${top()})|0;`); break;
@@ -1375,13 +1460,23 @@ function insnCode(g: Gen, b: Body, pc: number) {
     case 0x7c: emit(`${top(1)}=(${top(1)}>>>${top()})|0;`); break;
     case 0x7d: emit(`${top(2)}=${BINARY[0x7d](top(2), constOr(b, d - 1))};`); break;
     case 0x7e: emit(`${top(1)}&=${top()};`); break;
-    case 0x7f: emit(`${top(3)}&=${top(1)};`); break;
+    case 0x7f: emit(bits("&")); break;
     case 0x80: emit(`${top(1)}|=${top()};`); break;
-    case 0x81: emit(`${top(3)}|=${top(1)};`); break;
+    case 0x81: emit(bits("|")); break;
     case 0x82: emit(`${top(1)}^=${top()};`); break;
-    case 0x83: emit(`${top(3)}^=${top(1)};`); break;
+    case 0x83: emit(bits("^")); break;
     case 0x84: emit(`${L(c[pc + 1])}=(${L(c[pc + 1])}+${(c[pc + 2] << 24) >> 24})|0;`); break;
-    case 0x85: emit(`${top()}=${i2l(top())};`); break;
+    case 0x85: {
+      const then = g.loop === null || b.a.targets.has(next) ? 0 : c[next];
+      // BigInt(int) allocates unless the next operation takes it as 64 bits
+      if (then === 0x94) {
+        // an int compares with a long as a double does: rounding keeps the order, and an int is exact
+        emit(`v=${l2d(top(2))};${top(2)}=v>${top()}?1:v<${top()}?-1:0;`);
+        b.skip = next + 1;
+      } else if (then === 0x61 || then === 0x65 || then === 0x69 || then === 0x7f || then === 0x81 || then === 0x83) emit(`${top()}=BigInt(${top()});`);
+      else emit(`${top()}=${i2l(top())};`);
+      break;
+    }
     case 0x86: emit(`${top()}=Math.fround(${top()});`); break;
     case 0x87: break;
     case 0x88: emit(`${top(1)}=${l2i(top(1))};`); break;
