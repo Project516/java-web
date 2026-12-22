@@ -216,26 +216,31 @@ export class JThread {
       lock = m.isStatic ? this.vm.mirror(m.cls) : recv!;
       if (!this.vm.tryMonitorEnter(this, lock)) return null;
     }
-    // filled without holes, which would make V8 store it as a dictionary
-    while (this.pool.length <= d) this.pool.push(this.pooled(m, this.pool.length));
-    const f = this.pool[d] ?? (this.pool[d] = this.pooled(m, d));
-    // every field, since a frame can come back to the pool with its locals spilled
-    f.m = m;
-    f.code = m.code!.code;
+    const f = this.pool[d] ?? this.pooled(m, d);
+    // only what a call or a spill left in it: this runs for every call
+    if (f.m !== m) {
+      f.m = m;
+      f.code = m.code!.code;
+    }
     f.pc = 0;
-    f.sp = 0;
-    f.locals = null as any;
-    f.stack = null as any;
-    f.lock = lock;
-    f.needLock = false;
-    f.direct = true;
+    if (f.locals !== null) {
+      f.locals = null as any;
+      f.stack = null as any;
+      f.sp = 0;
+    }
+    if (f.lock !== lock) f.lock = lock;
     this.frames.push(f);
     return f;
   }
 
-  private pooled(m: JMethod, slot: number): Frame {
+  // A new frame for slot d of the pool.
+  private pooled(m: JMethod, d: number): Frame {
+    // filled without holes, which would make V8 store it as a dictionary
+    while (this.pool.length < d) this.pool.push(null);
     const f = new Frame(m, true);
-    f.poolSlot = slot;
+    f.poolSlot = d;
+    f.direct = true;
+    this.pool[d] = f;
     return f;
   }
 
