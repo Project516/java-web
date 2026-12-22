@@ -214,6 +214,11 @@ export class ClassWriter {
     return this.entry(`m${tag}${owner}.${name}:${desc}`, (b) => { b.u1(tag); b.u2(c); b.u2(nt); });
   }
 
+  sourceFile(name: string) {
+    const u = this.utf8(name);
+    this.attrs.push(["SourceFile", [u >> 8, u & 0xff]]);
+  }
+
   addField(access: number, name: string, desc: string) {
     this.fields.push({ access, name, desc });
   }

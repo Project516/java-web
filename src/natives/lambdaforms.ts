@@ -407,6 +407,7 @@ function* generate(t: JThread, form: JObject, type: JObject): NativeGen {
   const label = vm.jsString(vm.getField(vm.getField(form, FORM, "kind"), FORM + "$Kind", "defaultLambdaName")), dot = label.indexOf(".");
   const method = label.slice(dot + 1), desc = `(${params.map((p) => p.desc).join("")})${ret.desc}`;
   const w = new ClassWriter(ACC_FINAL | ACC_SUPER, `${FORM}$${dot > 0 ? label.slice(0, dot) : "MH"}`, "java/lang/Object");
+  w.sourceFile(w.name.slice(I.length));
   const c = w.addMethod(ACC_STATIC, method, desc);
   c.annotations = [...FORM_ANNOTATIONS, `Ljdk/internal/vm/annotation/${vm.getField(form, FORM, "forceInline") ? "Force" : "Dont"}Inline;`];
   const g = new Generator(vm, names, w, c);
@@ -434,6 +435,7 @@ function speciesClass(name: string): Uint8Array {
   const kinds = [...name.slice(name.lastIndexOf("_") + 1)], self = `L${BOUND};`;
   const desc = (kind: string) => (kind === "L" ? OBJ : kind);
   const w = new ClassWriter(ACC_FINAL | ACC_SUPER, name, BOUND);
+  w.sourceFile(name.slice(I.length));
   w.addField(ACC_STATIC, "BMH_SPECIES", SPECIES_DATA);
   kinds.forEach((k, i) => w.addField(ACC_FINAL, `arg${k}${i}`, desc(k)));
   w.addMethod(ACC_FINAL, "speciesData", `()${SPECIES_DATA}`).getstatic(name, "BMH_SPECIES", SPECIES_DATA).op(0xb0);
