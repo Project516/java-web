@@ -417,6 +417,7 @@ export class JVM {
       if (intrinsic) {
         m.native = intrinsic;
         m.intrinsic = true;
+        m.original = new JMethod(c, mm);
       }
       m.index = i;
       if (poly && (m.access & (ACC_NATIVE | ACC_VARARGS)) === (ACC_NATIVE | ACC_VARARGS)) m.polymorphic = true;

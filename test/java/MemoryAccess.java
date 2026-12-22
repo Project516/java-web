@@ -37,6 +37,10 @@ public class MemoryAccess {
             s.set(BIG, at + 3, i * 31);
             h = h * 31 + s.get(ValueLayout.JAVA_INT_UNALIGNED, at) + s.get(BIG, at) + s.get(ValueLayout.JAVA_BYTE, at + 5)
                 + s.get(ValueLayout.JAVA_SHORT_UNALIGNED, at + 1) + s.get(ValueLayout.JAVA_CHAR_UNALIGNED, at + 2);
+            s.set(ValueLayout.JAVA_FLOAT_UNALIGNED, at, i * 0.37f);
+            h = h * 31 + Float.floatToIntBits(s.get(ValueLayout.JAVA_FLOAT_UNALIGNED, at));
+            s.set(ValueLayout.JAVA_DOUBLE_UNALIGNED, at, i * -0.37);
+            h = h * 31 + Double.doubleToLongBits(s.get(ValueLayout.JAVA_DOUBLE_UNALIGNED, at));
         }
         return h;
     }

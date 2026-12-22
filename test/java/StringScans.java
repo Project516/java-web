@@ -80,6 +80,54 @@ public class StringScans {
             }
             report((wide ? "utf16" : "latin1") + " copy");
         }
+        // hits past the end of the range, and before and after its first 32 chars
+        for (String pad : new String[] {"", "\u4e00"}) {
+            String s = "a".repeat(100) + "b" + "a".repeat(5000) + "bc" + pad;
+            for (int to : new int[] {0, 1, 31, 32, 33, 50, 100, 101, 200, 5101, 5102, 5103}) {
+                for (int from : new int[] {0, 1, 60, 101, 5101}) {
+                    if (from <= to) System.out.print(s.indexOf('b', from, to) + " " + s.indexOf("bc", from, to) + " " + s.indexOf("ab", from, to) + " ");
+                }
+            }
+            char[] c = new char[400];
+            for (int from : new int[] {0, 1, 2, 3, 101}) s.getChars(from, from + 300, c, from);
+            add(Arrays.hashCode(c));
+            // many short ranges of a long string
+            String lines = "0123456789,".repeat(20000) + pad;
+            for (int i = 0; i + 60 < lines.length(); i += 11) add(lines.indexOf(';', i, i + 50));
+            System.out.println(h);
+            h = 0;
+        }
+        // UTF-8 whose only byte above 0x7f is near the end, at each alignment
+        for (int n : LENGTHS) {
+            for (int off = 0; off < 4; off++) {
+                byte[] b = new byte[off + n + 2];
+                Arrays.fill(b, (byte) 'q');
+                add(new String(b, off, n, StandardCharsets.UTF_8).hashCode());
+                for (int back : new int[] {0, 1, 5, 64}) {
+                    if (back > n) continue;
+                    byte[] w = b.clone();
+                    w[off + n - back] = (byte) 0xc3;
+                    w[off + n - back + 1] = (byte) 0xa9;
+                    String s = new String(w, off, n - back + 2 <= w.length - off ? n - back + 2 : n, StandardCharsets.UTF_8);
+                    add(s.hashCode() + s.length());
+                }
+            }
+        }
+        report("decode");
+        // text natives take as JS strings: class names, properties, interned strings
+        for (String t : new String[] {"plain", "x".repeat(23), "x".repeat(24), "x".repeat(300), "\u00e9".repeat(30), "\u4e2d\u6587".repeat(20),
+            "\ufeffbom" + "\u4e2d".repeat(30), "\ud83d\ude00".repeat(20), "lone\ud83d".repeat(10) + "\u4e2d", "\ude00" + "\u4e2d".repeat(40)}) {
+            String copy = new String(t.toCharArray());
+            System.setProperty("scan." + t.length(), copy);
+            add(copy.intern() == new String(t.toCharArray()).intern() ? 1 : 0);
+            add(copy.intern().equals(t) ? t.hashCode() : 0);
+            try {
+                Class.forName(t);
+            } catch (ClassNotFoundException e) {
+                add(e.getMessage().equals(t) ? e.getMessage().hashCode() : 0);
+            }
+        }
+        report("text");
         for (Checksum sum : new Checksum[] {new CRC32(), new CRC32C()}) {
             for (int n : LENGTHS) {
                 byte[] data = new byte[n + 11];

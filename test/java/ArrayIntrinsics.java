@@ -8,7 +8,8 @@ public class ArrayIntrinsics {
             r.run();
             System.out.println(what + " ran");
         } catch (RuntimeException e) {
-            System.out.println(what + " " + e);
+            StackTraceElement[] trace = e.getStackTrace();
+            System.out.println(what + " " + e + " " + trace[0] + " " + trace[1]);
         }
     }
 
@@ -76,6 +77,18 @@ public class ArrayIntrinsics {
         }
         System.out.println(sum);
         fills(r);
+        // equal and different bytes at offsets that are aligned differently
+        byte[] left = new byte[400], right = new byte[403];
+        r.nextBytes(left);
+        for (int by = 0; by < 4; by++) {
+            System.arraycopy(left, 0, right, by, 400);
+            for (int at : new int[] {-1, 0, 63, 64, 65, 200, 399}) {
+                if (at >= 0) right[by + at]++;
+                System.out.print(Arrays.mismatch(left, 0, 400, right, by, by + 400) + " " + Arrays.equals(left, 3, 400, right, by + 3, by + 400) + " ");
+                if (at >= 0) right[by + at]--;
+            }
+        }
+        System.out.println();
         String latin = "café plain ascii text", wide = "中文 text é";
         System.out.println(latin.hashCode() + " " + wide.hashCode() + " " + "".hashCode());
         System.out.println(Arrays.mismatch(new byte[100], 10, 90, new byte[100], 0, 80));

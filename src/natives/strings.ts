@@ -333,8 +333,9 @@ function scan(a: Int8Array | Uint16Array, v: number, from: number, max: number):
   const near = Math.min(max, from + 32);
   for (let i = from; i < near; i++) if (a[i] === v) return i;
   if (near >= max) return -1;
-  const i = a.indexOf(v, near);
-  return i < max ? i : -1;
+  // only up to max: the rest can be long
+  const i = a.subarray(near, max).indexOf(v);
+  return i < 0 ? -1 : near + i;
 }
 
 // Index of the first n elements of s in a[from, count), or -1; mask takes a

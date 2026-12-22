@@ -4,7 +4,7 @@
 
 import { JObject } from "../runtime.ts";
 import type { JArray } from "../runtime.ts";
-import { PendingThrow } from "../thread.ts";
+import type { JThread, NativeGen } from "../thread.ts";
 import { bytesAt } from "./misc.ts";
 import type { Natives } from "./util.ts";
 
@@ -71,23 +71,23 @@ function hashCode(h: number, array: JArray, from: number, len: number, type: num
   return h;
 }
 
-// Arrays.fill(a, v) and fill(a, from, to, v), with rangeCheck's exceptions.
-function fill(a: JArray | null, from: number, to: number, v: any) {
-  if (a === null) throw new PendingThrow("java/lang/NullPointerException", 'Cannot read the array length because "a" is null');
-  if (from > to) throw new PendingThrow("java/lang/IllegalArgumentException", `fromIndex(${from}) > toIndex(${to})`);
-  if (from < 0 || to > a.a.length) {
-    throw new PendingThrow("java/lang/ArrayIndexOutOfBoundsException", `Array index out of range: ${from < 0 ? from : to}`);
-  }
-  if (from < to && v instanceof JObject && !v.cls.isAssignableTo(a.cls.component!)) {
-    throw new PendingThrow("java/lang/ArrayStoreException", v.cls.javaName);
-  }
+function* javaFill(t: JThread, key: string, args: any[]): NativeGen {
+  yield t.call(t.vm.loadBoot("java/util/Arrays")!.methodMap.get(key)!.original!, ...args);
+}
+
+// Arrays.fill(a, v) and fill(a, from, to, v). The Java method runs, and
+// throws, when an argument is wrong.
+function fill(t: JThread, key: string, args: any[], a: JArray | null, from: number, to: number, v: any) {
+  if (a === null || from < 0 || from > to || to > a.a.length ||
+    (v instanceof JObject && !v.cls.isAssignableTo(a.cls.component!))) return javaFill(t, key, args);
   (a.a as any[]).fill(v, from, to);
 }
 
 const fills: Natives = {};
-for (const t of ["J", "I", "S", "C", "B", "Z", "D", "F", "Ljava/lang/Object;"]) {
-  fills[`java/util/Arrays.fill([${t}${t})V`] = (_t, [a, v]) => fill(a, 0, a === null ? 0 : a.a.length, v);
-  fills[`java/util/Arrays.fill([${t}II${t})V`] = (_t, [a, from, to, v]) => fill(a, from, to, v);
+for (const k of ["J", "I", "S", "C", "B", "Z", "D", "F", "Ljava/lang/Object;"]) {
+  const all = `fill([${k}${k})V`, range = `fill([${k}II${k})V`;
+  fills[`java/util/Arrays.${all}`] = (t, args) => fill(t, all, args, args[0], 0, args[0] === null ? 0 : args[0].a.length, args[1]);
+  fills[`java/util/Arrays.${range}`] = (t, args) => fill(t, range, args, args[0], args[1], args[2], args[3]);
 }
 
 export const intrinsics: Natives = {
