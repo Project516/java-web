@@ -127,6 +127,8 @@ public class ReflectCalls {
         System.out.println(Square.made);
 
         // fields, each read and written as each type
+        // first, since HotSpot drops the stack trace of an exception that hot code throws often
+        show("get null", 2, () -> Members.class.getField("i").get(null));
         for (Field f : Members.class.getFields()) {
             show("get " + f.getName(), () -> f.get(o));
             show("getInt " + f.getName(), () -> f.getInt(o));
@@ -136,8 +138,6 @@ public class ReflectCalls {
             show("setByte " + f.getName(), () -> { f.setByte(o, (byte) 11); return f.get(o); });
             show("setLong " + f.getName(), () -> { f.setLong(o, 12); return f.get(o); });
             show("setChar " + f.getName(), () -> { f.setChar(o, 'z'); return f.get(o); });
-            // few enough that HotSpot does not drop the stack trace
-            show("get null " + f.getName(), 2, () -> f.get(null));
             show("get wrong " + f.getName(), () -> f.get("x"));
             show("set wrong " + f.getName(), () -> { f.set("x", f.get(o)); return "set"; });
         }
