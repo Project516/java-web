@@ -123,8 +123,10 @@ export class JMethod {
   native: NativeFn | null = null;
   // MethodHandle.invoke and friends: the call site supplies the descriptor
   polymorphic = false;
-  // a Java method whose body is a JS native
+  // a Java method whose body is a JS native, and that method with its own
+  // body, for the calls the native leaves to it
   intrinsic = false;
+  original: JMethod | null = null;
   // linked invoker of a polymorphic call site
   link: CallSite | null = null;
   // JIT state: compiled code, hotness counter, fallbacks to the interpreter

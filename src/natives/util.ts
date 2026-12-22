@@ -42,6 +42,6 @@ export function* javaFrames(t: JThread, frames: AnyFrame[] = t.frames, whole = f
       if (entry) continue;
     }
     if (f.code) yield { m: f.m, pc: f.pc };
-    else if (f.m) yield { m: f.m, pc: -2 };
+    else if (f.m && !f.m.intrinsic) yield { m: f.m, pc: -2 };
   }
 }

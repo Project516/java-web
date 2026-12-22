@@ -25,6 +25,7 @@ import { canUnmount, dropOwned, unmountBlocked } from "./natives/continuation.ts
 import { registerFinalizer } from "./natives/ref.ts";
 import { concatJoin, isConcatJoin } from "./natives/strings.ts";
 import { invokePolymorphic, linkCallSite, resolveConstant } from "./indy.ts";
+import { latin1Text, utf16Text } from "./text.ts";
 import { hostNative, jniNames } from "./hostnatives.ts";
 import { Library } from "./library.ts";
 import { dumpVM, restoreVM, snapshotKey, SNAPSHOT_FORMAT } from "./snapshot.ts";
@@ -416,6 +417,7 @@ export class JVM {
       if (intrinsic) {
         m.native = intrinsic;
         m.intrinsic = true;
+        m.original = new JMethod(c, mm);
       }
       m.index = i;
       if (poly && (m.access & (ACC_NATIVE | ACC_VARARGS)) === (ACC_NATIVE | ACC_VARARGS)) m.polymorphic = true;
@@ -899,16 +901,7 @@ export class JVM {
 
   jsString(o: JObject): string {
     const bytes = (o[this.keyOf("java/lang/String", "value")] as JArray).a as Int8Array;
-    const coder = o[this.keyOf("java/lang/String", "coder")];
-    let units: ArrayLike<number>;
-    if (coder === 0) units = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
-    else if (bytes.byteOffset % 2 === 0) units = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length >> 1);
-    else units = new Uint16Array(bytes.slice().buffer);
-    let s = "";
-    for (let i = 0; i < units.length; i += 8192) {
-      s += String.fromCharCode.apply(null, Array.prototype.slice.call(units, i, i + 8192));
-    }
-    return s;
+    return o[this.keyOf("java/lang/String", "coder")] === 0 ? latin1Text(bytes) : utf16Text(bytes);
   }
 
   intern(s: string): JObject {
@@ -1088,9 +1081,8 @@ export class JVM {
   startThread(t: JThread) {
     this.threads.add(t);
     this.threadsStarted++;
-    let live = 0;
-    for (const x of this.threads) if (x.state !== TERMINATED) live++;
-    if (live > this.peakThreads) this.peakThreads = live;
+    // a finished thread leaves the set
+    if (this.threads.size > this.peakThreads) this.peakThreads = this.threads.size;
     this.debugger?.events.threadStart(t);
     this.wake(t);
   }
