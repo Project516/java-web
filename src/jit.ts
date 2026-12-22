@@ -17,6 +17,7 @@
 
 import { cpB, cpTag, cpValue, Tag, utf8 } from "./classfile.ts";
 import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf, evalBlocked } from "./runtime.ts";
+import { invokerFor } from "./natives/accessors.ts";
 import { memberTarget } from "./natives/invoke.ts";
 import { WIDTH, unalignedGet, unalignedPut, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
 import { concatJoin, concatStrings, isConcatJoin } from "./natives/strings.ts";
@@ -300,7 +301,9 @@ const runtime = {
     }
     const vform = vm.getField(h, VH, "vform") as JObject;
     const types = vm.getField(vform, VF, "methodType_table") as JArray;
-    if (types.a[vm.getField(ad, VH_AD, "type")] !== vm.getField(ad, VH_AD, "symbolicMethodTypeErased")) return;
+    const type = vm.getField(ad, VH_AD, "type"), erased = vm.getField(ad, VH_AD, "symbolicMethodTypeErased");
+    // a site that drops the result has its own table of types, made by the first call
+    if (types.a[type] !== erased && (vm.getField(vform, VF, "methodType_V_table") as JArray | null)?.a[type] !== erased) return;
     const mn = (vm.getField(vform, VF, "memberName_table") as JArray | null)?.a[vm.getField(ad, VH_AD, "mode")] as JObject | null;
     if (!mn) return;
     cell[1] = memberTarget(t, mn);
@@ -1856,6 +1859,8 @@ function genInvoke(
     const special = t.vm.specialTarget(cls, target);
     parts.push(`tm=${K(special)};${known ? "" : `if(${args[0]}===null)np(${pc});`}`);
   } else parts.push(`tm=${K(target)};`);
+  const invoker = invokerFor(target);
+  if (invoker !== null) parts.push(`tm=${K(invoker)}(tm,${args.join(",")});`);
   const ret = target.ret;
   const res = (v: string) => (ret === "V" ? "" : `s${base}=${v};`);
   const recv = target.isStatic ? "null" : args[0];
