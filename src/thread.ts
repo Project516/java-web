@@ -57,7 +57,9 @@ export class Signal<T = void> implements PromiseLike<T> {
 // What a generator native can yield. "resume" waits for frames the native
 // pushed itself to return to it. "yield" ends the thread's turn.
 export type Request =
-  | { kind: "invoke"; m: JMethod; args: any[] }
+  // with tail, the method takes the place of the native's frame and returns to
+  // its caller, so a virtual thread that blocks in the method can unmount
+  | { kind: "invoke"; m: JMethod; args: any[]; tail?: boolean }
   | { kind: "wait"; promise: PromiseLike<any> }
   | { kind: "yield" }
   | { kind: "resume" }
@@ -274,6 +276,11 @@ export class JThread {
   // A Request to call a method directly (no virtual dispatch).
   call(m: JMethod, ...args: any[]): Request {
     return { kind: "invoke", m, args };
+  }
+
+  // A Request to end the native with a call to the Java method m, whose result is the native's.
+  tailCall(m: JMethod, ...args: any[]): Request {
+    return { kind: "invoke", m, args, tail: true };
   }
 
   // A Request to call a method through virtual dispatch on args[0].

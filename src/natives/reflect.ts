@@ -3,7 +3,7 @@
 
 import { cpEntry, Reader, Tag, className, utf8 } from "../classfile.ts";
 import {
-  ACC_STATIC, ACC_FINAL, INITIALIZED, JArray, JClass, JField, JMethod, JObject, newArrayData,
+  ACC_STATIC, ACC_FINAL, INITIALIZED, JArray, JClass, JField, JMethod, JObject, longToFloat, newArrayData,
 } from "../runtime.ts";
 import { Frame, JThread, JavaThrow, PendingThrow } from "../thread.ts";
 import { annotationTypes } from "./invoke.ts";
@@ -159,7 +159,7 @@ function classList(c: JClass, attr: string): string[] {
 
 // ---- boxing ----------------------------------------------------------------
 
-const BOXES: Record<string, string> = {
+export const BOXES: Record<string, string> = {
   Z: "java/lang/Boolean", B: "java/lang/Byte", C: "java/lang/Character", S: "java/lang/Short",
   I: "java/lang/Integer", J: "java/lang/Long", F: "java/lang/Float", D: "java/lang/Double",
 };
@@ -173,9 +173,17 @@ export function* box(t: JThread, desc: string, v: any): NativeGen {
   return yield t.call(c.methodMap.get(`valueOf(${desc})L${name};`)!, v);
 }
 
-function convert(v: any, from: string, to: string): any {
+// the primitive a wrapper class holds, and whether it widens to another
+export function unboxedKind(c: JClass): string | undefined {
+  return c.loader === null ? UNBOX[c.name] : undefined;
+}
+export function widens(from: string, to: string): boolean {
+  return from === to || WIDENS[from].includes(to);
+}
+
+export function convert(v: any, from: string, to: string): any {
   if (from === to) return v;
-  if (from === "J") return to === "F" ? Math.fround(Number(v)) : Number(v);
+  if (from === "J") return to === "F" ? longToFloat(v) : Number(v);
   if (to === "J") return BigInt(v);
   if (to === "F") return Math.fround(v);
   return v;
