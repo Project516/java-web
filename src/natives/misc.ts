@@ -277,7 +277,7 @@ for (const [name, k] of [["Long", "J"], ["Int", "I"], ["Short", "S"], ["Char", "
   intrinsics[`${U}put${name}Unaligned(Ljava/lang/Object;J${k}Z)V`] = (t, [, o, off, v, be]) => unalignedPut(t, o, off, k, v, be !== 0);
 }
 
-function park(t: JThread, absolute: boolean, time: bigint): NativeGen | undefined {
+function* park(t: JThread, absolute: boolean, time: bigint): NativeGen {
   if (t.parkPermit) {
     t.parkPermit = false;
     return;
@@ -287,10 +287,6 @@ function park(t: JThread, absolute: boolean, time: bigint): NativeGen | undefine
   if (absolute) ms = Number(time) - Date.now();
   else if (time > 0n) ms = Number(time) / 1e6;
   if (ms !== null && ms <= 0) return;
-  return parkFor(t, ms);
-}
-
-function* parkFor(t: JThread, ms: number | null): NativeGen {
   t.vm.state.set(`parked:${t.id}`, true);
   setStatus(t, ms === null ? STATUS_PARKED : STATUS_PARKED_TIMED);
   yield t.block(interruptibleWait(t, ms));
@@ -306,7 +302,11 @@ function setStatus(t: JThread, s: number) {
 }
 
 Object.assign(unsafe, {
-  [`${U}park(ZJ)V`]: (t: JThread, [, abs, time]: any[]) => park(t, abs === 1, time),
+  [`${U}park(ZJ)V`]: (t: JThread, [, abs, time]: any[]) => {
+    // park() checks again: another thread can run, and unpark this one, before the generator starts
+    if (!t.parkPermit) return park(t, abs === 1, time);
+    t.parkPermit = false;
+  },
   [`${U}unpark(Ljava/lang/Object;)V`]: (t: JThread, [, obj]: any[]) => {
     const jt = obj ? (dataOf(obj) as JThread | undefined) : undefined;
     if (!(jt instanceof JThread)) return;
