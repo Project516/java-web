@@ -610,6 +610,8 @@ export function renamePath(t: JThread, from: string, to: string): boolean {
   const replaced = files.filter((f) => !open.includes(f) && under(f, to));
   for (const f of replaced) detachFile(t, f);
   for (const f of open) flush(t, f);
+  const inodes = t.vm.state.get("inodes") as Map<string, number> | undefined;
+  const tree = !!inodes && t.vm.fs.holdsPaths(from);
   if (!t.vm.fs.rename(from, to)) {
     for (const f of replaced) f.detached = undefined;
     return false;
@@ -617,8 +619,12 @@ export function renamePath(t: JThread, from: string, to: string): boolean {
   // a file the rename replaced stays open, unlinked
   for (const f of replaced) f.path = "";
   for (const f of open) f.path = to + f.path.slice(from.length);
-  const inodes = t.vm.state.get("inodes") as Map<string, number> | undefined;
-  if (inodes) {
+  if (inodes && !tree) {
+    const ino = inodes.get(from);
+    inodes.delete(from);
+    if (ino === undefined) inodes.delete(to);
+    else inodes.set(to, ino);
+  } else if (inodes) {
     const moved = [...inodes].filter(([p]) => p === from || p.startsWith(from + "/"));
     for (const p of inodes.keys()) if (p === to || p.startsWith(to + "/")) inodes.delete(p);
     for (const [p] of moved) inodes.delete(p);
