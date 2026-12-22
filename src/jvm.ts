@@ -900,13 +900,15 @@ export class JVM {
   jsString(o: JObject): string {
     const bytes = (o[this.keyOf("java/lang/String", "value")] as JArray).a as Int8Array;
     const coder = o[this.keyOf("java/lang/String", "coder")];
-    let units: ArrayLike<number>;
+    let units: Uint8Array | Uint16Array;
     if (coder === 0) units = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
     else if (bytes.byteOffset % 2 === 0) units = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length >> 1);
     else units = new Uint16Array(bytes.slice().buffer);
+    // apply takes the typed array itself, in pieces that fit its argument limit
+    if (units.length <= 8192) return String.fromCharCode.apply(null, units as unknown as number[]);
     let s = "";
     for (let i = 0; i < units.length; i += 8192) {
-      s += String.fromCharCode.apply(null, Array.prototype.slice.call(units, i, i + 8192));
+      s += String.fromCharCode.apply(null, units.subarray(i, i + 8192) as unknown as number[]);
     }
     return s;
   }
