@@ -11,6 +11,7 @@ import { PendingThrow } from "../thread.ts";
 import type { JThread } from "../thread.ts";
 import type { JVM } from "../jvm.ts";
 import { VIEW_MIN, firstDiff } from "./arrays.ts";
+import { bytecode } from "./util.ts";
 import type { Natives } from "./util.ts";
 
 const ASB = "java/lang/AbstractStringBuilder", STR = "java/lang/String";
@@ -373,7 +374,126 @@ function charsToBytes(t: JThread, [src, off, n]: any[]): JArray {
   return out;
 }
 
+// ---- UTF-8 and case ----------------------------------------------------------
+// Well-formed text and the plain case mappings are done here; the Java method
+// does the rest over.
+
+// Decodes UTF-8 from src[sp, sl) into dst at dp; returns the index after the
+// last unit, or -1 when a sequence is malformed or cut off.
+function decodeUtf8(src: Int8Array, sp: number, sl: number, dst: Uint16Array, dp: number): number {
+  while (sp < sl) {
+    const b = src[sp++];
+    if (b >= 0) {
+      dst[dp++] = b;
+      continue;
+    }
+    const lead = b & 0xff, more = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+    if (lead < 0xc2 || lead > 0xf4 || sp + more > sl) return -1;
+    let c = lead & (0x3f >> more);
+    for (let i = 0; i < more; i++) {
+      const next = src[sp++];
+      // the continuation bytes are -128 to -65
+      if (next > -65) return -1;
+      c = (c << 6) | (next & 0x3f);
+    }
+    if (more === 3) {
+      if (c < 0x10000 || c > 0x10ffff) return -1;
+      dst[dp++] = 0xd7c0 + (c >> 10);
+      dst[dp++] = 0xdc00 | (c & 0x3ff);
+    } else {
+      if (more === 2 && (c < 0x800 || (c & 0xf800) === 0xd800)) return -1;
+      dst[dp++] = c;
+    }
+  }
+  return dp;
+}
+
+// The UTF-8 length of units, or -1 when a surrogate has no partner.
+function utf8Length(units: Uint16Array): number {
+  let n = 0;
+  for (let i = 0; i < units.length; i++) {
+    const c = units[i];
+    if (c < 0x80) n++;
+    else if (c < 0x800) n += 2;
+    else if ((c & 0xf800) !== 0xd800) n += 3;
+    else {
+      if (c >= 0xdc00 || (units[++i] & 0xfc00) !== 0xdc00) return -1;
+      n += 4;
+    }
+  }
+  return n;
+}
+
+function encodeUtf8(units: Uint16Array, out: Int8Array) {
+  for (let i = 0, p = 0; i < units.length; i++) {
+    const c = units[i];
+    if (c < 0x80) out[p++] = c;
+    else if (c < 0x800) {
+      out[p++] = 0xc0 | (c >> 6);
+      out[p++] = 0x80 | (c & 0x3f);
+    } else if ((c & 0xf800) !== 0xd800) {
+      out[p++] = 0xe0 | (c >> 12);
+      out[p++] = 0x80 | ((c >> 6) & 0x3f);
+      out[p++] = 0x80 | (c & 0x3f);
+    } else {
+      const point = 0x10000 + ((c & 0x3ff) << 10) + (units[++i] & 0x3ff);
+      out[p++] = 0xf0 | (point >> 18);
+      out[p++] = 0x80 | ((point >> 12) & 0x3f);
+      out[p++] = 0x80 | ((point >> 6) & 0x3f);
+      out[p++] = 0x80 | (point & 0x3f);
+    }
+  }
+}
+
+// Each Latin-1 char in the other case. The upper case of the micro sign, sharp
+// s and y with diaeresis is no single Latin-1 char: OTHER.
+const OTHER = 256;
+const LOWER = Int16Array.from({ length: 256 }, (_, c) => ((c >= 65 && c <= 90) || (c >= 0xc0 && c <= 0xde && c !== 0xd7) ? c + 32 : c));
+const UPPER = Int16Array.from({ length: 256 }, (_, c) => (c === 0xb5 || c === 0xdf || c === 0xff ? OTHER : (c >= 97 && c <= 122) || (c >= 0xe0 && c !== 0xf7) ? c - 32 : c));
+
+// languages with case rules of their own
+const CASE_RULES = new Set(["tr", "az", "lt"]);
+
+// StringLatin1.toLowerCase and toUpperCase(String, byte[], Locale)
+function changeCase(t: JThread, key: string, args: any[], map: Int16Array) {
+  const vm = t.vm, [str, value, locale] = args, v = bytesOf(value), n = v.length;
+  if (locale === null) return bytecode(t, key, args);
+  let i = 0;
+  while (i < n && map[v[i] & 0xff] === (v[i] & 0xff)) i++;
+  if (i === n) return str;
+  const base = vm.getField(locale, "java/util/Locale", "baseLocale") as JObject;
+  if (CASE_RULES.has(vm.jsString(vm.getField(base, "sun/util/locale/BaseLocale", "language")))) return bytecode(t, key, args);
+  slots(vm);
+  const out = newBytes(n);
+  for (i = 0; i < n; i++) {
+    const c = map[v[i] & 0xff];
+    if (c === OTHER) return bytecode(t, key, args);
+    out[i] = c;
+  }
+  const s = vm.newObject(strClass);
+  fill(vm, s, out, 0);
+  return s;
+}
+
+const DECODE = "java/lang/String.decodeUTF8_UTF16([BII[BIZ)I", ENCODE = "java/lang/String.encodeUTF8_UTF16([BZ)[B";
+const TO_LOWER = "java/lang/StringLatin1.toLowerCase(Ljava/lang/String;[BLjava/util/Locale;)Ljava/lang/String;";
+const TO_UPPER = "java/lang/StringLatin1.toUpperCase(Ljava/lang/String;[BLjava/util/Locale;)Ljava/lang/String;";
+
 export const intrinsics: Natives = {
+  [DECODE]: (t, args) => {
+    const end = decodeUtf8(bytesOf(args[0]), args[1], args[2], unitsOf(args[3]), args[4]);
+    return end < 0 ? bytecode(t, DECODE, args) : end;
+  },
+  [ENCODE]: (t, args) => {
+    const units = unitsOf(args[0]), n = utf8Length(units);
+    if (n < 0) return bytecode(t, ENCODE, args);
+    slots(t.vm);
+    const out = newBytes(n);
+    encodeUtf8(units, out);
+    return new JArray(bytesClass, out);
+  },
+  [TO_LOWER]: (t, args) => changeCase(t, TO_LOWER, args, LOWER),
+  [TO_UPPER]: (t, args) => changeCase(t, TO_UPPER, args, UPPER),
   "java/lang/StringLatin1.equals([B[B)Z": latin1Equals,
   "java/lang/StringLatin1.compareTo([B[B)I": latin1CompareTo,
   "java/lang/StringLatin1.indexOfChar([BIII)I": (_t, [a, ch, from, max]) => scan(bytesOf(a), (ch << 24) >> 24, from, max),
