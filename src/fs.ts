@@ -43,6 +43,8 @@ export interface FileHandle {
   read(dst: Uint8Array, off: number, len: number, pos: number): number;
   write(src: Uint8Array, pos: number): void;
   truncate(size: number): void;
+  // waits until the disk has the file's bytes, and its times too unless dataOnly
+  sync?(dataOnly: boolean): void;
   close(): void;
 }
 
@@ -395,6 +397,7 @@ export class VFS {
       size: () => h.size(),
       ino: () => h.ino(),
       read: (dst, off, len, pos) => h.read(dst, off, len, pos),
+      sync: (dataOnly) => h.sync?.(dataOnly),
       close: () => h.close(),
       write: (src, pos) => { h.write(src, pos); this.changedNormalized(changed, "modify"); },
       truncate: (size) => { h.truncate(size); this.changedNormalized(changed, "modify"); },

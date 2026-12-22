@@ -70,6 +70,7 @@ export class NodeBackend implements Backend {
         while (n < src.length) n += fs.writeSync(fd, src, n, src.length - n, pos + n);
       },
       truncate: (size: number) => fs.ftruncateSync(fd, size),
+      sync: (dataOnly: boolean) => (dataOnly ? fs.fdatasyncSync(fd) : fs.fsyncSync(fd)),
       close: () => fs.closeSync(fd),
     };
   }
