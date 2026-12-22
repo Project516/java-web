@@ -19,7 +19,8 @@ const only = process.env.ONLY;
 const files = readdirSync(src).filter((f) => f.endsWith(".java") && (!only || f.startsWith(only)));
 mkdirSync(out, { recursive: true });
 // A line "// javac: -g" adds javac flags for that file, "// java: -ea" VM flags,
-// and "// throws: NullPointerException" names the exception that ends the program.
+// and "// throws: NullPointerException" names the exception that ends the program
+// with an exit code other than 0.
 const flagged = files.filter((f) => javacFlags(f).length);
 const plain = files.filter((f) => !flagged.includes(f));
 if (plain.length) execFileSync(hotspot("javac"), ["-d", out, ...plain.map((f) => join(src, f))], { stdio: "inherit" });
@@ -33,8 +34,10 @@ for (const file of files) {
   test(main, { skip: main === "Processes" && process.platform !== "linux" }, async () => {
     const ref = spawnSync(hotspot("java"), [...vmFlags, "-cp", out, main], { input, encoding: "utf8" });
     // a program that fails by mistake would still match, with the rest of it never run
-    const uncaught = /^Exception in thread "main" (?:\w+\.)*(\w+)/m.exec(ref.stderr)?.[1];
-    assert.equal(uncaught, flags(file, "throws")[0], ref.stderr);
+    const expected = flags(file, "throws")[0];
+    assert.equal(ref.status !== 0, expected !== undefined, ref.stderr);
+    const uncaught = /^Exception in thread "main" (?:\w+\.)*([\w$]+)/m.exec(ref.stderr)?.[1];
+    if (uncaught !== undefined) assert.equal(uncaught, expected, ref.stderr);
     const stdout: Uint8Array[] = [];
     const stderr: Uint8Array[] = [];
     let code: number;
