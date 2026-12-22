@@ -1,10 +1,14 @@
-// Numbers to text, as intrinsics over the JDK's formatting helpers: the digits
-// of an int or long (DecimalDigits) and the shortest decimal of a double or
-// float (DoubleToDecimal, FloatToDecimal). Their Java bodies work in long
-// arithmetic, which compiled code runs as BigInt; these write the same chars.
+// Numbers to and from text, as intrinsics over the JDK's helpers: the digits
+// of an int or long (DecimalDigits), the shortest decimal of a double or float
+// (DoubleToDecimal, FloatToDecimal), the parsers of long, double and float,
+// hex and UUID strings, and also Long.compress. Their Java bodies work in long
+// arithmetic, which compiled code runs as BigInt, or in a loop per byte; these
+// give the same results.
 
-import type { FieldKey, JArray, JObject } from "../runtime.ts";
-import type { JThread } from "../thread.ts";
+import { JArray, newArrayData } from "../runtime.ts";
+import type { FieldKey, JObject } from "../runtime.ts";
+import type { JThread, NativeGen } from "../thread.ts";
+import { bytecode } from "./util.ts";
 import type { Natives } from "./util.ts";
 
 // s written into a Latin-1 or UTF-16 buffer so that it ends at char index end; returns its start
@@ -227,6 +231,182 @@ function javaDecimal(v: number, isFloat: boolean): string {
   return v < 0 ? "-" + s : s;
 }
 
+// ---- text to numbers -----------------------------------------------------------
+
+// The forms FloatingDecimal.readJavaFormatString accepts: a symbolic value (1),
+// a decimal (2), or a hex float's sign (3), digits before (4) and after (5)
+// the point and binary exponent (6). The rest is left to the Java methods,
+// which throw for it.
+const FLOATING = /^[\x00- ]*(?:([+-]?(?:NaN|Infinity))|(?:([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)|([+-]?)0[xX](?=\.?[0-9a-fA-F])([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?[0-9]+))[fFdD]?)[\x00- ]*$/;
+
+// m × 2^e rounded half even to a binary format of p bits, the smallest of its
+// values 2^least
+function binary(m: bigint, e: number, p: number, least: number): number {
+  const length = m.toString(2).length;
+  if (m === 0n || e + length < least) return 0;
+  const q = Math.max(e + length - p, least), drop = q - e;
+  if (drop <= 0) return Number(m) * 2 ** e;
+  const bits = BigInt(drop);
+  let c = m >> bits;
+  const rest = m - (c << bits), half = 1n << (bits - 1n);
+  if (rest > half || rest === half && c & 1n) c++;
+  return Number(c) * 2 ** q;
+}
+
+function hexFloating(sign: string, int: string, fraction: string, exponent: string, isFloat: boolean): number {
+  const m = BigInt("0x" + int + fraction), e = Number(exponent) - 4 * fraction.length;
+  // fround only turns what is past the largest float into infinity
+  const v = isFloat ? Math.fround(binary(m, e, 24, -149)) : binary(m, e, 53, -1074);
+  return sign === "-" ? -v : v;
+}
+
+// The sign of |s| - a for a decimal numeral s, both nonzero
+function compareDecimal(s: string, a: number): number {
+  const [, int, fraction = "", exponent = "0"] = /([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?$/.exec(s)!;
+  let twos = 0;
+  for (; !Number.isInteger(a); twos++) a *= 2;
+  const tens = Number(exponent) - fraction.length;
+  const x = BigInt(int + fraction) * 10n ** BigInt(Math.max(tens, 0)) << BigInt(twos);
+  const y = BigInt(a) * 10n ** BigInt(Math.max(-tens, 0));
+  return x > y ? 1 : x < y ? -1 : 0;
+}
+
+// The float nearest the decimal s, whose nearest double is d. Rounding d again
+// is wrong only when d is halfway between two floats and s is not.
+function nearestFloat(s: string, d: number): number {
+  const f = Math.fround(d);
+  if (f === d || Number.isNaN(d)) return f;
+  const a = Math.abs(d), near = Math.abs(f);
+  f32[0] = near;
+  u32[0] += near > a ? -1 : 1;
+  const lo = Math.min(near, f32[0]), hi = Math.max(near, f32[0]);
+  // 2^128 stands for infinity, the next step above the largest float
+  if ((lo + Math.min(hi, 2 ** 128)) / 2 !== a) return f;
+  const side = compareDecimal(s, a);
+  const r = side > 0 ? hi : side < 0 ? lo : near;
+  return d < 0 ? -r : r;
+}
+
+const DOUBLE = "jdk/internal/math/FloatingDecimal.parseDouble(Ljava/lang/String;)D";
+const FLOAT = "jdk/internal/math/FloatingDecimal.parseFloat(Ljava/lang/String;)F";
+const LONG = "java/lang/Long.parseLong(Ljava/lang/String;I)J";
+
+function parseFloating(t: JThread, s: JObject | null, isFloat: boolean): number | NativeGen {
+  const m = s === null ? null : FLOATING.exec(t.vm.jsString(s));
+  if (m === null) return bytecode(t, isFloat ? FLOAT : DOUBLE, [s]);
+  const [, symbol, decimal, sign, int, fraction = "", exponent] = m;
+  if (symbol !== undefined) return Number(symbol);
+  if (decimal === undefined) return hexFloating(sign, int, fraction, exponent, isFloat);
+  const d = Number(decimal);
+  return isFloat ? nearestFloat(decimal, d) : d;
+}
+
+// Character.digit of an ASCII char, 36 for any other
+function asciiDigit(c: number): number {
+  if (c <= 57) return c >= 48 ? c - 48 : 36;
+  const letter = c | 32;
+  return letter >= 97 && letter <= 122 ? letter - 87 : 36;
+}
+
+// The long that text spells in radix in ASCII digits, or null
+function longValue(text: string, radix: number): bigint | null {
+  const sign = text[0];
+  let i = sign === "-" || sign === "+" ? 1 : 0;
+  if (i === text.length) return null;
+  // digits gather in a double, which moves into the BigInt before it gets inexact
+  let high = 0n, low = 0, scale = 1;
+  for (; i < text.length; i++) {
+    const d = asciiDigit(text.charCodeAt(i));
+    if (d >= radix) return null;
+    low = low * radix + d;
+    scale *= radix;
+    if (scale > 2 ** 40) {
+      high = high * BigInt(scale) + BigInt(low);
+      if (high >> 64n) return null;
+      low = 0;
+      scale = 1;
+    }
+  }
+  let v = high === 0n ? BigInt(low) : high * BigInt(scale) + BigInt(low);
+  if (sign === "-") v = -v;
+  return v === BigInt.asIntN(64, v) ? v : null;
+}
+
+// null, a bad radix, non-ASCII digits and bad input are for the Java method
+function parseLong(t: JThread, s: JObject | null, radix: number): bigint | NativeGen {
+  const v = s !== null && radix >= 2 && radix <= 36 ? longValue(t.vm.jsString(s), radix) : null;
+  return v ?? bytecode(t, LONG, [s, radix]);
+}
+
+// ---- hex and UUID strings ------------------------------------------------------
+
+const hex16 = (v: bigint) => BigInt.asUintN(64, v).toString(16).padStart(16, "0");
+
+function uuidString(t: JThread, self: JObject): JObject {
+  const msb = hex16(self[t.vm.keyOf("java/util/UUID", "mostSigBits")] as bigint);
+  const lsb = hex16(self[t.vm.keyOf("java/util/UUID", "leastSigBits")] as bigint);
+  return t.vm.str(`${msb.slice(0, 8)}-${msb.slice(8, 12)}-${msb.slice(12)}-${lsb.slice(0, 4)}-${lsb.slice(4)}`);
+}
+
+const LOWER = "0123456789abcdef", UPPER = "0123456789ABCDEF";
+
+// HexFormat.formatOptDelimiter, its range checked by the callers: null unless
+// there is no prefix or suffix and at most a one-byte delimiter
+function formatHex(t: JThread, self: JObject, bytes: JArray, from: number, to: number): JObject | null {
+  const string = (name: string) => self[t.vm.keyOf("java/util/HexFormat", name)] as JObject;
+  const value = (str: JObject) => (str[t.vm.keyOf("java/lang/String", "value")] as JArray).a as Int8Array;
+  const delimiter = string("delimiter"), sep = value(delimiter);
+  const oneByte = sep.length === 1 && delimiter[t.vm.keyOf("java/lang/String", "coder")] === 0;
+  if (value(string("prefix")).length !== 0 || value(string("suffix")).length !== 0 || sep.length !== 0 && !oneByte) return null;
+  const digits = self[t.vm.keyOf("java/util/HexFormat", "ucase")] ? UPPER : LOWER;
+  const stride = 2 + sep.length, length = (to - from) * stride - sep.length;
+  const out = newArrayData("B", length) as Int8Array, src = bytes.a as Int8Array;
+  for (let i = from, p = 0; i < to; i++, p += stride) {
+    const b = src[i];
+    out[p] = digits.charCodeAt((b >> 4) & 15);
+    out[p + 1] = digits.charCodeAt(b & 15);
+    if (sep.length !== 0 && i + 1 < to) out[p + 2] = sep[0];
+  }
+  const result = t.vm.newObject(t.vm.loadBootOrFail("java/lang/String"));
+  result[t.vm.keyOf("java/lang/String", "value")] = new JArray(t.vm.primArrayClass("B"), out);
+  result[t.vm.keyOf("java/lang/String", "coder")] = 0;
+  return result;
+}
+
+// ---- Long.compress -------------------------------------------------------------
+
+// Integer.compress, from Hacker's Delight 7.4
+function compress32(x: number, mask: number): number {
+  let m = mask, mk = ~m << 1;
+  x &= m;
+  for (let i = 0; i < 5; i++) {
+    let mp = mk ^ (mk << 1);
+    mp ^= mp << 2;
+    mp ^= mp << 4;
+    mp ^= mp << 8;
+    mp ^= mp << 16;
+    const mv = mp & m, bits = x & mv;
+    m = (m ^ mv) | (mv >>> (1 << i));
+    x = (x ^ bits) | (bits >>> (1 << i));
+    mk &= ~mp;
+  }
+  return x;
+}
+
+function bitCount(x: number): number {
+  x -= (x >>> 1) & 0x55555555;
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return Math.imul((x + (x >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+}
+
+const low32 = (v: bigint) => Number(BigInt.asIntN(32, v));
+
+function compress64(x: bigint, mask: bigint): bigint {
+  const low = low32(mask), high = low32(mask >> 32n);
+  const top = compress32(low32(x >> 32n), high) >>> 0, bottom = compress32(low32(x), low) >>> 0;
+  return BigInt.asIntN(64, BigInt(top) << BigInt(bitCount(low)) | BigInt(bottom));
+}
+
 // ---- intrinsics ----------------------------------------------------------------
 
 const DD = "jdk/internal/util/DecimalDigits.";
@@ -247,6 +427,12 @@ function putDecimal(t: JThread, self: JObject, buf: JArray, index: number, v: nu
 const size = (v: number | bigint) => String(v).length;
 
 export const intrinsics: Natives = {
+  "java/util/UUID.toString()Ljava/lang/String;": (t, [self]) => uuidString(t, self),
+  "java/util/HexFormat.formatOptDelimiter([BII)Ljava/lang/String;": (t, [self, bytes, from, to]) => formatHex(t, self, bytes, from, to),
+  "java/lang/Long.compress(JJ)J": (_t, [x, mask]) => compress64(x, mask),
+  [LONG]: (t, [s, radix]) => parseLong(t, s, radix),
+  [DOUBLE]: (t, [s]) => parseFloating(t, s, false),
+  [FLOAT]: (t, [s]) => parseFloating(t, s, true),
   [`${DD}stringSize(I)I`]: (_t, [i]) => size(i),
   [`${DD}stringSize(J)I`]: (_t, [l]) => size(l),
   [`${DD}uncheckedGetCharsLatin1(II[B)I`]: (_t, [i, index, buf]) => putBefore((buf as JArray).a as Int8Array, index, String(i), false),

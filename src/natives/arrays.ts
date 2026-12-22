@@ -4,8 +4,9 @@
 
 import { JObject } from "../runtime.ts";
 import type { JArray } from "../runtime.ts";
-import type { JThread, NativeGen } from "../thread.ts";
+import type { JThread } from "../thread.ts";
 import { bytesAt } from "./misc.ts";
+import { bytecode } from "./util.ts";
 import type { Natives } from "./util.ts";
 
 const AS = "jdk/internal/util/ArraysSupport.";
@@ -71,23 +72,19 @@ function hashCode(h: number, array: JArray, from: number, len: number, type: num
   return h;
 }
 
-function* javaFill(t: JThread, key: string, args: any[]): NativeGen {
-  yield t.call(t.vm.loadBoot("java/util/Arrays")!.methodMap.get(key)!.original!, ...args);
-}
-
 // Arrays.fill(a, v) and fill(a, from, to, v). The Java method runs, and
 // throws, when an argument is wrong.
 function fill(t: JThread, key: string, args: any[], a: JArray | null, from: number, to: number, v: any) {
   if (a === null || from < 0 || from > to || to > a.a.length ||
-    (v instanceof JObject && !v.cls.isAssignableTo(a.cls.component!))) return javaFill(t, key, args);
+    (v instanceof JObject && !v.cls.isAssignableTo(a.cls.component!))) return bytecode(t, key, args);
   (a.a as any[]).fill(v, from, to);
 }
 
 const fills: Natives = {};
 for (const k of ["J", "I", "S", "C", "B", "Z", "D", "F", "Ljava/lang/Object;"]) {
-  const all = `fill([${k}${k})V`, range = `fill([${k}II${k})V`;
-  fills[`java/util/Arrays.${all}`] = (t, args) => fill(t, all, args, args[0], 0, args[0] === null ? 0 : args[0].a.length, args[1]);
-  fills[`java/util/Arrays.${range}`] = (t, args) => fill(t, range, args, args[0], args[1], args[2], args[3]);
+  const all = `java/util/Arrays.fill([${k}${k})V`, range = `java/util/Arrays.fill([${k}II${k})V`;
+  fills[all] = (t, args) => fill(t, all, args, args[0], 0, args[0] === null ? 0 : args[0].a.length, args[1]);
+  fills[range] = (t, args) => fill(t, range, args, args[0], args[1], args[2], args[3]);
 }
 
 export const intrinsics: Natives = {
