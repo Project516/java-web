@@ -6,7 +6,7 @@ import type { Stat } from "../fs.ts";
 import { preCloseSock } from "../sockets.ts";
 import { closeInotify, sockRead, sockReadv, sockWrite, sockWritev } from "./sockets.ts";
 import { JThread, PendingThrow } from "../thread.ts";
-import { closeFd, DirectoryFile, newFd, fileInode, fileOf, flush, flushOrThrow, openFile, removePath, renamePath, resolvePath, setMtime, syncPath, writeFailed, writeHooks } from "./io.ts";
+import { closeFd, DeviceFile, DirectoryFile, newFd, fileInode, fileOf, flush, flushOrThrow, openFile, removePath, renamePath, resolvePath, setMtime, syncPath, writeFailed, writeHooks } from "./io.ts";
 import type { OpenFile } from "./io.ts";
 import type { Natives } from "./util.ts";
 
@@ -416,10 +416,8 @@ function copyFd(t: JThread, dst: number, src: number): number {
   return 0;
 }
 
-// The copy of transferTo0 and transferFrom0 between two files, as
-// copy_file_range does: up to count bytes, both positions advancing. An
-// appending target and a file copied onto itself are left to Java's fallbacks,
-// as HotSpot leaves them.
+// The copy of transferTo0 and transferFrom0, as copy_file_range does: up to
+// count bytes, both positions advancing.
 function transfer(from: OpenFile, to: OpenFile, count: number): bigint {
   to.offload(Math.min(count, from.size - from.pos));
   const buf = new Uint8Array(Math.min(count, 64 << 10));
@@ -433,10 +431,13 @@ function transfer(from: OpenFile, to: OpenFile, count: number): bigint {
   return BigInt(total);
 }
 
-function transferable(t: JThread, src: JObject, dst: JObject, append: number): [OpenFile, OpenFile] | null {
+// An appending target, a device and a file copied onto itself are left to
+// Java's fallbacks, as HotSpot leaves them.
+function transferable(t: JThread, src: JObject, dst: JObject): [OpenFile, OpenFile] | null {
   const files = t.vm.state.get("fds")?.files;
   const from = files?.get(fdNum(t, src)), to = files?.get(fdNum(t, dst));
-  return from && to && !append && from.contents !== to.contents && !(from instanceof DirectoryFile) && to.writable ? [from, to] : null;
+  const plain = (f: OpenFile) => !(f instanceof DeviceFile || f instanceof DirectoryFile);
+  return from && to && to.writable && !to.append && from.contents !== to.contents && plain(from) && plain(to) ? [from, to] : null;
 }
 
 const FD = "java/io/FileDescriptor";
@@ -664,8 +665,8 @@ Object.assign(natives, {
   },
   "sun/nio/ch/FileDispatcherImpl.init0()V": () => undefined,
   // the source is read at position and keeps its own
-  "sun/nio/ch/FileDispatcherImpl.transferTo0(Ljava/io/FileDescriptor;JJLjava/io/FileDescriptor;Z)J": (t: JThread, [src, position, count, dst, append]: any[]) => {
-    const pair = transferable(t, src, dst, append);
+  "sun/nio/ch/FileDispatcherImpl.transferTo0(Ljava/io/FileDescriptor;JJLjava/io/FileDescriptor;Z)J": (t: JThread, [src, position, count, dst]: any[]) => {
+    const pair = transferable(t, src, dst);
     if (!pair) return BigInt(UNSUPPORTED_CASE);
     const [from, to] = pair, save = from.pos;
     from.pos = Number(position);
@@ -673,8 +674,8 @@ Object.assign(natives, {
     finally { from.pos = save; }
   },
   // the target is written at position and keeps its own
-  "sun/nio/ch/FileDispatcherImpl.transferFrom0(Ljava/io/FileDescriptor;Ljava/io/FileDescriptor;JJZ)J": (t: JThread, [src, dst, position, count, append]: any[]) => {
-    const pair = transferable(t, src, dst, append);
+  "sun/nio/ch/FileDispatcherImpl.transferFrom0(Ljava/io/FileDescriptor;Ljava/io/FileDescriptor;JJZ)J": (t: JThread, [src, dst, position, count]: any[]) => {
+    const pair = transferable(t, src, dst);
     if (!pair) return BigInt(UNSUPPORTED_CASE);
     const [from, to] = pair, save = to.pos;
     to.pos = Number(position);

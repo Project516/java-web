@@ -304,7 +304,7 @@ export class DirectoryFile extends OpenFile {
 }
 
 // Reads and writes a character device as a stream.
-class DeviceFile extends OpenFile {
+export class DeviceFile extends OpenFile {
   constructor(path: string) {
     super(path, new Uint8Array(0), true);
   }

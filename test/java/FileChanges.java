@@ -130,6 +130,10 @@ public class FileChanges {
                 System.out.println(e.getClass().getSimpleName());
             }
         }
+        try (FileChannel zero = FileChannel.open(Path.of("/dev/zero"));
+             FileChannel b = FileChannel.open(to, StandardOpenOption.WRITE)) {
+            mix(b.transferFrom(zero, 3, 10));
+        }
         mix(Arrays.hashCode(Files.readAllBytes(from)));
         mix(Arrays.hashCode(Files.readAllBytes(to)));
     }
