@@ -8,7 +8,7 @@ import {
 } from "./thread.ts";
 import type { NativeGen } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
-import { INTERPRET, PUSHED, compileIfHot, hooks, noteBackedge } from "./jit.ts";
+import { INTERPRET, PUSHED, THROWN, UNWIND, compileIfHot, hooks, noteBackedge } from "./jit.ts";
 import { unmountNative } from "./natives/continuation.ts";
 import { registerFinalizer } from "./natives/ref.ts";
 
@@ -766,7 +766,8 @@ export function handleError(t: JThread, e: unknown) {
 // Interprets a call from compiled code nested on the JS stack, as a direct
 // call runs, so the caller need not spill. Returns m's result, PUSHED when
 // the call must finish in the run loop (its frames stay and the caller
-// spills), or INTERPRET when the run loop must make the call.
+// spills), INTERPRET when the run loop must make the call, or THROWN with the
+// exception in t.thrown.
 function callNested(t: JThread, m: JMethod, args: any[]): any {
   if (m.isSynchronized || t.frames.length - t.base >= MAX_DIRECT || t.frames.length >= t.stackLimit) return INTERPRET;
   if (m.jit === null && !m.noJit) compileIfHot(t, m);
@@ -793,7 +794,7 @@ function callNested(t: JThread, m: JMethod, args: any[]): any {
     else {
       const n = t.frames.length;
       try {
-        jit(t, top);
+        if (jit(t, top) === UNWIND) return THROWN;
       } catch (e) {
         if (t.frames.length < depth) throw e;
         handleError(t, e);

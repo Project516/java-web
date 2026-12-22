@@ -181,6 +181,8 @@ export class JThread {
   // run loop last entered compiled code
   ret: any = undefined;
   base = 0;
+  // the exception of a direct compiled call that returned UNWIND
+  thrown: JObject | null = null;
   // what is left of the run loop's budget while compiled code runs: its
   // loops and the calls it interprets in place spend it
   slice = 0;

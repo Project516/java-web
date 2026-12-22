@@ -190,25 +190,33 @@ function fallback(t: JThread, f: Frame) {
   return SUSPEND;
 }
 
-// An exception in compiled code: the pc of the handler (>= 0); an exit code
-// to take, as -x - 2; or -1 when the frame is gone and the code returns.
+// Unwinds a compiled frame for the exception t.thrown: the pc of the handler
+// (>= 0); an exit code to take, as -x - 2; or -1 when the frame is gone and the
+// code returns. A direct call then returns UNWIND, and its caller goes on from
+// there: a JS throw would cost microseconds in each frame.
+function unwind(t: JThread, f: Frame, pc: number): number {
+  const exc = t.thrown!;
+  // a debugger sees the throw from the frame it happens in, through raise
+  const h = t.vm.debugger !== null ? -2 : hooks.findHandler(t, f, pc, exc);
+  if (h >= 0) return h;
+  if (h < -1) return errorExit(f, pc);
+  hooks.popFrame(t, f);
+  if (!f.direct) hooks.raise(t, exc);
+  return -1;
+}
+
+function errorExit(f: Frame, pc: number): number {
+  f.direct = false;
+  return -(pc * exitCode(1, 0, 0) + EXIT_ERROR) - 2;
+}
+
+// A JS exception in compiled code, with results as for unwind.
 function caught(t: JThread, f: Frame, pc: number, e: unknown): number {
-  const error = (at: number) => {
-    f.direct = false;
-    return -(at * exitCode(1, 0, 0) + EXIT_ERROR) - 2;
-  };
   if (e instanceof JavaThrow) {
-    // a debugger sees the throw from the frame it happens in, through raise
-    if (t.vm.debugger !== null) return error(pc);
-    const h = hooks.findHandler(t, f, pc, e.obj);
-    if (h >= 0) return h;
-    if (h < -1) return error(pc);
-    hooks.popFrame(t, f);
-    if (f.direct) throw e;
-    hooks.raise(t, e.obj);
-    return -1;
+    t.thrown = e.obj;
+    return unwind(t, f, pc);
   }
-  return error(e instanceof PendingThrow && e.pc !== undefined ? e.pc : pc);
+  return errorExit(f, e instanceof PendingThrow && e.pc !== undefined ? e.pc : pc);
 }
 
 // Leaves compiled code through an exit once its frame is spilled.
@@ -249,6 +257,10 @@ function at(e: PendingThrow, pc: number | undefined): PendingThrow {
 
 // results of runtime.slowCall
 export const PUSHED = Object.freeze({ pushed: true }), INTERPRET = Object.freeze({ interpret: true });
+export const THROWN = Object.freeze({ thrown: true });
+// what compiled code returns when it is gone and its caller has t.thrown to
+// handle, as against 0 for a result in t.ret and 1 for frames left to the run loop
+export const UNWIND = 2;
 
 const STRING_BUILDER = "java/lang/StringBuilder";
 
@@ -275,6 +287,7 @@ const runtime = {
   fallback,
   viaInterpreter,
   caught,
+  unwind,
   leave,
   basicTarget(t: JThread, mh: JObject | null, pc: number): JMethod {
     if (mh === null) npeAt(pc);
@@ -327,7 +340,8 @@ const runtime = {
   },
   // A call that is not direct: the result of a native or an interpreted
   // method. When the callee's frames must finish in the run loop (xp) or the
-  // run loop must make the call (xi), returns E with the exit code in xc.
+  // run loop must make the call (xi), returns E with the exit code in xc. For
+  // an exception, xc is negative.
   slowCall(t: JThread, m: JMethod, args: any[], xp: number, xi: number): any {
     let r;
     if (m.isAbstract) r = INTERPRET;
@@ -343,13 +357,23 @@ const runtime = {
         r = PUSHED;
       } else if (m.ret === "Z" && typeof r === "boolean") r = r ? 1 : 0;
     }
-    if (r === PUSHED) runtime.xc = xp;
+    if (r === THROWN) runtime.xc = -1;
+    else if (r === PUSHED) runtime.xc = xp;
     else if (r === INTERPRET) runtime.xc = xi;
     else return r;
     return runtime.E;
   },
   E: Object.freeze({ exit: true }),
   xc: 0,
+  // a direct call that did not return: E, with the exit code as for slowCall
+  left(t: JThread, cf: Frame, r: number, xp: number) {
+    if (r === UNWIND) runtime.xc = -1;
+    else {
+      t.unpool(cf);
+      runtime.xc = xp;
+    }
+    return runtime.E;
+  },
   // slowCall's counterpart for a virtual call that missed its inlining guard:
   // dispatches through the site's cache and calls a compiled target directly.
   // Up to four argument slots come as parameters, more in an array.
@@ -358,12 +382,8 @@ const runtime = {
     const tm: JMethod = a0 !== null && a0.cls === ic[0] ? ic[1] : runtime.select(a0, ic, pc);
     let cf: Frame | null;
     if (tm.jit !== null && (cf = t.enter(tm, a0)) !== null) {
-      if ((tm.jit as (...a: any[]) => number)(t, cf, a0, a1, a2, a3) !== 0) {
-        t.unpool(cf);
-        runtime.xc = xp;
-        return runtime.E;
-      }
-      return t.ret;
+      const r = (tm.jit as (...a: any[]) => number)(t, cf, a0, a1, a2, a3);
+      return r === 0 ? t.ret : runtime.left(t, cf, r, xp);
     }
     return runtime.callvSlow(t, tm, [a0, a1, a2, a3], xp, xi);
   },
@@ -373,12 +393,8 @@ const runtime = {
     const tm: JMethod = recv !== null && recv.cls === ic[0] ? ic[1] : runtime.select(recv, ic, pc);
     let cf: Frame | null;
     if (tm.jit !== null && (cf = t.enter(tm, recv)) !== null) {
-      if ((tm.jit as (...a: any[]) => number)(t, cf, ...args) !== 0) {
-        t.unpool(cf);
-        runtime.xc = xp;
-        return runtime.E;
-      }
-      return t.ret;
+      const r = (tm.jit as (...a: any[]) => number)(t, cf, ...args);
+      return r === 0 ? t.ret : runtime.left(t, cf, r, xp);
     }
     return runtime.callvSlow(t, tm, args, xp, xi);
   },
@@ -1021,11 +1037,15 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   out.push(`if(L===null){${params.map((p, i) => typed(i, p)).join("")}${unset}}else{${Array.from({ length: nl }, (_, i) => typed(i, `L[${i}]`)).join("")}${Array.from({ length: ns }, (_, i) => `${S(i)}=S[${i}];`).join("")}}`);
   // a frame the interpreter left elsewhere steps to the next entry
   const elsewhere = "default:return rt.viaInterpreter(t,f);}";
-  out.push(`X:{D:for(;;){try{${plan.body ? `${start}${elsewhere}}` : "switch(pc){"}`);
+  // U holds the code, which breaks out of it with t.thrown set
+  const unwound = `if(xs>=0){${S(0)}=t.thrown;t.thrown=null;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=new rt.JavaThrow(t.thrown);break X;}return f.direct?${UNWIND}:1;`;
+  out.push(`X:{D:for(;;){try{U:{${plan.body ? `${start}${elsewhere}}` : "switch(pc){"}`);
   out.push(...top.out);
-  out.push(`${plan.body ? "" : elsewhere}}catch(e){`);
+  out.push(`${plan.body ? "" : elsewhere}}}catch(e){`);
   if (g.regions.length) out.push(deoptCatch(g));
-  out.push(`xs=rt.caught(t,f,pc,e);if(xs>=0){${S(0)}=e.obj;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=e;break X;}return 1;}}}`);
+  out.push(`xs=rt.caught(t,f,pc,e);if(xs>=0){${S(0)}=t.thrown;t.thrown=null;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=e;break X;}return f.direct?${UNWIND}:1;}`);
+  // outside the try, since unwind throws when the frames below belong to a nested run of the interpreter
+  out.push(`xs=rt.unwind(t,f,pc);${unwound}}}`);
   // the shared exit: spill into the frame's arrays, then leave as x says
   const stack = Array.from({ length: ns }, (_, i) => `case ${ns - i}:S[${ns - i - 1}]=${S(ns - i - 1)};`).join("");
   out.push(`f.pc=x>>>13;xs=x>>>3&1023;${spillLocals()}switch(xs){${stack}}f.sp=xs;return rt.leave(t,f,x,xe);})`);
@@ -1445,7 +1465,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
     case 0xbe: emit(`if(${top()}===null)np(${pc});${top()}=${top()}.a.length;`); break;
     case 0xbf:
       if (region) throw NO_INLINE;
-      emit(`if(${top()}===null)np(${pc});throw new rt.JavaThrow(${top()});`);
+      emit(`if(${top()}===null)np(${pc});t.thrown=${top()};break U;`);
       break;
     case 0xc0: case 0xc1: {
       const k = cls.rcp[idx2] as JClass | undefined;
@@ -1892,11 +1912,11 @@ function genInvoke(
   const res = (v: string) => (ret === "V" ? "" : `s${base}=${v};`);
   const recv = target.isStatic ? "null" : args[0];
   parts.push(`if(tm.jit!==null&&(cf=t.enter(tm,${recv}))!==null){`);
-  parts.push(`r=tm.jit(t,cf${args.map((x) => "," + x).join("")});if(r!==0){t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}`);
+  parts.push(`r=tm.jit(t,cf${args.map((x) => "," + x).join("")});if(r!==0){if(r===2)break U;t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}`);
   parts.push(`${res("t.ret")}}`);
   // a native callee runs here; anything else goes through the interpreter
   const xp = g.xcode(pc, base, EXIT_SUSPEND), xi = g.xcode(pc, slowDepth, EXIT_INTERPRET);
-  parts.push(`else{v=rt.slowCall(t,tm,[${nativeArgs(target, args).join(",")}],${xp},${xi});if(v===rt.E){x=rt.xc;break X;}`);
+  parts.push(`else{v=rt.slowCall(t,tm,[${nativeArgs(target, args).join(",")}],${xp},${xi});if(v===rt.E){if((x=rt.xc)<0)break U;break X;}`);
   parts.push(`${res("v")}if(t.state!==0)${exit(next, ret === "V" ? base : base + (isWide(ret) ? 2 : 1), EXIT_SUSPEND)}}`);
   return parts.join("");
 }
@@ -1911,7 +1931,7 @@ function genGuardMiss(g: Gen, pc: number, next: number, d: number, target: JMeth
   const xp = g.xcode(pc, base, EXIT_SUSPEND), xi = g.xcode(pc, d, EXIT_INTERPRET);
   const cell = g.K([null, null, target.key, false]);
   const call = n <= 4 ? `rt.callv(t,f,${cell},${pc},${xp},${xi},${args})` : `rt.callvMany(t,f,${cell},[${args}],${pc},${xp},${xi})`;
-  return `v=${call};if(v===rt.E){x=rt.xc;break X;}${ret === "V" ? "" : `s${base}=v;`}` +
+  return `v=${call};if(v===rt.E){if((x=rt.xc)<0)break U;break X;}${ret === "V" ? "" : `s${base}=v;`}` +
     `if(t.state!==0)${g.exit(next, ret === "V" ? base : base + (isWide(ret) ? 2 : 1), EXIT_SUSPEND)}`;
 }
 
@@ -1952,14 +1972,14 @@ function genPolymorphic(g: Gen, pc: number, next: number, d: number, target: JMe
       const push = target.ret === "V" ? "" : `s${base}=t.ret;`;
       return `if(${args[0]}!==null&&${args[0]}===${cell}[0]){f.pc=${pc};tm=${cell}[1];` +
         `if(tm.jit!==null&&tm.cls.state===${INITIALIZED}&&(cf=t.enter(tm,null))!==null){` +
-        `r=tm.jit(t,cf${args.map((x) => "," + x).join("")});if(r!==0){t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}${push}}` +
+        `r=tm.jit(t,cf${args.map((x) => "," + x).join("")});if(r!==0){if(r===2)break U;t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}${push}}` +
         `else{${call(pc, d)}}}else{rt.vhTarget(t,${cell},${args[0]},${K(link.appendix)});${code}}`;
     }
   }
   const push = target.ret === "V" ? "" : `s${base}=t.ret;`;
   return `f.pc=${pc};${select}` +
     `if(tm.jit!==null&&tm.cls.state===${INITIALIZED}&&(cf=t.enter(tm,${callArgs[0] ?? "null"}))!==null){` +
-    `r=tm.jit(t,cf${callArgs.map((x) => "," + x).join("")});if(r!==0){t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}` +
+    `r=tm.jit(t,cf${callArgs.map((x) => "," + x).join("")});if(r!==0){if(r===2)break U;t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}` +
     `${push}}else{${call(pc, d)}}`;
 }
 
