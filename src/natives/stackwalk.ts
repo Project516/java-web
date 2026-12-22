@@ -1,7 +1,7 @@
 // StackWalker (StackStreamFactory) and Thread.getStackTrace for other threads.
 
 import type { JArray, JMethod, JObject } from "../runtime.ts";
-import type { JThread, NativeGen } from "../thread.ts";
+import type { AnyFrame, JThread, NativeGen } from "../thread.ts";
 import { frozenFrames } from "./continuation.ts";
 import { fillElement } from "./lang.ts";
 import { annotationTypes, isCallerSensitive, resolvedMethodName } from "./invoke.ts";
@@ -15,7 +15,7 @@ const SFI = "java/lang/StackFrameInfo", CFI = "java/lang/ClassFrameInfo";
 const ASW = "java/lang/StackStreamFactory$AbstractStackWalker";
 
 interface Frame { m: JMethod; pc: number }
-interface Walk { frames: Frame[]; pos: number }
+type Walk = Iterator<Frame>;
 
 let nextAnchor = 1n;
 
@@ -49,12 +49,24 @@ function isWalkerImpl(m: JMethod): boolean {
   return c.name === "java/lang/StackWalker" || c.name === ASW || c.superclass?.name === ASW;
 }
 
+// The frames a walk visits, from the top, read as it asks for them.
+function* walked(t: JThread, frames: AnyFrame[], skip: number, hidden: boolean): Generator<Frame> {
+  let below = false;
+  for (const f of javaFrames(t, frames)) {
+    below ||= !isWalkerImpl(f.m);
+    if (!below || skip-- > 0) continue;
+    if (hidden || !isHidden(f.m)) yield f;
+  }
+}
+
 // Fills frames[start, end) from the walk; returns the number filled.
 function fill(t: JThread, mode: number, w: Walk, frames: JArray, start: number, end: number): number {
   const vm = t.vm;
   let n = 0;
-  for (let i = start; i < end && w.pos < w.frames.length; i++) {
-    const { m, pc } = w.frames[w.pos++];
+  for (let i = start; i < end; i++) {
+    const next = w.next();
+    if (next.done) break;
+    const { m, pc } = next.value;
     const o = frames.a[i] as JObject;
     const flags = vm.getField(o, CFI, "flags") | flagsOf(m);
     vm.setField(o, CFI, "flags", flags);
@@ -77,13 +89,10 @@ export const natives: Natives = {
   "java/lang/StackStreamFactory$AbstractStackWalker.callStackWalk(IILjdk/internal/vm/ContinuationScope;Ljdk/internal/vm/Continuation;II[Ljava/lang/Object;)Ljava/lang/Object;":
     function* (t, [self, mode, skip, , cont, bufSize, start, frames]): NativeGen {
       // a continuation is walked while it is not mounted, as Continuation.getStackTrace does
-      let list: Frame[] = [...javaFrames(t, cont ? frozenFrames(cont) ?? [] : t.frames)];
-      let i = 0;
-      while (i < list.length && isWalkerImpl(list[i].m)) i++;
-      list = list.slice(i + skip);
-      if (!(mode & SHOW_HIDDEN_FRAMES)) list = list.filter((f) => !isHidden(f.m));
+      const lazy = walked(t, cont ? frozenFrames(cont) ?? [] : t.frames, skip, (mode & SHOW_HIDDEN_FRAMES) !== 0);
       const anchor = nextAnchor++;
-      const w: Walk = { frames: list, pos: 0 };
+      // a virtual thread that unmounts during the walk takes its frames along, so they are read now
+      const w: Walk = t.mounted === null ? lazy : [...lazy].values();
       walks(t).set(anchor, w);
       try {
         const n = fill(t, mode, w, frames, start, bufSize);

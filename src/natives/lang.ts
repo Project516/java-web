@@ -4,7 +4,7 @@ import { isHidden } from "./stackwalk.ts";
 import { gcStats, javaHeap } from "./management.ts";
 import { assertionsEnabled } from "../assertions.ts";
 import { normalize } from "../fs.ts";
-import { ACC_INTERFACE, JArray, JClass, JObject, MAX_HEAP, collector, dataOf, fieldsOf, monitorOf, newArrayData, releasePins, setData, setFields } from "../runtime.ts";
+import { ACC_INTERFACE, INITIALIZED, JArray, JClass, JObject, MAX_HEAP, collector, dataOf, fieldsOf, monitorOf, newArrayData, releasePins, setData, setFields } from "../runtime.ts";
 import type { Monitor } from "../runtime.ts";
 import { canUnmount, dropOwned, unblockOnRelease } from "./continuation.ts";
 import { collect, registerFinalizer, releaseFinalizerCycles, releaseSoftReferences } from "./ref.ts";
@@ -417,10 +417,16 @@ export function fillElement(t: JThread, e: JObject, c: JClass, method: string, p
   vm.setField(e, S, "lineNumber", pc === -2 ? -2 : m ? m.lineAt(pc) : -1);
 }
 
-function* forName(t: JThread, name: string, init: boolean, loader: JObject | null): NativeGen {
-  const vm = t.vm;
+function forName(t: JThread, name: string, init: boolean, loader: JObject | null): JObject | NativeGen {
   if (name.includes("/") || name.length === 0 || /^\[{256}/.test(name)) throw new PendingThrow("java/lang/ClassNotFoundException", name);
   const internal = name.replace(/\./g, "/");
+  const found = t.vm.findLoaded(loader, internal);
+  if (found && (!init || found.state === INITIALIZED || found.component)) return t.vm.mirror(found);
+  return loadForName(t, name, internal, init, loader);
+}
+
+function* loadForName(t: JThread, name: string, internal: string, init: boolean, loader: JObject | null): NativeGen {
+  const vm = t.vm;
   let c: JClass;
   try {
     c = yield* vm.loadClassGen(t, loader, internal, true);
@@ -430,7 +436,7 @@ function* forName(t: JThread, name: string, init: boolean, loader: JObject | nul
     }
     throw e;
   }
-  if (init && c.state !== 3 && !c.component) yield* vm.initGen(t, c);
+  if (init && c.state !== INITIALIZED && !c.component) yield* vm.initGen(t, c);
   return vm.mirror(c);
 }
 

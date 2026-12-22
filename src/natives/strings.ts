@@ -10,6 +10,7 @@ import type { FieldKey, JClass, JMethod, JObject } from "../runtime.ts";
 import { PendingThrow } from "../thread.ts";
 import type { JThread } from "../thread.ts";
 import type { JVM } from "../jvm.ts";
+import { VIEW_MIN, firstDiff } from "./arrays.ts";
 import type { Natives } from "./util.ts";
 
 const ASB = "java/lang/AbstractStringBuilder", STR = "java/lang/String";
@@ -300,24 +301,92 @@ function imageString(t: JThread, args: any[]): JObject {
   return vm.str(text);
 }
 
-// StringLatin1.equals and compareTo, intrinsics in HotSpot too; bytes compare unsigned.
+// StringLatin1 and StringUTF16 methods that HotSpot replaces with intrinsics.
+// The callers in String and AbstractStringBuilder have checked the ranges.
+
+const bytesOf = (a: JArray) => a.a as Int8Array;
+const charsOf = (a: JArray) => a.a as Uint16Array;
+
+// The UTF-16 units of a String's or builder's byte array. The VM allocated it, so it is aligned.
+const unitsOf = (a: JArray) => new Uint16Array(bytesOf(a).buffer, bytesOf(a).byteOffset, bytesOf(a).length >> 1);
+
 function latin1Equals(_t: JThread, [a, b]: JArray[]): number {
-  const x = a.a as Int8Array, y = b.a as Int8Array;
-  if (x.length !== y.length) return 0;
-  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return 0;
-  return 1;
+  const x = bytesOf(a), y = bytesOf(b);
+  return x.length === y.length && firstDiff(x, 0, y, 0, x.length) < 0 ? 1 : 0;
 }
 
 function latin1CompareTo(_t: JThread, [a, b]: JArray[]): number {
-  const x = a.a as Int8Array, y = b.a as Int8Array;
-  const n = Math.min(x.length, y.length);
-  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return (x[i] & 0xff) - (y[i] & 0xff);
-  return x.length - y.length;
+  const x = bytesOf(a), y = bytesOf(b);
+  const i = firstDiff(x, 0, y, 0, Math.min(x.length, y.length));
+  return i < 0 ? x.length - y.length : (x[i] & 0xff) - (y[i] & 0xff);
+}
+
+function utf16CompareTo(_t: JThread, [a, b]: JArray[]): number {
+  const x = unitsOf(a), y = unitsOf(b);
+  const i = firstDiff(bytesOf(a), 0, bytesOf(b), 0, Math.min(x.length, y.length) * 2);
+  return i < 0 ? x.length - y.length : x[i >> 1] - y[i >> 1];
+}
+
+// Index of v in a[from, max), or -1. The engine's indexOf scans many elements
+// at a time, but a short loop beats the call.
+function scan(a: Int8Array | Uint16Array, v: number, from: number, max: number): number {
+  const near = Math.min(max, from + 32);
+  for (let i = from; i < near; i++) if (a[i] === v) return i;
+  if (near >= max) return -1;
+  // only up to max: the rest can be long
+  const i = a.subarray(near, max).indexOf(v);
+  return i < 0 ? -1 : near + i;
+}
+
+// Index of the first n elements of s in a[from, count), or -1; mask takes a
+// byte of s to an element of a.
+function search(a: Int8Array | Uint16Array, count: number, s: Int8Array | Uint16Array, n: number, from: number, mask: number): number {
+  const first = s[0] & mask, end = count - n + 1;
+  for (let i = from; (i = scan(a, first, i, end)) >= 0; i++) {
+    let k = 1;
+    while (k < n && a[i + k] === (s[k] & mask)) k++;
+    if (k === n) return i;
+  }
+  return -1;
+}
+
+// Copies units to bytes up to the first one above 0xff; returns how many it copied.
+function compress(src: Uint16Array, sp: number, dst: Int8Array, dp: number, n: number): number {
+  for (let i = 0; i < n; i++) {
+    const c = src[sp + i];
+    if (c > 0xff) return i;
+    dst[dp + i] = c;
+  }
+  return n;
+}
+
+// Copies bytes, unsigned, to units.
+function widen(src: Int8Array, sp: number, dst: Uint16Array, dp: number, n: number) {
+  if (n >= VIEW_MIN) dst.set(new Uint8Array(src.buffer, src.byteOffset + sp, n), dp);
+  else for (let i = 0; i < n; i++) dst[dp + i] = src[sp + i] & 0xff;
+}
+
+function charsToBytes(t: JThread, [src, off, n]: any[]): JArray {
+  slots(t.vm);
+  const out = new JArray(bytesClass, newBytes(n * 2));
+  unitsOf(out).set(charsOf(src).subarray(off, off + n));
+  return out;
 }
 
 export const intrinsics: Natives = {
   "java/lang/StringLatin1.equals([B[B)Z": latin1Equals,
   "java/lang/StringLatin1.compareTo([B[B)I": latin1CompareTo,
+  "java/lang/StringLatin1.indexOfChar([BIII)I": (_t, [a, ch, from, max]) => scan(bytesOf(a), (ch << 24) >> 24, from, max),
+  "java/lang/StringLatin1.indexOf([BI[BII)I": (_t, [a, count, s, n, from]) => search(bytesOf(a), count, bytesOf(s), n, from, -1),
+  "java/lang/StringLatin1.inflate([BI[CII)V": (_t, [src, sp, dst, dp, n]) => widen(bytesOf(src), sp, charsOf(dst), dp, n),
+  "java/lang/StringLatin1.inflate([BI[BII)V": (_t, [src, sp, dst, dp, n]) => widen(bytesOf(src), sp, unitsOf(dst), dp, n),
+  "java/lang/StringUTF16.compareTo([B[B)I": utf16CompareTo,
+  "java/lang/StringUTF16.indexOfChar([BIII)I": (_t, [a, ch, from, max]) => scan(unitsOf(a), ch, from, max),
+  "java/lang/StringUTF16.indexOfUnsafe([BI[BII)I": (_t, [a, count, s, n, from]) => search(unitsOf(a), count, unitsOf(s), n, from, -1),
+  "java/lang/StringUTF16.indexOfLatin1Unsafe([BI[BII)I": (_t, [a, count, s, n, from]) => search(unitsOf(a), count, bytesOf(s), n, from, 0xff),
+  "java/lang/StringUTF16.compress([CI[BII)I": (_t, [src, sp, dst, dp, n]) => compress(charsOf(src), sp, bytesOf(dst), dp, n),
+  "java/lang/StringUTF16.compress([BI[BII)I": (_t, [src, sp, dst, dp, n]) => compress(unitsOf(src), sp, bytesOf(dst), dp, n),
+  "java/lang/StringUTF16.toBytes([CII)[B": charsToBytes,
   "jdk/internal/jimage/ImageStringsReader.stringFromByteBuffer(Ljava/nio/ByteBuffer;I)Ljava/lang/String;": imageString,
   [`${ASB}.append(Ljava/lang/String;)L${ASB};`]: appendString,
   "java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;": appendString,

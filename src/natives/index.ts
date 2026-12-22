@@ -1,6 +1,6 @@
 import { natives as continuation } from "./continuation.ts";
 import { intrinsics as arrayIntrinsics } from "./arrays.ts";
-import { intrinsics as bignumIntrinsics, limits as bignumLimits } from "./bignum.ts";
+import { intrinsics as bignumIntrinsics } from "./bignum.ts";
 import { intrinsics as cryptoIntrinsics } from "./crypto.ts";
 import { natives as invoke } from "./invoke.ts";
 import { natives as io } from "./io.ts";
@@ -16,18 +16,18 @@ import { natives as reflect } from "./reflect.ts";
 import { natives as sockets } from "./sockets.ts";
 import { natives as stackwalk } from "./stackwalk.ts";
 import { intrinsics as stringIntrinsics } from "./strings.ts";
+import { intrinsics as mathIntrinsics } from "./math.ts";
 import { intrinsics as numberIntrinsics } from "./numbers.ts";
-import { natives as zip } from "./zip.ts";
+import { intrinsics as zipIntrinsics, natives as zip } from "./zip.ts";
 import { natives as java2d } from "./java2d.ts";
 import { natives as java2dShape } from "./java2d-shape.ts";
 import { natives as java2dAaPgram } from "./java2d-aapgram.ts";
 import { natives as java2dPath } from "./java2d-path.ts";
 import { natives as font } from "./font.ts";
 import { natives as instrument } from "../agents.ts";
-import type { Limits, Natives } from "./util.ts";
+import type { Natives } from "./util.ts";
 
 export const natives: Natives = { ...lang, ...misc, ...io, ...loader, ...reflect, ...invoke, ...zip, ...nio, ...net, ...sockets, ...npe, ...stackwalk, ...ref, ...management, ...continuation, ...java2dShape, ...java2dAaPgram, ...java2dPath, ...java2d, ...font, ...instrument };
 
 // Replace Java (non-native) methods of the JDK.
-export const intrinsics: Natives = { ...miscIntrinsics, ...refIntrinsics, ...stringIntrinsics, ...cryptoIntrinsics, ...arrayIntrinsics, ...numberIntrinsics, ...bignumIntrinsics };
-export const limits: Limits = bignumLimits;
+export const intrinsics: Natives = { ...miscIntrinsics, ...refIntrinsics, ...stringIntrinsics, ...cryptoIntrinsics, ...arrayIntrinsics, ...numberIntrinsics, ...mathIntrinsics, ...zipIntrinsics, ...bignumIntrinsics };

@@ -201,6 +201,18 @@ public class BigNumbers {
     for (BigInteger q : wide.divideAndRemainder(BigInteger.valueOf(1_000_003))) add(q.bitLength() + " " + q.getLowestSetBit());
     attempt(() -> big(BigInteger.ONE.shiftLeft(1 << 30).pow(2)));
     section("wide");
+    // the frames that throw are the JDK's own
+    Runnable[] throwing = {() -> BigInteger.TEN.divide(BigInteger.ZERO), () -> BigInteger.TEN.mod(BigInteger.ZERO),
+        () -> BigInteger.TEN.modInverse(BigInteger.valueOf(20)), () -> BigDecimal.ONE.divide(BigDecimal.valueOf(3))};
+    for (Runnable r : throwing) {
+      try {
+        r.run();
+      } catch (ArithmeticException e) {
+        StringBuilder frames = new StringBuilder(e.getMessage()).append(':');
+        for (StackTraceElement f : e.getStackTrace()) frames.append(' ').append(f.getClassName()).append('.').append(f.getMethodName()).append(':').append(f.getLineNumber());
+        System.out.println(frames.toString().replaceAll("BigNumbers[^ ]*", "-"));
+      }
+    }
   }
 
   static BigDecimal decimal(int i) {

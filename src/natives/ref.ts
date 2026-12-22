@@ -89,7 +89,7 @@ function addPending(s: RefState, ref: JObject) {
   for (const w of s.waiters.splice(0)) w();
 }
 
-function referent(t: JThread, r: JObject): JObject | null {
+export function referent(t: JThread, r: JObject): JObject | null {
   const x = dataOf(r);
   if (x instanceof WeakRef) return x.deref() ?? null;
   return t.vm.getField(r, R, "referent");
@@ -264,18 +264,24 @@ export function restorePending(vm: JVM, pending: JObject[]) {
   refs(vm).pending.push(...pending);
 }
 
+function initReference(vm: JVM, rq: JClass, self: JObject, obj: JObject | null, queue: JObject | null) {
+  const none = vm.getStatic(rq, "NULL_QUEUE");
+  vm.setField(self, R, "queue", queue ?? none);
+  const s = refs(vm);
+  const c = self.cls;
+  if (obj !== null && (c.isSubclassOf(s.weak) || c.isSubclassOf(s.phantom) || c.isSubclassOf(s.soft))) watch(s, self, obj, queue !== null && queue !== none);
+  else vm.setField(self, R, "referent", obj);
+}
+
 // Replace methods that read or write the referent field.
 export const intrinsics: Natives = {
-  [`${R}.<init>(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V`]: function* (t, [self, obj, queue]): NativeGen {
-    const vm = t.vm;
-    const rq = vm.loadBoot("java/lang/ref/ReferenceQueue")!;
-    if (rq.state !== INITIALIZED) yield* vm.initGen(t, rq);
-    const none = vm.getStatic(rq, "NULL_QUEUE");
-    vm.setField(self, R, "queue", queue ?? none);
-    const s = refs(vm);
-    const c = self.cls;
-    if (obj !== null && (c.isSubclassOf(s.weak) || c.isSubclassOf(s.phantom) || c.isSubclassOf(s.soft))) watch(s, self, obj, queue !== null && queue !== none);
-    else vm.setField(self, R, "referent", obj);
+  [`${R}.<init>(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V`]: (t, [self, obj, queue]) => {
+    const rq = t.vm.loadBoot("java/lang/ref/ReferenceQueue")!;
+    if (rq.state === INITIALIZED) return initReference(t.vm, rq, self, obj, queue);
+    return (function* (): NativeGen {
+      yield* t.vm.initGen(t, rq);
+      initReference(t.vm, rq, self, obj, queue);
+    })();
   },
   [`${R}.get()Ljava/lang/Object;`]: (t, [self]) => referent(t, self),
 };

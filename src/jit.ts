@@ -18,13 +18,16 @@
 import { cpB, cpTag, cpValue, Tag, utf8 } from "./classfile.ts";
 import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf, evalBlocked } from "./runtime.ts";
 import { memberTarget } from "./natives/invoke.ts";
-import { WIDTH, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
+import { WIDTH, unalignedGet, unalignedPut, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
 import { concatJoin, concatStrings, isConcatJoin } from "./natives/strings.ts";
+import { fma, fmaFloat, rint } from "./natives/math.ts";
 import { putBefore } from "./natives/numbers.ts";
 import { arraycopy, nanoTime } from "./natives/lang.ts";
+import { referent } from "./natives/ref.ts";
 import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./thread.ts";
 import type { JThread } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
+import type { FieldKey } from "./runtime.ts";
 
 export const SUSPEND = 1;
 export type Compiled = (t: JThread, f: Frame) => number;
@@ -250,6 +253,12 @@ const STRING_BUILDER = "java/lang/StringBuilder";
 
 const LONG_MIN = -(1n << 63n), LONG_MAX = (1n << 63n) - 1n;
 
+// the fields basicTarget reads, in the VM that called it last
+let formVm: JVM | null = null, formKey: FieldKey = "f0", entryKey: FieldKey = "f0";
+
+const SESSION = "jdk/internal/foreign/MemorySessionImpl";
+let sessionVm: JVM | null = null, ownerKey: FieldKey = "f0", stateKey: FieldKey = "f0";
+
 const VH = "java/lang/invoke/VarHandle";
 const VH_AD = "java/lang/invoke/VarHandle$AccessDescriptor";
 const VF = "java/lang/invoke/VarForm";
@@ -260,14 +269,20 @@ const runtime = {
   hooks,
   concat: concatStrings,
   putBefore,
+  referent,
+  fma, fmaFloat, rint,
   fallback,
   viaInterpreter,
   caught,
   leave,
   basicTarget(t: JThread, mh: JObject | null, pc: number): JMethod {
     if (mh === null) npeAt(pc);
-    const form = t.vm.getField(mh, "java/lang/invoke/MethodHandle", "form") as JObject;
-    return memberTarget(t, t.vm.getField(form, "java/lang/invoke/LambdaForm", "vmentry"));
+    if (formVm !== t.vm) {
+      formKey = t.vm.keyOf("java/lang/invoke/MethodHandle", "form");
+      entryKey = t.vm.keyOf("java/lang/invoke/LambdaForm", "vmentry");
+      formVm = t.vm;
+    }
+    return memberTarget(t, mh[formKey][entryKey]);
   },
   memberTarget,
   // Fills a VarHandle call site's cache [handle, implementation] when the
@@ -410,6 +425,18 @@ const runtime = {
     if (v >= 9223372036854775807) return LONG_MAX;
     if (v <= -9223372036854775808) return LONG_MIN;
     return BigInt(Math.trunc(v));
+  },
+  memGet: unalignedGet,
+  memPut: unalignedPut,
+  // whether the running thread may access memory of an arena's session now
+  sessionOpen(t: JThread, s: JObject): boolean {
+    if (sessionVm !== t.vm) {
+      ownerKey = t.vm.keyOf(SESSION, "owner");
+      stateKey = t.vm.keyOf(SESSION, "state");
+      sessionVm = t.vm;
+    }
+    const owner = s[ownerKey];
+    return (owner === null || owner === (t.mounted ?? t.obj)) && s[stateKey] >= 0;
   },
   uget: unsafeGet,
   uput: unsafePut,
@@ -1141,7 +1168,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
       emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});a[${top(1)}]=${top()};`);
       break;
     case 0x54:
-      emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});a[${top(1)}]=${top(2)}.cls.name==="[Z"?${top()}&1:${top()};`);
+      emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});a[${top(1)}]=${top(2)}.cls===${K(vm.primArrayClass("Z"))}?${top()}&1:${top()};`);
       break;
     case 0x50: case 0x52:
       emit(`if(${top(3)}===null)np(${pc});a=${top(3)}.a;if(${top(2)}>>>0>=a.length)rt.arr(${top(3)},${top(2)},${pc});a[${top(2)}]=${top(1)};`);
@@ -1419,12 +1446,14 @@ function regionInline(g: Gen, b: Body, op: number, pc: number, d: number, target
     callee = site.m;
     guard = site.c;
   }
-  const trivial = trivialBody(callee);
-  if (!trivial && (!callee.code || callee.isAbstract)) throw NO_INLINE;
   const n = target.argSlots;
   const base = d - n;
   const args = Array.from({ length: n }, (_, i) => b.S(base + i));
   const result = target.ret === "V" ? null : b.S(base);
+  const scoped = guard === null ? scopedAccess(callee, args) : null;
+  if (scoped !== null) return `if(!(${scoped.ok})){dpc=${pc};dsp=${d};throw rt.DEOPT;}${scoped.access(result)}`;
+  const trivial = trivialBody(callee);
+  if (!trivial && (!callee.code || callee.isAbstract)) throw NO_INLINE;
   const check = guard === null ? "" : `if(${known ? "" : `${args[0]}!==null&&`}${args[0]}.cls!==${g.K(guard)}){dpc=${pc};dsp=${d};throw rt.DEOPT;}`;
   const needNull = !callee.isStatic && !known;
   if (trivial) return check + genInline(trivial, result ?? "v", args, pc, needNull, args.map((_, i) => constOr(b, base + i)));
@@ -1579,6 +1608,8 @@ function leafExpr(m: JMethod): ((args: string[]) => string) | null {
 const PURE: Record<string, (args: string[], pc: number) => string> = {
   "java/lang/Math.abs(D)D": (a) => `Math.abs(${a[0]})`,
   "java/lang/Math.abs(F)F": (a) => `Math.abs(${a[0]})`,
+  "java/lang/Math.fma(DDD)D": (a) => `rt.fma(${a})`,
+  "java/lang/Math.fma(FFF)F": (a) => `rt.fmaFloat(${a})`,
   "java/lang/Double.doubleToRawLongBits(D)J": (a) => `rt.dbits(${a[0]})`,
   "java/lang/Double.longBitsToDouble(J)D": (a) => `rt.bitsd(${a[0]})`,
   "java/lang/Float.floatToRawIntBits(F)I": (a) => `rt.fbits(${a[0]})`,
@@ -1586,6 +1617,10 @@ const PURE: Record<string, (args: string[], pc: number) => string> = {
   "java/lang/Math.multiplyHigh(JJ)J": (a) => `((${a[0]}*${a[1]})>>64n)`,
   "java/lang/Math.unsignedMultiplyHigh(JJ)J": (a) => `BigInt.asIntN(64,(BigInt.asUintN(64,${a[0]})*BigInt.asUintN(64,${a[1]}))>>64n)`,
 };
+for (const c of ["Math", "StrictMath"]) {
+  for (const f of ["sqrt", "floor", "ceil"]) PURE[`java/lang/${c}.${f}(D)D`] = (a) => `Math.${f}(${a[0]})`;
+  PURE[`java/lang/${c}.rint(D)D`] = (a) => `rt.rint(${a[0]})`;
+}
 // Unsafe's field, array and memory accessors
 {
   const U = "jdk/internal/misc/Unsafe.";
@@ -1616,6 +1651,10 @@ PURE["java/lang/Object.hashCode()I"] = (a) => `t.vm.identityHash(${a[0]})`;
 PURE["java/lang/System.identityHashCode(Ljava/lang/Object;)I"] = (a) => `(${a[0]}===null?0:t.vm.identityHash(${a[0]}))`;
 PURE["java/lang/Thread.currentThread()Ljava/lang/Thread;"] = () => "(t.mounted??t.obj)";
 PURE["java/lang/Thread.currentCarrierThread()Ljava/lang/Thread;"] = () => "t.obj";
+for (const c of ["Reference", "PhantomReference"]) {
+  PURE[`java/lang/ref/${c}.refersTo0(Ljava/lang/Object;)Z`] = (a) => `(rt.referent(t,${a[0]})===${a[1]}?1:0)`;
+}
+PURE["java/lang/ref/Reference.get()Ljava/lang/Object;"] = (a) => `rt.referent(t,${a[0]})`;
 PURE["java/lang/System.nanoTime()J"] = () => "rt.nanoTime()";
 PURE["java/lang/System.currentTimeMillis()J"] = () => "BigInt(Date.now())";
 // throws as the native does, with its frame on top of the stack trace
@@ -1687,6 +1726,10 @@ function genInvoke(
   if (kind !== null) {
     const call = genInvoke(g, op, pc, next, d, target, cls, slowDepth, inline, known, true);
     return genUnsafeArray(g, kind, target, args, call);
+  }
+  const scoped = plain ? null : scopedAccess(target, args);
+  if (scoped !== null) {
+    return `if(${scoped.ok}){${scoped.access(args[0])}}else{${genInvoke(g, op, pc, next, d, target, cls, slowDepth, inline, known, true)}}`;
   }
   // inline the callee, guarded by the receiver's class unless the target is fixed
   if (inline) {
@@ -1829,6 +1872,30 @@ function genUnsafeArray(g: Gen, k: string, m: JMethod, args: string[], call: str
   const fast = `${u}!==null&&${o}!==null&&${o}.cls===${g.K(g.t.vm.primArrayClass(k))}`;
   const access = m.ret === "V" ? `${o}.a[${index}]=${args[4]};` : `${u}=${o}.a[${index}];`;
   return `if(${fast}){${access}}else{${call}}`;
+}
+
+// ScopedMemoryAccess.get<Kind> and put<Kind>, which buffers and memory
+// segments read and write through: ok says when the access goes straight to
+// memory. Otherwise the session is closed or another thread's, and the Java
+// method throws for it.
+const SCOPED = "jdk/internal/misc/ScopedMemoryAccess";
+const VIEW_KIND: Record<string, string> = { B: "Int8", S: "Int16", C: "Uint16", I: "Int32", J: "BigInt64", F: "Float32", D: "Float64" };
+
+function scopedAccess(m: JMethod, args: string[]): { ok: string; access: (result: string | null) => string } | null {
+  if (m.cls.name !== SCOPED || m.cls.loader !== null) return null;
+  const match = /^(get|put)(Byte|Short|Char|Int|Long|Float|Double)(Volatile|Acquire|Release|Opaque|Unaligned)?$/.exec(m.name);
+  if (match === null) return null;
+  const k = UNSAFE_KINDS[match[2]], put = match[1] === "put", ordered = match[3] === "Unaligned";
+  if (m.desc !== `(L${SESSION};Ljava/lang/Object;J${put ? k : ""}${ordered ? "Z" : ""})${put ? "V" : k}`) return null;
+  const [self, session, base, off, , value] = args;
+  const big = ordered ? `${args[args.length - 1]}!==0` : "false";
+  const at = l2d(off), view = `t.vm.mem.dv`;
+  return {
+    ok: `${self}!==null&&(${session}===null||rt.sessionOpen(t,${session}))`,
+    access: (result) => put
+      ? `if(${base}===null)${view}.set${VIEW_KIND[k]}(${at},${value},!(${big}));else rt.memPut(t,${base},${off},"${k}",${value},${big});`
+      : `${result}=${base}===null?${view}.get${VIEW_KIND[k]}(${at},!(${big})):rt.memGet(t,${base},${off},"${k}",${big});`,
+  };
 }
 
 function nativeArgs(m: JMethod, args: string[]): string[] {

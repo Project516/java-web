@@ -5,10 +5,10 @@
 // arithmetic, which compiled code runs as BigInt, or in a loop per byte; these
 // give the same results.
 
-import { INITIALIZED, JArray, newArrayData } from "../runtime.ts";
+import { JArray, newArrayData } from "../runtime.ts";
 import type { FieldKey, JObject } from "../runtime.ts";
-import { JavaThrow, PendingThrow } from "../thread.ts";
 import type { JThread, NativeGen } from "../thread.ts";
+import { bytecode } from "./util.ts";
 import type { Natives } from "./util.ts";
 
 // s written into a Latin-1 or UTF-16 buffer so that it ends at char index end; returns its start
@@ -235,8 +235,8 @@ function javaDecimal(v: number, isFloat: boolean): string {
 
 // The forms FloatingDecimal.readJavaFormatString accepts: a symbolic value (1),
 // a decimal (2), or a hex float's sign (3), digits before (4) and after (5)
-// the point and binary exponent (6). The rest is left to that method, which
-// words the errors.
+// the point and binary exponent (6). The rest is left to the Java methods,
+// which throw for it.
 const FLOATING = /^[\x00- ]*(?:([+-]?(?:NaN|Infinity))|(?:([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)|([+-]?)0[xX](?=\.?[0-9a-fA-F])([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?[0-9]+))[fFdD]?)[\x00- ]*$/;
 
 // m × 2^e rounded half even to a binary format of p bits, the smallest of its
@@ -287,9 +287,13 @@ function nearestFloat(s: string, d: number): number {
   return d < 0 ? -r : r;
 }
 
+const DOUBLE = "jdk/internal/math/FloatingDecimal.parseDouble(Ljava/lang/String;)D";
+const FLOAT = "jdk/internal/math/FloatingDecimal.parseFloat(Ljava/lang/String;)F";
+const LONG = "java/lang/Long.parseLong(Ljava/lang/String;I)J";
+
 function parseFloating(t: JThread, s: JObject | null, isFloat: boolean): number | NativeGen {
   const m = s === null ? null : FLOATING.exec(t.vm.jsString(s));
-  if (m === null) return readFloating(t, s, isFloat);
+  if (m === null) return bytecode(t, isFloat ? FLOAT : DOUBLE, [s]);
   const [, symbol, decimal, sign, int, fraction = "", exponent] = m;
   if (symbol !== undefined) return Number(symbol);
   if (decimal === undefined) return hexFloating(sign, int, fraction, exponent, isFloat);
@@ -297,31 +301,23 @@ function parseFloating(t: JThread, s: JObject | null, isFloat: boolean): number 
   return isFloat ? nearestFloat(decimal, d) : d;
 }
 
-function* readFloating(t: JThread, s: JObject | null, isFloat: boolean): NativeGen {
-  const c = t.vm.findLoaded(null, "jdk/internal/math/FloatingDecimal")!;
-  const read = c.methodMap.get("readJavaFormatString(Ljava/lang/String;I)Ljdk/internal/math/FloatingDecimal$ASCIIToBinaryConverter;")!;
-  // the converter's binary format index: 1 is binary32, 2 binary64
-  const converter: JObject = yield t.call(read, s, isFloat ? 1 : 2);
-  return yield t.call(converter.cls.methodMap.get(isFloat ? "floatValue()F" : "doubleValue()D")!, converter);
-}
-
-// Character.digit of an ASCII char, 36 for none
+// Character.digit of an ASCII char, 36 for any other
 function asciiDigit(c: number): number {
   if (c <= 57) return c >= 48 ? c - 48 : 36;
   const letter = c | 32;
   return letter >= 97 && letter <= 122 ? letter - 87 : 36;
 }
 
-// The long that text spells in radix, or null. digit is Character.digit.
-function longValue(text: string, radix: number, digit: (i: number) => number): bigint | null {
+// The long that text spells in radix in ASCII digits, or null
+function longValue(text: string, radix: number): bigint | null {
   const sign = text[0];
   let i = sign === "-" || sign === "+" ? 1 : 0;
   if (i === text.length) return null;
   // digits gather in a double, which moves into the BigInt before it gets inexact
   let high = 0n, low = 0, scale = 1;
   for (; i < text.length; i++) {
-    const d = digit(i);
-    if (d < 0 || d >= radix) return null;
+    const d = asciiDigit(text.charCodeAt(i));
+    if (d >= radix) return null;
     low = low * radix + d;
     scale *= radix;
     if (scale > 2 ** 40) {
@@ -336,38 +332,10 @@ function longValue(text: string, radix: number, digit: (i: number) => number): b
   return v === BigInt.asIntN(64, v) ? v : null;
 }
 
-const NFE = "java/lang/NumberFormatException";
-
+// null, a bad radix, non-ASCII digits and bad input are for the Java method
 function parseLong(t: JThread, s: JObject | null, radix: number): bigint | NativeGen {
-  if (s === null) throw new PendingThrow(NFE, "Cannot parse null string");
-  if (radix < 2) throw new PendingThrow(NFE, `radix ${radix} less than Character.MIN_RADIX`);
-  if (radix > 36) throw new PendingThrow(NFE, `radix ${radix} greater than Character.MAX_RADIX`);
-  const text = t.vm.jsString(s);
-  let ascii = true;
-  const v = longValue(text, radix, (i) => {
-    const c = text.charCodeAt(i);
-    if (c > 127) ascii = false;
-    return asciiDigit(c);
-  });
-  return v === null ? parseLongSlowly(t, s, text, radix, ascii) : v;
-}
-
-// non-ASCII digits, which Character knows, and the exception for bad input
-function* parseLongSlowly(t: JThread, s: JObject, text: string, radix: number, ascii: boolean): NativeGen {
-  if (!ascii) {
-    const c = t.vm.findLoaded(null, "java/lang/Character")!;
-    const digit = c.methodMap.get("digit(CI)I")!;
-    const digits: number[] = [];
-    for (let i = 0; i < text.length; i++) {
-      const u = text.charCodeAt(i);
-      digits.push(u > 127 ? yield t.call(digit, u, radix) : asciiDigit(u));
-    }
-    const v = longValue(text, radix, (i) => digits[i]);
-    if (v !== null) return v;
-  }
-  const c = yield* t.vm.loadClassGen(t, null, NFE);
-  if (c.state !== INITIALIZED) yield* t.vm.initGen(t, c);
-  throw new JavaThrow(yield t.call(c.methodMap.get("forInputString(Ljava/lang/String;I)Ljava/lang/NumberFormatException;")!, s, radix));
+  const v = s !== null && radix >= 2 && radix <= 36 ? longValue(t.vm.jsString(s), radix) : null;
+  return v ?? bytecode(t, LONG, [s, radix]);
 }
 
 // ---- hex and UUID strings ------------------------------------------------------
@@ -462,9 +430,9 @@ export const intrinsics: Natives = {
   "java/util/UUID.toString()Ljava/lang/String;": (t, [self]) => uuidString(t, self),
   "java/util/HexFormat.formatOptDelimiter([BII)Ljava/lang/String;": (t, [self, bytes, from, to]) => formatHex(t, self, bytes, from, to),
   "java/lang/Long.compress(JJ)J": (_t, [x, mask]) => compress64(x, mask),
-  "java/lang/Long.parseLong(Ljava/lang/String;I)J": (t, [s, radix]) => parseLong(t, s, radix),
-  "jdk/internal/math/FloatingDecimal.parseDouble(Ljava/lang/String;)D": (t, [s]) => parseFloating(t, s, false),
-  "jdk/internal/math/FloatingDecimal.parseFloat(Ljava/lang/String;)F": (t, [s]) => parseFloating(t, s, true),
+  [LONG]: (t, [s, radix]) => parseLong(t, s, radix),
+  [DOUBLE]: (t, [s]) => parseFloating(t, s, false),
+  [FLOAT]: (t, [s]) => parseFloating(t, s, true),
   [`${DD}stringSize(I)I`]: (_t, [i]) => size(i),
   [`${DD}stringSize(J)I`]: (_t, [l]) => size(l),
   [`${DD}uncheckedGetCharsLatin1(II[B)I`]: (_t, [i, index, buf]) => putBefore((buf as JArray).a as Int8Array, index, String(i), false),

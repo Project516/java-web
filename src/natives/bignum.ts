@@ -4,19 +4,22 @@
 // operations on large operands are done as BigInts.
 //
 // Only methods whose arguments the Java callers have already checked are
-// replaced, and operands too large for a BigInt go to the bytecode (limits).
+// replaced, and operands too large for a BigInt go to the method itself.
 // Magnitudes are big-endian int[]: a BigInteger's has no leading
 // zeros, a MutableBigInteger's is value[offset, offset + intLen).
 
 import { JArray, newArrayData } from "../runtime.ts";
 import type { FieldKey, JObject } from "../runtime.ts";
 import type { JVM } from "../jvm.ts";
-import { PendingThrow } from "../thread.ts";
 import type { JThread } from "../thread.ts";
-import type { Limits, Natives } from "./util.ts";
+import { bytecode } from "./util.ts";
+import type { Natives } from "./util.ts";
 
 const BI = "java/math/BigInteger";
 const MBI = "java/math/MutableBigInteger";
+
+const DIVIDE_KNUTH = `${MBI}.divideKnuth(L${MBI};L${MBI};Z)L${MBI};`;
+const INVERSE = `${MBI}.mutableModInverse(L${MBI};)L${MBI};`;
 
 // ---- limbs and BigInts --------------------------------------------------------
 
@@ -187,8 +190,6 @@ function newWord(t: JThread, w: number): JObject {
 
 // ---- division, roots and powers ------------------------------------------------
 
-const arithmetic = (message: string) => new PendingThrow("java/lang/ArithmeticException", message);
-
 // quotient = self / d for a one-word d > 0, as MutableBigInteger.divideOneWord;
 // returns the remainder
 function divideWord(t: JThread, self: JObject, d: number, quotient: JObject): number {
@@ -238,7 +239,8 @@ function gcd(a: bigint, b: bigint): bigint {
   return a;
 }
 
-function modInverse(a: bigint, m: bigint): bigint {
+// a^-1 mod m, or null when there is none
+function modInverse(a: bigint, m: bigint): bigint | null {
   let r0 = m, r1 = a % m, s0 = 0n, s1 = 1n;
   while (r1 !== 0n) {
     const q = r0 / r1, r = r0 - q * r1, s = s0 - q * s1;
@@ -247,7 +249,7 @@ function modInverse(a: bigint, m: bigint): bigint {
     s0 = s1;
     s1 = s;
   }
-  if (r0 !== 1n) throw arithmetic("BigInteger not invertible.");
+  if (r0 !== 1n) return null;
   return s0 < 0n ? s0 + m : s0;
 }
 
@@ -316,11 +318,13 @@ function square(t: JThread, x: JObject): JObject {
 
 const length = (t: JThread, o: JObject) => magOf(t, o).length;
 const intLen = (t: JThread, o: JObject) => o[keys(t).intLen] as number;
-const productFits: Limits[string] = (t, [x, y]) => length(t, x) + length(t, y) <= MAX_WORDS;
-const squareFits: Limits[string] = (t, [x]) => 2 * length(t, x) <= MAX_WORDS;
-const dividendFits: Limits[string] = (t, [self]) => intLen(t, self) <= MAX_WORDS;
+type Covers = (t: JThread, args: any[]) => boolean;
+const productFits: Covers = (t, [x, y]) => length(t, x) + length(t, y) <= MAX_WORDS;
+const squareFits: Covers = (t, [x]) => 2 * length(t, x) <= MAX_WORDS;
+const dividendFits: Covers = (t, [self]) => intLen(t, self) <= MAX_WORDS;
 
-export const limits: Limits = {
+// the arguments an intrinsic below covers, where it does not cover all
+const limits: Record<string, Covers> = {
   [`${BI}.multiplyKaratsuba(L${BI};L${BI};)L${BI};`]: productFits,
   [`${BI}.multiplyToomCook3(L${BI};L${BI};ZI)L${BI};`]: productFits,
   [`${BI}.squareKaratsuba()L${BI};`]: squareFits,
@@ -329,10 +333,10 @@ export const limits: Limits = {
   [`${BI}.oddModPow(L${BI};L${BI};)L${BI};`]: (t, [, , z]) => 2 * length(t, z) <= MAX_WORDS,
   [`${BI}.lucasLehmerSequence(IL${BI};L${BI};)L${BI};`]: (t, [, , n]) => 2 * length(t, n) <= MAX_WORDS,
   // a one-word divisor takes the limb loop, at any length
-  [`${MBI}.divideKnuth(L${MBI};L${MBI};Z)L${MBI};`]: (t, [self, b]) => intLen(t, b) === 1 || intLen(t, self) <= MAX_WORDS,
+  [DIVIDE_KNUTH]: (t, [self, b]) => intLen(t, b) === 1 || intLen(t, self) <= MAX_WORDS,
   [`${MBI}.divideAndRemainderBurnikelZiegler(L${MBI};L${MBI};)L${MBI};`]: dividendFits,
   [`${MBI}.divideLongMagnitude(JL${MBI};)L${MBI};`]: dividendFits,
-  [`${MBI}.mutableModInverse(L${MBI};)L${MBI};`]: (t, [, p]) => intLen(t, p) <= MAX_WORDS,
+  [INVERSE]: (t, [, p]) => intLen(t, p) <= MAX_WORDS,
   [`${MBI}.hybridGCD(L${MBI};)L${MBI};`]: (t, [self, b]) => intLen(t, self) <= MAX_WORDS && intLen(t, b) <= MAX_WORDS,
   [`${MBI}.sqrtRem(Z)[L${MBI};`]: dividendFits,
 };
@@ -404,9 +408,10 @@ export const intrinsics: Natives = {
   [`${BI}.lucasLehmerSequence(IL${BI};L${BI};)L${BI};`]: (t, [z, k, n]) =>
     newBig(t, lucas(z, value(t, k), value(t, n))),
 
-  [`${MBI}.divideKnuth(L${MBI};L${MBI};Z)L${MBI};`]: (t, [self, b, quotient, needRemainder]) => {
+  [DIVIDE_KNUTH]: (t, [self, b, quotient, needRemainder]) => {
     const { a, off, len } = mutable(t, b);
-    if (len === 0) throw arithmetic("BigInteger divide by zero");
+    // the Java method throws
+    if (len === 0) return bytecode(t, DIVIDE_KNUTH, [self, b, quotient, needRemainder]);
     if (len > 1) return divide(t, self, toBig(a, off, len), quotient, needRemainder);
     const rem = divideWord(t, self, a[off] >>> 0, quotient);
     return needRemainder ? newWord(t, rem) : null;
@@ -424,8 +429,10 @@ export const intrinsics: Natives = {
   [`${MBI}.divideOneWord(IL${MBI};)I`]: (t, [self, divisor, quotient]) => divideWord(t, self, divisor >>> 0, quotient) | 0,
 
   // BigInteger.modInverse calls it with this < p
-  [`${MBI}.mutableModInverse(L${MBI};)L${MBI};`]: (t, [self, p]) =>
-    newMutable(t, modInverse(mutableValue(t, self), mutableValue(t, p))),
+  [INVERSE]: (t, [self, p]) => {
+    const inverse = modInverse(mutableValue(t, self), mutableValue(t, p));
+    return inverse === null ? bytecode(t, INVERSE, [self, p]) : newMutable(t, inverse);
+  },
   [`${MBI}.hybridGCD(L${MBI};)L${MBI};`]: (t, [self, b]) =>
     newMutable(t, gcd(mutableValue(t, self), mutableValue(t, b))),
   [`${MBI}.sqrtRem(Z)[L${MBI};`]: (t, [self, needRemainder]) => {
@@ -435,3 +442,8 @@ export const intrinsics: Natives = {
     return t.vm.newObjectArray(MBI, [newMutable(t, root), needRemainder ? newMutable(t, n - root * root) : null]);
   },
 };
+
+for (const [key, covers] of Object.entries(limits)) {
+  const run = intrinsics[key];
+  intrinsics[key] = (t, args) => covers(t, args) ? run(t, args) : bytecode(t, key, args);
+}

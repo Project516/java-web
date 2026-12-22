@@ -596,12 +596,25 @@ let nextFileId = 1;
 export class MemoryBackend implements Backend {
   readonly writable = true;
   private files = new Map<string, MemoryEntry>();
-  private dirs = new Set<string>(["/"]);
+  // each directory and the names in it
+  private dirs = new Map<string, Set<string>>([["/", new Set()]]);
   // told about every change: a file entry, "dir" for a new directory, null when removed
   onChange: ((path: string, entry: MemoryEntry | "dir" | null) => void) | null = null;
 
   private changed(path: string, entry: MemoryEntry | "dir" | null) {
     this.onChange?.(path, entry);
+  }
+
+  private setFile(path: string, entry: MemoryEntry) {
+    this.files.set(path, entry);
+    this.dirs.get(parentOf(path))!.add(nameOf(path));
+    this.changed(path, entry);
+  }
+
+  private addDir(path: string) {
+    this.dirs.set(path, new Set());
+    this.dirs.get(parentOf(path))!.add(nameOf(path));
+    this.changed(path, "dir");
   }
 
   stat(path: string): Stat | null {
@@ -615,44 +628,37 @@ export class MemoryBackend implements Backend {
   }
 
   list(path: string): string[] | null {
-    if (!this.dirs.has(path)) return null;
-    const prefix = path === "/" ? "/" : path + "/";
-    const names = new Set<string>();
-    for (const p of [...this.files.keys(), ...this.dirs]) {
-      if (p.startsWith(prefix) && p !== path) names.add(p.slice(prefix.length).split("/")[0]);
-    }
-    return [...names];
+    const names = this.dirs.get(path);
+    return names ? [...names] : null;
   }
 
   write(path: string, data: Uint8Array) {
     if (!this.dirs.has(parentOf(path)) || this.dirs.has(path)) return false;
-    const entry = { data, mtime: Date.now(), id: this.files.get(path)?.id ?? nextFileId++ };
-    this.files.set(path, entry);
-    this.changed(path, entry);
+    this.setFile(path, { data, mtime: Date.now(), id: this.files.get(path)?.id ?? nextFileId++ });
     return true;
   }
 
   mkdir(path: string) {
     if (this.stat(path) || !this.dirs.has(parentOf(path))) return false;
-    this.dirs.add(path);
-    this.changed(path, "dir");
+    this.addDir(path);
     return true;
   }
 
   remove(path: string) {
-    const ok = this.files.delete(path) ||
-      (path !== "/" && this.dirs.has(path) && this.list(path)!.length === 0 && this.dirs.delete(path));
-    if (ok) this.changed(path, null);
-    return ok;
+    const ok = this.files.delete(path) || (path !== "/" && this.dirs.get(path)?.size === 0 && this.dirs.delete(path));
+    if (!ok) return false;
+    this.dirs.get(parentOf(path))!.delete(nameOf(path));
+    this.changed(path, null);
+    return true;
   }
 
   rename(from: string, to: string) {
     const f = this.files.get(from);
     if (!f || this.dirs.has(to) || !this.dirs.has(parentOf(to))) return false;
     this.files.delete(from);
-    this.files.set(to, f);
+    this.dirs.get(parentOf(from))!.delete(nameOf(from));
     this.changed(from, null);
-    this.changed(to, f);
+    this.setFile(to, f);
     return true;
   }
 
@@ -673,14 +679,9 @@ export class MemoryBackend implements Backend {
     let dir = "";
     for (const p of parts) {
       dir += "/" + p;
-      if (!this.dirs.has(dir)) {
-        this.dirs.add(dir);
-        this.changed(dir, "dir");
-      }
+      if (!this.dirs.has(dir)) this.addDir(dir);
     }
-    const entry = { data, mtime, id: this.files.get(path)?.id ?? nextFileId++ };
-    this.files.set(path, entry);
-    this.changed(path, entry);
+    this.setFile(path, { data, mtime, id: this.files.get(path)?.id ?? nextFileId++ });
   }
 
   identity(path: string) {
@@ -692,12 +693,13 @@ export class MemoryBackend implements Backend {
     let dir = "";
     for (const p of normalize(path).split("/").slice(1)) {
       dir += "/" + p;
-      if (!this.dirs.has(dir)) {
-        this.dirs.add(dir);
-        this.changed(dir, "dir");
-      }
+      if (!this.dirs.has(dir)) this.addDir(dir);
     }
   }
+}
+
+function nameOf(path: string) {
+  return path.slice(path.lastIndexOf("/") + 1);
 }
 
 function parentOf(path: string) {

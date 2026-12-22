@@ -260,21 +260,21 @@ function convEndian(k: string, v: any, bigEndian: boolean): any {
   dvWrite(swapView, 0, k, v);
   return dvRead(swapView, 0, k, false);
 }
+export function unalignedGet(t: JThread, o: JObject | null, offset: bigint, k: string, bigEndian: boolean): any {
+  const off = Number(offset);
+  if (unaligned(o, off, k)) return arrayRead(o, off - ARRAY_BASE_OFFSET, k, !bigEndian);
+  return convEndian(k, unsafeGet(t, o, offset, k), bigEndian);
+}
+export function unalignedPut(t: JThread, o: JObject | null, offset: bigint, k: string, v: any, bigEndian: boolean) {
+  const off = Number(offset);
+  if (unaligned(o, off, k)) arrayWrite(o, off - ARRAY_BASE_OFFSET, k, v, !bigEndian);
+  else unsafePut(t, o, offset, k, convEndian(k, v, bigEndian));
+}
 for (const [name, k] of [["Long", "J"], ["Int", "I"], ["Short", "S"], ["Char", "C"]]) {
-  const get = (t: JThread, o: JObject | null, offset: bigint, bigEndian: boolean) => {
-    const off = Number(offset);
-    if (unaligned(o, off, k)) return arrayRead(o, off - ARRAY_BASE_OFFSET, k, !bigEndian);
-    return convEndian(k, unsafeGet(t, o, offset, k), bigEndian);
-  };
-  const put = (t: JThread, o: JObject | null, offset: bigint, v: any, bigEndian: boolean) => {
-    const off = Number(offset);
-    if (unaligned(o, off, k)) arrayWrite(o, off - ARRAY_BASE_OFFSET, k, v, !bigEndian);
-    else unsafePut(t, o, offset, k, convEndian(k, v, bigEndian));
-  };
-  intrinsics[`${U}get${name}Unaligned(Ljava/lang/Object;J)${k}`] = (t, [, o, off]) => get(t, o, off, false);
-  intrinsics[`${U}get${name}Unaligned(Ljava/lang/Object;JZ)${k}`] = (t, [, o, off, be]) => get(t, o, off, be !== 0);
-  intrinsics[`${U}put${name}Unaligned(Ljava/lang/Object;J${k})V`] = (t, [, o, off, v]) => put(t, o, off, v, false);
-  intrinsics[`${U}put${name}Unaligned(Ljava/lang/Object;J${k}Z)V`] = (t, [, o, off, v, be]) => put(t, o, off, v, be !== 0);
+  intrinsics[`${U}get${name}Unaligned(Ljava/lang/Object;J)${k}`] = (t, [, o, off]) => unalignedGet(t, o, off, k, false);
+  intrinsics[`${U}get${name}Unaligned(Ljava/lang/Object;JZ)${k}`] = (t, [, o, off, be]) => unalignedGet(t, o, off, k, be !== 0);
+  intrinsics[`${U}put${name}Unaligned(Ljava/lang/Object;J${k})V`] = (t, [, o, off, v]) => unalignedPut(t, o, off, k, v, false);
+  intrinsics[`${U}put${name}Unaligned(Ljava/lang/Object;J${k}Z)V`] = (t, [, o, off, v, be]) => unalignedPut(t, o, off, k, v, be !== 0);
 }
 
 function* park(t: JThread, absolute: boolean, time: bigint): NativeGen {
@@ -302,7 +302,11 @@ function setStatus(t: JThread, s: number) {
 }
 
 Object.assign(unsafe, {
-  [`${U}park(ZJ)V`]: (t: JThread, [, abs, time]: any[]) => park(t, abs === 1, time),
+  [`${U}park(ZJ)V`]: (t: JThread, [, abs, time]: any[]) => {
+    // park() checks again: another thread can run, and unpark this one, before the generator starts
+    if (!t.parkPermit) return park(t, abs === 1, time);
+    t.parkPermit = false;
+  },
   [`${U}unpark(Ljava/lang/Object;)V`]: (t: JThread, [, obj]: any[]) => {
     const jt = obj ? (dataOf(obj) as JThread | undefined) : undefined;
     if (!(jt instanceof JThread)) return;
@@ -339,7 +343,8 @@ Object.assign(unsafe, {
   [`${U}staticFieldOffset0(Ljava/lang/reflect/Field;)J`]: (t: JThread, [, f]: any[]) => BigInt(STATIC_OFFSET_BASE + fieldOf(t, f).slot),
   [`${U}staticFieldBase0(Ljava/lang/reflect/Field;)Ljava/lang/Object;`]: (t: JThread, [, f]: any[]) => t.vm.mirror(fieldOf(t, f).cls),
   [`${U}shouldBeInitialized0(Ljava/lang/Class;)Z`]: (t: JThread, [, c]: any[]) => t.vm.classOf(c).state !== INITIALIZED,
-  [`${U}ensureClassInitialized0(Ljava/lang/Class;)V`]: (t: JThread, [, c]: any[]) => t.vm.initGen(t, t.vm.classOf(c)),
+  [`${U}ensureClassInitialized0(Ljava/lang/Class;)V`]: (t: JThread, [, c]: any[]) =>
+    t.vm.classOf(c).state === INITIALIZED ? undefined : t.vm.initGen(t, t.vm.classOf(c)),
   [`${U}arrayBaseOffset0(Ljava/lang/Class;)I`]: () => ARRAY_BASE_OFFSET,
   [`${U}arrayIndexScale0(Ljava/lang/Class;)I`]: (t: JThread, [, c]: any[]) => indexScale(t.vm.classOf(c)),
   [`${U}getLoadAverage0([DI)I`]: (_t, [, a, n]) => {
@@ -352,13 +357,16 @@ Object.assign(unsafe, {
   },
   [`${U}getUncompressedObject(J)Ljava/lang/Object;`]: () => null,
   [`${U}throwException(Ljava/lang/Throwable;)V`]: (_t: JThread, [, e]: any[]) => { throw new JavaThrow(nonNull(e)); },
-  [`${U}allocateInstance(Ljava/lang/Class;)Ljava/lang/Object;`]: function* (t: JThread, [, m]: any[]): NativeGen {
+  [`${U}allocateInstance(Ljava/lang/Class;)Ljava/lang/Object;`]: (t: JThread, [, m]: any[]) => {
     const c = t.vm.classOf(m);
     if (c.isInterface || c.access & 0x0400 || c.prim || c.component) {
       throw new PendingThrow("java/lang/InstantiationException", c.javaName);
     }
-    if (c.state !== INITIALIZED) yield* t.vm.initGen(t, c);
-    return t.vm.newObject(c);
+    if (c.state === INITIALIZED) return t.vm.newObject(c);
+    return (function* (): NativeGen {
+      yield* t.vm.initGen(t, c);
+      return t.vm.newObject(c);
+    })();
   },
   [`${U}defineClass0(Ljava/lang/String;[BIILjava/lang/ClassLoader;Ljava/security/ProtectionDomain;)Ljava/lang/Class;`]:
     function* (t: JThread, [, name, b, off, len, loader, pd]: any[]): NativeGen {

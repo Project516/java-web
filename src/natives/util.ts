@@ -2,12 +2,16 @@ import { utf8 } from "../classfile.ts";
 import type { JClass, JMethod, JObject, NativeFn } from "../runtime.ts";
 import { JArray } from "../runtime.ts";
 import { NativeFrame, PendingThrow } from "../thread.ts";
-import type { AnyFrame, JThread } from "../thread.ts";
+import type { AnyFrame, JThread, NativeGen } from "../thread.ts";
 
 export type Natives = Record<string, NativeFn>;
-// whether the intrinsic of the same name covers these arguments; the method's
-// bytecode runs when it does not
-export type Limits = Record<string, (t: JThread, args: any[]) => boolean>;
+
+// Runs the Java method an intrinsic replaces, key being its class.name(desc),
+// for the arguments the intrinsic leaves to it.
+export function* bytecode(t: JThread, key: string, args: any[]): NativeGen {
+  const dot = key.indexOf(".");
+  return yield t.call(t.vm.loadBoot(key.slice(0, dot))!.methodMap.get(key.slice(dot + 1))!.original!, ...args);
+}
 
 export function u16(b: Uint8Array, p: number) {
   return (b[p] << 8) | b[p + 1];
@@ -45,6 +49,6 @@ export function* javaFrames(t: JThread, frames: AnyFrame[] = t.frames, whole = f
       if (entry) continue;
     }
     if (f.code) yield { m: f.m, pc: f.pc };
-    else if (f.m) yield { m: f.m, pc: -2 };
+    else if (f.m && !f.m.intrinsic) yield { m: f.m, pc: -2 };
   }
 }
