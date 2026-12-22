@@ -1088,9 +1088,8 @@ export class JVM {
   startThread(t: JThread) {
     this.threads.add(t);
     this.threadsStarted++;
-    let live = 0;
-    for (const x of this.threads) if (x.state !== TERMINATED) live++;
-    if (live > this.peakThreads) this.peakThreads = live;
+    // a finished thread leaves the set
+    if (this.threads.size > this.peakThreads) this.peakThreads = this.threads.size;
     this.debugger?.events.threadStart(t);
     this.wake(t);
   }
