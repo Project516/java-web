@@ -42,6 +42,33 @@ test("directories list what is in them after every kind of change", () => {
   assert.deepEqual(fs.list("/a")?.sort(), ["bb", "c"]);
 });
 
+test("renaming a directory in memory moves what is in it", () => {
+  const fs = new MemoryBackend();
+  const data = (n: number) => new Uint8Array([n]);
+  for (const d of ["/a", "/a/sub", "/a/sub/deep", "/empty", "/full", "/full/x"]) fs.mkdir(d);
+  fs.write("/a/f", data(1));
+  fs.write("/a/sub/deep/g", data(2));
+  fs.write("/file", data(3));
+  const id = fs.identity("/a/sub/deep/g");
+  const events: string[] = [];
+  fs.onChange = (path, entry) => events.push(`${path} ${entry === null ? "gone" : entry === "dir" ? "dir" : "file"}`);
+
+  for (const to of ["/full", "/file", "/a/sub/in", "/none/a"]) assert.equal(fs.rename("/a", to), false, to);
+  assert.equal(fs.rename("/missing", "/b"), false);
+  assert.equal(events.length, 0);
+
+  assert.equal(fs.rename("/a", "/empty"), true);
+  assert.equal(fs.stat("/a"), null);
+  assert.deepEqual(fs.list("/")?.sort(), ["empty", "file", "full"]);
+  assert.deepEqual(fs.list("/empty")?.sort(), ["f", "sub"]);
+  assert.deepEqual(fs.read("/empty/sub/deep/g"), data(2));
+  assert.equal(fs.identity("/empty/sub/deep/g"), id);
+  // what IndexedDB is told adds up to the new tree
+  const kept = new Map(events.map((e) => e.split(" ") as [string, string]));
+  assert.deepEqual([...kept].filter(([, v]) => v !== "gone").map(([p]) => p).sort(), ["/empty", "/empty/f", "/empty/sub", "/empty/sub/deep", "/empty/sub/deep/g"]);
+  assert.deepEqual([...kept].filter(([, v]) => v === "gone").map(([p]) => p).sort(), ["/a", "/a/f", "/a/sub", "/a/sub/deep", "/a/sub/deep/g"]);
+});
+
 // an entry whose signature cannot be read is reported, not taken as unchanged
 test("unknown host signatures are reported and never deduplicated", () => {
   const vfs = new VFS();
@@ -137,4 +164,44 @@ test("a descriptor writes its bytes only while its path names the file it opened
   vfs.write("/a", text("2"));
   assert.equal(vfs.rename("/a", "/b"), true);
   assert.equal(vfs.identity("/b"), id);
+});
+
+// The browser's backend: a log appended to by opening it each time must not
+// copy it each time, and bytes read from it earlier must stay as they were.
+test("appends to an in-memory file opened again and again share its buffer", async () => {
+  const { openFile, fileOf, closeFd } = await import("../src/natives/io.ts");
+  const vfs = new VFS();
+  vfs.mount("/", new MemoryBackend());
+  const t = { vm: { fs: vfs, opts: {}, state: new Map(), exited: new Promise(() => {}) } } as any;
+  const append = (path: string, byte: number) => {
+    const fd = openFile(t, path, true, false, true);
+    fileOf(t, fd).write(Uint8Array.of(byte));
+    closeFd(t, fd);
+  };
+  vfs.write("/log", new Uint8Array(0));
+  const buffers = new Set<ArrayBufferLike>();
+  for (let i = 0; i < 1000; i++) {
+    append("/log", i);
+    buffers.add(vfs.read("/log")!.buffer);
+  }
+  assert.ok(buffers.size < 12, `${buffers.size} buffers`);
+  assert.deepEqual(vfs.read("/log"), Uint8Array.from({ length: 1000 }, (_, i) => i));
+
+  // a copy of the entry under another name grows apart from it
+  const held = vfs.read("/log")!;
+  vfs.write("/copy", held);
+  append("/log", 1);
+  append("/copy", 2);
+  assert.equal(held.length, 1000);
+  assert.equal(vfs.read("/log")!.at(-1), 1);
+  assert.equal(vfs.read("/copy")!.at(-1), 2);
+
+  // cutting a file short and writing past the end leaves zeros, not old bytes
+  const fd = openFile(t, "/log", true, false, false);
+  const f = fileOf(t, fd);
+  f.setLength(10);
+  f.pos = 500;
+  f.write(Uint8Array.of(9));
+  closeFd(t, fd);
+  assert.deepEqual(vfs.read("/log")!.subarray(10, 500), new Uint8Array(490));
 });

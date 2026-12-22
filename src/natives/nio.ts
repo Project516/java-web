@@ -6,7 +6,7 @@ import type { Stat } from "../fs.ts";
 import { preCloseSock } from "../sockets.ts";
 import { closeInotify, sockRead, sockReadv, sockWrite, sockWritev } from "./sockets.ts";
 import { JThread, PendingThrow } from "../thread.ts";
-import { closeFd, DirectoryFile, newFd, fileInode, fileOf, flush, flushOrThrow, openFile, removePath, renamePath, resolvePath, setMtime, syncPath, writeFailed, writeHooks } from "./io.ts";
+import { closeFd, DeviceFile, DirectoryFile, newFd, fileInode, fileOf, flush, flushOrThrow, openFile, removePath, renamePath, resolvePath, setMtime, syncPath, writeFailed, writeHooks } from "./io.ts";
 import type { OpenFile } from "./io.ts";
 import type { Natives } from "./util.ts";
 
@@ -116,7 +116,8 @@ function openAbs(t: JThread, abs: string, flags: number, mode: number): number {
   if (st && !st.dir && (flags & O_ACCMODE) !== 1 && !t.vm.fs.access(abs, 4)) unixError(EACCES);
   try {
     const fd = openFile(t, abs, write, (flags & O_TRUNC) !== 0, (flags & O_APPEND) !== 0, (flags & O_ACCMODE) !== 1, true);
-    fileOf(t, fd).ino = fileInode(t, abs);
+    const f = fileOf(t, fd);
+    f.ino = f.contents.ino ?? fileInode(t, abs);
     if (!st) applyCreateMode(t, abs, mode);
     return fd;
   } catch (e) {
@@ -411,9 +412,32 @@ function copyFd(t: JThread, dst: number, src: number): number {
   const files = t.vm.state.get("fds")?.files;
   const from = files?.get(src), to = files?.get(dst);
   if (!from || !to) unixError(EBADF);
-  const buf = new Uint8Array(65536);
-  for (let n; (n = from.read(buf, 0, buf.length)) > 0;) to.write(buf.subarray(0, n));
+  transfer(from, to, Infinity);
   return 0;
+}
+
+// The copy of transferTo0 and transferFrom0, as copy_file_range does: up to
+// count bytes, both positions advancing.
+function transfer(from: OpenFile, to: OpenFile, count: number): bigint {
+  to.offload(Math.min(count, from.size - from.pos));
+  const buf = new Uint8Array(Math.min(count, 64 << 10));
+  let total = 0;
+  while (total < count) {
+    const n = from.read(buf, 0, Math.min(buf.length, count - total));
+    if (n <= 0) break;
+    to.write(buf.subarray(0, n));
+    total += n;
+  }
+  return BigInt(total);
+}
+
+// An appending target, a device and a file copied onto itself are left to
+// Java's fallbacks, as HotSpot leaves them.
+function transferable(t: JThread, src: JObject, dst: JObject): [OpenFile, OpenFile] | null {
+  const files = t.vm.state.get("fds")?.files;
+  const from = files?.get(fdNum(t, src)), to = files?.get(fdNum(t, dst));
+  const plain = (f: OpenFile) => !(f instanceof DeviceFile || f instanceof DirectoryFile);
+  return from && to && to.writable && !to.append && from.contents !== to.contents && plain(from) && plain(to) ? [from, to] : null;
 }
 
 const FD = "java/io/FileDescriptor";
@@ -640,8 +664,24 @@ Object.assign(natives, {
     return Number(t.vm.fs.space(f.path || f.detached?.path || "/").bsize);
   },
   "sun/nio/ch/FileDispatcherImpl.init0()V": () => undefined,
-  "sun/nio/ch/FileDispatcherImpl.transferTo0(Ljava/io/FileDescriptor;JJLjava/io/FileDescriptor;Z)J": () => BigInt(UNSUPPORTED_CASE),
-  "sun/nio/ch/FileDispatcherImpl.transferFrom0(Ljava/io/FileDescriptor;Ljava/io/FileDescriptor;JJZ)J": () => BigInt(UNSUPPORTED_CASE),
+  // the source is read at position and keeps its own
+  "sun/nio/ch/FileDispatcherImpl.transferTo0(Ljava/io/FileDescriptor;JJLjava/io/FileDescriptor;Z)J": (t: JThread, [src, position, count, dst]: any[]) => {
+    const pair = transferable(t, src, dst);
+    if (!pair) return BigInt(UNSUPPORTED_CASE);
+    const [from, to] = pair, save = from.pos;
+    from.pos = Number(position);
+    try { return transfer(from, to, Number(count)); }
+    finally { from.pos = save; }
+  },
+  // the target is written at position and keeps its own
+  "sun/nio/ch/FileDispatcherImpl.transferFrom0(Ljava/io/FileDescriptor;Ljava/io/FileDescriptor;JJZ)J": (t: JThread, [src, dst, position, count]: any[]) => {
+    const pair = transferable(t, src, dst);
+    if (!pair) return BigInt(UNSUPPORTED_CASE);
+    const [from, to] = pair, save = to.pos;
+    to.pos = Number(position);
+    try { return transfer(from, to, Number(count)); }
+    finally { to.pos = save; }
+  },
   "sun/nio/ch/NativeThread.init()V": () => undefined,
   "sun/nio/ch/NativeThread.supportPendingSignals0()Z": () => 0,
   "sun/nio/ch/FileKey.init(Ljava/io/FileDescriptor;[J)V": (t: JThread, [fd, info]: any[]) => {

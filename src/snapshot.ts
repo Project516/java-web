@@ -497,7 +497,7 @@ function snapshotFds(value: unknown): unknown {
   const table = value as { next: number; files: Map<number, OpenFile> };
   const files: [number, { path: string; pos: number; size: number }][] = [];
   for (const [id, file] of table.files) {
-    if (!(file instanceof OpenFile) || file.writable || file.dirty || file.path === "" || (file as any).host !== undefined || (file.contents as any).host !== undefined) {
+    if (!(file instanceof OpenFile) || file.writable || file.dirty || file.path === "") {
       throw new Error("snapshot: a file is busy");
     }
     files.push([id, { path: file.path, pos: file.pos, size: file.size }]);
