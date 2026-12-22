@@ -245,6 +245,8 @@ java/lang/invoke/TypeConvertingTest.java
 java/lang/invoke/VarHandles/VarHandleTestAccessBoolean.java
 java/lang/invoke/VarHandles/VarHandleTestAccessChar.java
 java/lang/invoke/VarHandles/VarHandleTestAccessLong.java
+java/lang/invoke/VarHandles/VarHandleTestAccessDouble.java
+java/lang/invoke/VarHandles/VarHandleTestAccessFloat.java
 java/lang/invoke/VarHandles/VarHandleTestAccessString.java
 java/lang/invoke/VarHandles/VarHandleTestMethodTypeShort.java
 java/lang/invoke/VarHandles/VarHandleTestMethodTypeString.java
