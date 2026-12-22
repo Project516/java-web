@@ -736,12 +736,15 @@ export const natives: Natives = {
     if (pipe) return readProcessPipe(t, pipe, u8(a), off, len);
     return fileOf(t, fd).read(u8(a), off, len);
   },
-  [`${FIS}.read0()I`]: function* (t, [self]): NativeGen {
+  [`${FIS}.read0()I`]: (t, [self]) => {
     const fd = fdOf(t, self, FIS);
     const one = new Uint8Array(1);
     const pipe = processPipe(t, fd);
-    const n = fd === 0 ? yield* readStdin(t, one, 0, 1) : pipe ? yield t.block(pipe.read(one, 0, 1)) : fileOf(t, fd).read(one, 0, 1);
-    return n <= 0 ? -1 : one[0];
+    if (fd !== 0 && !pipe) return fileOf(t, fd).read(one, 0, 1) <= 0 ? -1 : one[0];
+    return (function* (): NativeGen {
+      const n = pipe ? yield t.block(pipe.read(one, 0, 1)) : yield* readStdin(t, one, 0, 1);
+      return n <= 0 ? -1 : one[0];
+    })();
   },
   [`${FIS}.length0()J`]: (t, [self]) => BigInt(fileOf(t, fdOf(t, self, FIS)).size),
   [`${FIS}.position0()J`]: (t, [self]) => BigInt(fileOf(t, fdOf(t, self, FIS)).pos),

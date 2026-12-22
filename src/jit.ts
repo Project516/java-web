@@ -18,7 +18,7 @@
 import { cpB, cpTag, cpValue, Tag, utf8 } from "./classfile.ts";
 import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMethod, JObject, isWide, longToFloat, newArrayData, parseMethodDesc, pin, dataOf, evalBlocked } from "./runtime.ts";
 import { memberTarget } from "./natives/invoke.ts";
-import { WIDTH, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
+import { WIDTH, unalignedGet, unalignedPut, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
 import { concatJoin, concatStrings, isConcatJoin } from "./natives/strings.ts";
 import { fma, fmaFloat, rint } from "./natives/math.ts";
 import { putBefore } from "./natives/numbers.ts";
@@ -256,6 +256,9 @@ const LONG_MIN = -(1n << 63n), LONG_MAX = (1n << 63n) - 1n;
 // the fields basicTarget reads, in the VM that called it last
 let formVm: JVM | null = null, formKey: FieldKey = "f0", entryKey: FieldKey = "f0";
 
+const SESSION = "jdk/internal/foreign/MemorySessionImpl";
+let sessionVm: JVM | null = null, ownerKey: FieldKey = "f0", stateKey: FieldKey = "f0";
+
 const VH = "java/lang/invoke/VarHandle";
 const VH_AD = "java/lang/invoke/VarHandle$AccessDescriptor";
 const VF = "java/lang/invoke/VarForm";
@@ -422,6 +425,18 @@ const runtime = {
     if (v >= 9223372036854775807) return LONG_MAX;
     if (v <= -9223372036854775808) return LONG_MIN;
     return BigInt(Math.trunc(v));
+  },
+  memGet: unalignedGet,
+  memPut: unalignedPut,
+  // whether the running thread may access memory of an arena's session now
+  sessionOpen(t: JThread, s: JObject): boolean {
+    if (sessionVm !== t.vm) {
+      ownerKey = t.vm.keyOf(SESSION, "owner");
+      stateKey = t.vm.keyOf(SESSION, "state");
+      sessionVm = t.vm;
+    }
+    const owner = s[ownerKey];
+    return (owner === null || owner === (t.mounted ?? t.obj)) && s[stateKey] >= 0;
   },
   uget: unsafeGet,
   uput: unsafePut,
@@ -1431,12 +1446,14 @@ function regionInline(g: Gen, b: Body, op: number, pc: number, d: number, target
     callee = site.m;
     guard = site.c;
   }
-  const trivial = trivialBody(callee);
-  if (!trivial && (!callee.code || callee.isAbstract)) throw NO_INLINE;
   const n = target.argSlots;
   const base = d - n;
   const args = Array.from({ length: n }, (_, i) => b.S(base + i));
   const result = target.ret === "V" ? null : b.S(base);
+  const scoped = guard === null ? scopedAccess(callee, args) : null;
+  if (scoped !== null) return `if(!(${scoped.ok})){dpc=${pc};dsp=${d};throw rt.DEOPT;}${scoped.access(result)}`;
+  const trivial = trivialBody(callee);
+  if (!trivial && (!callee.code || callee.isAbstract)) throw NO_INLINE;
   const check = guard === null ? "" : `if(${known ? "" : `${args[0]}!==null&&`}${args[0]}.cls!==${g.K(guard)}){dpc=${pc};dsp=${d};throw rt.DEOPT;}`;
   const needNull = !callee.isStatic && !known;
   if (trivial) return check + genInline(trivial, result ?? "v", args, pc, needNull, args.map((_, i) => constOr(b, base + i)));
@@ -1710,6 +1727,10 @@ function genInvoke(
     const call = genInvoke(g, op, pc, next, d, target, cls, slowDepth, inline, known, true);
     return genUnsafeArray(g, kind, target, args, call);
   }
+  const scoped = plain ? null : scopedAccess(target, args);
+  if (scoped !== null) {
+    return `if(${scoped.ok}){${scoped.access(args[0])}}else{${genInvoke(g, op, pc, next, d, target, cls, slowDepth, inline, known, true)}}`;
+  }
   // inline the callee, guarded by the receiver's class unless the target is fixed
   if (inline) {
     let callee = op === 0xb7 ? t.vm.specialTarget(cls, target) : target;
@@ -1851,6 +1872,30 @@ function genUnsafeArray(g: Gen, k: string, m: JMethod, args: string[], call: str
   const fast = `${u}!==null&&${o}!==null&&${o}.cls===${g.K(g.t.vm.primArrayClass(k))}`;
   const access = m.ret === "V" ? `${o}.a[${index}]=${args[4]};` : `${u}=${o}.a[${index}];`;
   return `if(${fast}){${access}}else{${call}}`;
+}
+
+// ScopedMemoryAccess.get<Kind> and put<Kind>, which buffers and memory
+// segments read and write through: ok says when the access goes straight to
+// memory. Otherwise the session is closed or another thread's, and the Java
+// method throws for it.
+const SCOPED = "jdk/internal/misc/ScopedMemoryAccess";
+const VIEW_KIND: Record<string, string> = { B: "Int8", S: "Int16", C: "Uint16", I: "Int32", J: "BigInt64", F: "Float32", D: "Float64" };
+
+function scopedAccess(m: JMethod, args: string[]): { ok: string; access: (result: string | null) => string } | null {
+  if (m.cls.name !== SCOPED || m.cls.loader !== null) return null;
+  const match = /^(get|put)(Byte|Short|Char|Int|Long|Float|Double)(Volatile|Acquire|Release|Opaque|Unaligned)?$/.exec(m.name);
+  if (match === null) return null;
+  const k = UNSAFE_KINDS[match[2]], put = match[1] === "put", ordered = match[3] === "Unaligned";
+  if (m.desc !== `(L${SESSION};Ljava/lang/Object;J${put ? k : ""}${ordered ? "Z" : ""})${put ? "V" : k}`) return null;
+  const [self, session, base, off, , value] = args;
+  const big = ordered ? `${args[args.length - 1]}!==0` : "false";
+  const at = l2d(off), view = `t.vm.mem.dv`;
+  return {
+    ok: `${self}!==null&&(${session}===null||rt.sessionOpen(t,${session}))`,
+    access: (result) => put
+      ? `if(${base}===null)${view}.set${VIEW_KIND[k]}(${at},${value},!(${big}));else rt.memPut(t,${base},${off},"${k}",${value},${big});`
+      : `${result}=${base}===null?${view}.get${VIEW_KIND[k]}(${at},!(${big})):rt.memGet(t,${base},${off},"${k}",${big});`,
+  };
 }
 
 function nativeArgs(m: JMethod, args: string[]): string[] {
