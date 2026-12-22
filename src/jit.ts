@@ -20,11 +20,14 @@ import { ACC_FINAL, ARRAY_BASE_OFFSET, INITIALIZED, JArray, JClass, JField, JMet
 import { memberTarget } from "./natives/invoke.ts";
 import { WIDTH, unsafeAdd, unsafeCas, unsafeGet, unsafePut, unsafeSwap } from "./natives/misc.ts";
 import { concatJoin, concatStrings, isConcatJoin } from "./natives/strings.ts";
+import { fma, fmaFloat, rint } from "./natives/math.ts";
 import { putBefore } from "./natives/numbers.ts";
 import { arraycopy, nanoTime } from "./natives/lang.ts";
+import { referent } from "./natives/ref.ts";
 import { Frame, JavaThrow, NativeFrame, PendingThrow, fromNative } from "./thread.ts";
 import type { JThread } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
+import type { FieldKey } from "./runtime.ts";
 
 export const SUSPEND = 1;
 export type Compiled = (t: JThread, f: Frame) => number;
@@ -250,6 +253,9 @@ const STRING_BUILDER = "java/lang/StringBuilder";
 
 const LONG_MIN = -(1n << 63n), LONG_MAX = (1n << 63n) - 1n;
 
+// the fields basicTarget reads, in the VM that called it last
+let formVm: JVM | null = null, formKey: FieldKey = "f0", entryKey: FieldKey = "f0";
+
 const VH = "java/lang/invoke/VarHandle";
 const VH_AD = "java/lang/invoke/VarHandle$AccessDescriptor";
 const VF = "java/lang/invoke/VarForm";
@@ -260,14 +266,20 @@ const runtime = {
   hooks,
   concat: concatStrings,
   putBefore,
+  referent,
+  fma, fmaFloat, rint,
   fallback,
   viaInterpreter,
   caught,
   leave,
   basicTarget(t: JThread, mh: JObject | null, pc: number): JMethod {
     if (mh === null) npeAt(pc);
-    const form = t.vm.getField(mh, "java/lang/invoke/MethodHandle", "form") as JObject;
-    return memberTarget(t, t.vm.getField(form, "java/lang/invoke/LambdaForm", "vmentry"));
+    if (formVm !== t.vm) {
+      formKey = t.vm.keyOf("java/lang/invoke/MethodHandle", "form");
+      entryKey = t.vm.keyOf("java/lang/invoke/LambdaForm", "vmentry");
+      formVm = t.vm;
+    }
+    return memberTarget(t, mh[formKey][entryKey]);
   },
   memberTarget,
   // Fills a VarHandle call site's cache [handle, implementation] when the
@@ -1141,7 +1153,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
       emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});a[${top(1)}]=${top()};`);
       break;
     case 0x54:
-      emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});a[${top(1)}]=${top(2)}.cls.name==="[Z"?${top()}&1:${top()};`);
+      emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});a[${top(1)}]=${top(2)}.cls===${K(vm.primArrayClass("Z"))}?${top()}&1:${top()};`);
       break;
     case 0x50: case 0x52:
       emit(`if(${top(3)}===null)np(${pc});a=${top(3)}.a;if(${top(2)}>>>0>=a.length)rt.arr(${top(3)},${top(2)},${pc});a[${top(2)}]=${top(1)};`);
@@ -1579,6 +1591,8 @@ function leafExpr(m: JMethod): ((args: string[]) => string) | null {
 const PURE: Record<string, (args: string[], pc: number) => string> = {
   "java/lang/Math.abs(D)D": (a) => `Math.abs(${a[0]})`,
   "java/lang/Math.abs(F)F": (a) => `Math.abs(${a[0]})`,
+  "java/lang/Math.fma(DDD)D": (a) => `rt.fma(${a})`,
+  "java/lang/Math.fma(FFF)F": (a) => `rt.fmaFloat(${a})`,
   "java/lang/Double.doubleToRawLongBits(D)J": (a) => `rt.dbits(${a[0]})`,
   "java/lang/Double.longBitsToDouble(J)D": (a) => `rt.bitsd(${a[0]})`,
   "java/lang/Float.floatToRawIntBits(F)I": (a) => `rt.fbits(${a[0]})`,
@@ -1586,6 +1600,10 @@ const PURE: Record<string, (args: string[], pc: number) => string> = {
   "java/lang/Math.multiplyHigh(JJ)J": (a) => `((${a[0]}*${a[1]})>>64n)`,
   "java/lang/Math.unsignedMultiplyHigh(JJ)J": (a) => `BigInt.asIntN(64,(BigInt.asUintN(64,${a[0]})*BigInt.asUintN(64,${a[1]}))>>64n)`,
 };
+for (const c of ["Math", "StrictMath"]) {
+  for (const f of ["sqrt", "floor", "ceil"]) PURE[`java/lang/${c}.${f}(D)D`] = (a) => `Math.${f}(${a[0]})`;
+  PURE[`java/lang/${c}.rint(D)D`] = (a) => `rt.rint(${a[0]})`;
+}
 // Unsafe's field, array and memory accessors
 {
   const U = "jdk/internal/misc/Unsafe.";
@@ -1616,6 +1634,10 @@ PURE["java/lang/Object.hashCode()I"] = (a) => `t.vm.identityHash(${a[0]})`;
 PURE["java/lang/System.identityHashCode(Ljava/lang/Object;)I"] = (a) => `(${a[0]}===null?0:t.vm.identityHash(${a[0]}))`;
 PURE["java/lang/Thread.currentThread()Ljava/lang/Thread;"] = () => "(t.mounted??t.obj)";
 PURE["java/lang/Thread.currentCarrierThread()Ljava/lang/Thread;"] = () => "t.obj";
+for (const c of ["Reference", "PhantomReference"]) {
+  PURE[`java/lang/ref/${c}.refersTo0(Ljava/lang/Object;)Z`] = (a) => `(rt.referent(t,${a[0]})===${a[1]}?1:0)`;
+}
+PURE["java/lang/ref/Reference.get()Ljava/lang/Object;"] = (a) => `rt.referent(t,${a[0]})`;
 PURE["java/lang/System.nanoTime()J"] = () => "rt.nanoTime()";
 PURE["java/lang/System.currentTimeMillis()J"] = () => "BigInt(Date.now())";
 // throws as the native does, with its frame on top of the stack trace

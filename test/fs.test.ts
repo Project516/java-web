@@ -18,6 +18,30 @@ test("renaming a file onto a directory leaves both intact", () => {
   assert.deepEqual(fs.read("/other"), new Uint8Array([1]));
 });
 
+test("directories list what is in them after every kind of change", () => {
+  const fs = new MemoryBackend();
+  const data = new Uint8Array([1]);
+  fs.put("/a/b/f", data);
+  fs.putDir("/a/c");
+  fs.mkdir("/a/bb");
+  fs.write("/a/b/g", data);
+  fs.write("/a/b/g", data);
+  assert.deepEqual(fs.list("/"), ["a"]);
+  assert.deepEqual(fs.list("/a")?.sort(), ["b", "bb", "c"]);
+  assert.deepEqual(fs.list("/a/b")?.sort(), ["f", "g"]);
+  assert.equal(fs.list("/a/b/f"), null);
+  assert.equal(fs.remove("/a/b"), false);
+  assert.equal(fs.rename("/a/b/g", "/a/c/h"), true);
+  assert.equal(fs.remove("/a/b/f"), true);
+  assert.deepEqual(fs.list("/a/b"), []);
+  assert.deepEqual(fs.list("/a/c"), ["h"]);
+  assert.equal(fs.remove("/a/b"), true);
+  assert.equal(fs.remove("/a/b"), false);
+  assert.equal(fs.write("/a/b/f", data), false);
+  assert.equal(fs.remove("/"), false);
+  assert.deepEqual(fs.list("/a")?.sort(), ["bb", "c"]);
+});
+
 // an entry whose signature cannot be read is reported, not taken as unchanged
 test("unknown host signatures are reported and never deduplicated", () => {
   const vfs = new VFS();

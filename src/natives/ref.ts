@@ -89,7 +89,7 @@ function addPending(s: RefState, ref: JObject) {
   for (const w of s.waiters.splice(0)) w();
 }
 
-function referent(t: JThread, r: JObject): JObject | null {
+export function referent(t: JThread, r: JObject): JObject | null {
   const x = dataOf(r);
   if (x instanceof WeakRef) return x.deref() ?? null;
   return t.vm.getField(r, R, "referent");

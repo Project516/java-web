@@ -3,6 +3,45 @@ import java.util.Random;
 
 // Arrays.mismatch, Arrays.equals, hashCode and UTF-8 decoding over the array intrinsics.
 public class ArrayIntrinsics {
+    static void failing(String what, Runnable r) {
+        try {
+            r.run();
+            System.out.println(what + " ran");
+        } catch (RuntimeException e) {
+            System.out.println(what + " " + e);
+        }
+    }
+
+    static void fills(Random r) {
+        int sum = 0;
+        for (int len : new int[] {0, 1, 5, 40, 3000}) {
+            int from = len / 3, to = len - len / 4;
+            byte[] b = new byte[len]; short[] s = new short[len]; char[] c = new char[len]; int[] i = new int[len]; long[] j = new long[len];
+            float[] f = new float[len]; double[] d = new double[len]; boolean[] z = new boolean[len]; Object[] o = new Object[len];
+            Arrays.fill(b, (byte) -7); Arrays.fill(s, (short) -300); Arrays.fill(c, '\uffee'); Arrays.fill(i, 1 << 31); Arrays.fill(j, Long.MIN_VALUE + 5);
+            Arrays.fill(f, 0.1f); Arrays.fill(d, -0.0); Arrays.fill(z, true); Arrays.fill(o, "x");
+            sum = sum * 31 + Arrays.hashCode(b) + Arrays.hashCode(s) + Arrays.hashCode(c) + Arrays.hashCode(i) + Arrays.hashCode(j)
+                + Arrays.hashCode(f) + Arrays.hashCode(d) + Arrays.hashCode(z) + Arrays.hashCode(o);
+            Arrays.fill(b, from, to, (byte) 200); Arrays.fill(s, from, to, (short) 9); Arrays.fill(c, from, to, 'q'); Arrays.fill(i, from, to, r.nextInt());
+            Arrays.fill(j, from, to, r.nextLong()); Arrays.fill(f, from, to, Float.NaN); Arrays.fill(d, from, to, r.nextDouble());
+            Arrays.fill(z, from, to, false); Arrays.fill(o, from, to, null);
+            sum = sum * 31 + Arrays.hashCode(b) + Arrays.hashCode(s) + Arrays.hashCode(c) + Arrays.hashCode(i) + Arrays.hashCode(j)
+                + Arrays.hashCode(f) + Arrays.hashCode(d) + Arrays.hashCode(z) + Arrays.hashCode(o);
+        }
+        System.out.println("fill " + sum);
+        int[] five = new int[5];
+        Object[] strings = new String[2];
+        failing("null", () -> Arrays.fill((int[]) null, 1));
+        failing("null range", () -> Arrays.fill((Object[]) null, 0, 1, "x"));
+        failing("reversed", () -> Arrays.fill(five, 3, 2, 1));
+        failing("negative", () -> Arrays.fill(five, -1, 2, 1));
+        failing("past the end", () -> Arrays.fill(five, 10, 12, 1));
+        failing("wrong type", () -> Arrays.fill(strings, 1));
+        failing("wrong type, empty range", () -> Arrays.fill(strings, 1, 1, 1));
+        failing("right type", () -> Arrays.fill(strings, "s"));
+        System.out.println(Arrays.toString(five) + Arrays.toString(strings));
+    }
+
     public static void main(String[] args) {
         Random r = new Random(7);
         int sum = 0;
@@ -36,6 +75,7 @@ public class ArrayIntrinsics {
             }
         }
         System.out.println(sum);
+        fills(r);
         String latin = "café plain ascii text", wide = "中文 text é";
         System.out.println(latin.hashCode() + " " + wide.hashCode() + " " + "".hashCode());
         System.out.println(Arrays.mismatch(new byte[100], 10, 90, new byte[100], 0, 80));

@@ -21,8 +21,10 @@ const REF_invokeVirtual = 5, REF_invokeStatic = 6, REF_invokeSpecial = 7, REF_ne
 const METHOD_MODIFIERS = 0x1dff, FIELD_MODIFIERS = 0x50df;
 
 export function memberTarget(t: JThread, mn: JObject): JMethod {
+  let m = dataOf(mn)?.m;
+  if (m) return m;
   const rn = t.vm.getField(mn, MN, "method") as JObject | null;
-  const m = dataOf(mn)?.m ?? (rn ? dataOf(rn) : undefined);
+  m = rn ? dataOf(rn) : undefined;
   if (!m) throw new PendingThrow("java/lang/InternalError", "unresolved MemberName");
   return m;
 }
