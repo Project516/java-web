@@ -1,7 +1,7 @@
-// The methods HotSpot replaces with intrinsics for MD5 and SHA digests, AES blocks,
-// BigInteger and elliptic-curve field arithmetic. As bytecode they run on Java
-// longs, which are JS BigInts here, so a 64-bit step allocates; these do the
-// same work on numbers, or in far fewer BigInt steps.
+// The methods HotSpot replaces with intrinsics for MD5 and SHA digests, AES blocks
+// and elliptic-curve field arithmetic. As bytecode they run on Java longs, which
+// are JS BigInts here, so a 64-bit step allocates; these do the same work on
+// numbers, or in far fewer BigInt steps.
 
 import type { FieldKey, JArray, JObject } from "../runtime.ts";
 import type { JThread } from "../thread.ts";
@@ -13,7 +13,6 @@ const SHA1 = "sun/security/provider/SHA";
 const SHA2 = "sun/security/provider/SHA2";
 const SHA5 = "sun/security/provider/SHA5";
 const SHA3 = "sun/security/provider/SHA3";
-const BI = "java/math/BigInteger";
 const AES = "com/sun/crypto/provider/AESCrypt";
 const P256 = "sun/security/util/math/intpoly/MontgomeryIntegerPolynomialP256";
 
@@ -267,64 +266,6 @@ function sha3(s: Int32Array, block: number, b: Int8Array, ofs: number) {
   keccak(s);
 }
 
-// ---- BigInteger: big-endian int[] magnitudes as one BigInt -----------------
-
-const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
-
-function toBig(a: Int32Array, from: number, len: number): bigint {
-  if (len === 0) return 0n;
-  let s = "0x";
-  for (let i = from; i < from + len; i++) {
-    const w = a[i];
-    s += HEX[w >>> 24] + HEX[(w >>> 16) & 255] + HEX[(w >>> 8) & 255] + HEX[w & 255];
-  }
-  return BigInt(s);
-}
-
-// writes x's low len words into a[from..from+len), big-endian
-function fromBig(x: bigint, a: Int32Array, from: number, len: number) {
-  const s = x.toString(16);
-  // hex digits of word i end at e; digits before the string's start are zero
-  for (let i = len - 1, e = s.length; i >= 0; i--, e -= 8) {
-    let w = 0;
-    for (let j = Math.max(0, e - 8); j < e; j++) {
-      const c = s.charCodeAt(j);
-      w = (w << 4) | (c <= 57 ? c - 48 : c - 87);
-    }
-    a[from + i] = w;
-  }
-}
-
-// -n^-1 mod 2^(32 len) for Montgomery reduction, from inv = -n^-1 mod 2^64
-const negInverses = new WeakMap<Int32Array, { n: bigint; bits: bigint; v: bigint }>();
-function negInverse(nArr: Int32Array, n: bigint, bits: bigint, inv: bigint): bigint {
-  const hit = negInverses.get(nArr);
-  if (hit && hit.n === n && hit.bits === bits) return hit.v;
-  // Newton's iteration doubles the correct low bits of n^-1 each step
-  let y = BigInt.asUintN(64, -inv), have = 64n;
-  while (have < bits) {
-    have *= 2n;
-    y = BigInt.asUintN(Number(have), y * (2n - n * y));
-  }
-  const v = BigInt.asUintN(Number(bits), -y);
-  negInverses.set(nArr, { n, bits, v });
-  return v;
-}
-
-function montgomery(a: bigint, b: bigint, nArr: Int32Array, len: number, inv: bigint, product: JArray): JArray {
-  const n = toBig(nArr, 0, len);
-  const bits = BigInt(32 * len);
-  const T = a * b;
-  const m = BigInt.asUintN(32 * len, BigInt.asUintN(32 * len, T) * negInverse(nArr, n, bits, inv));
-  let r = (T + m * n) >> bits;
-  if (r >= n) r -= n;
-  const p = product.a as Int32Array;
-  fromBig(r, p, 0, len);
-  // the Java version leaves the rest of a 2 len product zero
-  p.fill(0, len, Math.min(p.length, 2 * len));
-  return product;
-}
-
 // AESCrypt's round tables and the slots of its key schedule fields
 interface Aes { T1: Int32Array; T2: Int32Array; T3: Int32Array; T4: Int32Array; S: Int8Array; K: FieldKey; limit: FieldKey }
 const aesTables = new WeakMap<JVM, Aes>();
@@ -452,29 +393,5 @@ export const intrinsics: Natives = {
     keccak(lanes((a as JArray).a as BigInt64Array));
     keccak(lanes((b as JArray).a as BigInt64Array));
     return 1;
-  },
-
-  [`${BI}.implMontgomeryMultiply([I[I[IIJ[I)[I`]: (_t, [a, b, n, len, inv, product]) =>
-    montgomery(toBig(a.a, 0, len), toBig(b.a, 0, len), n.a, len, inv, product),
-  [`${BI}.implMontgomerySquare([I[IIJ[I)[I`]: (_t, [a, n, len, inv, product]) => {
-    const x = toBig(a.a, 0, len);
-    return montgomery(x, x, n.a, len, inv, product);
-  },
-  [`${BI}.implMultiplyToLen([II[II[I)[I`]: (_t, [x, xlen, y, ylen, z]) => {
-    fromBig(toBig(x.a, 0, xlen) * toBig(y.a, 0, ylen), z.a, 0, xlen + ylen);
-    return z;
-  },
-  [`${BI}.implSquareToLen([II[II)[I`]: (_t, [x, len, z, zlen]) => {
-    const v = toBig(x.a, 0, len);
-    fromBig(v * v, z.a, 0, zlen);
-    return z;
-  },
-  // out[...] += in[0..len) * k, ending offset words from out's end; returns the carry
-  [`${BI}.implMulAdd([I[IIII)I`]: (_t, [out, inp, offset, len, k]) => {
-    const o = out.a as Int32Array;
-    const end = o.length - offset;
-    const sum = toBig(inp.a, 0, len) * BigInt(k >>> 0) + toBig(o, end - len, len);
-    fromBig(sum, o, end - len, len);
-    return Number(BigInt.asIntN(32, sum >> BigInt(32 * len)));
   },
 };
