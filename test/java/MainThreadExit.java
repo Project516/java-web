@@ -1,3 +1,4 @@
+// throws: RuntimeException
 public class MainThreadExit {
     public static void main(String[] args) {
         Thread main = Thread.currentThread();

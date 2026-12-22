@@ -1,3 +1,4 @@
+// throws: NullPointerException
 import java.util.*;
 
 public class NullPointers {

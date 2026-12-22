@@ -35,7 +35,7 @@ public class ByteArrayViews {
     }
     System.out.println(sum);
 
-    byte[] b = new byte[64];
+    byte[] b = new byte[72];
     for (int off = 0; off < 40; off++) {
       SHORT_LE.set(b, off, (short) (0x8001 + off * 257));
       SHORT_BE.set(b, off + 2, (short) (0xfe02 - off));
@@ -50,7 +50,7 @@ public class ByteArrayViews {
       System.out.println(Arrays.hashCode(b));
     }
 
-    ByteBuffer bb = ByteBuffer.wrap(new byte[48]);
+    ByteBuffer bb = ByteBuffer.wrap(new byte[56]);
     for (ByteOrder order : new ByteOrder[] { ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN }) {
       bb.order(order);
       for (int off = 1; off < 30; off += 3) {

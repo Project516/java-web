@@ -1,6 +1,7 @@
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Random;
 import java.util.zip.CRC32;
 import java.util.zip.CRC32C;
@@ -88,7 +89,7 @@ public class StringScans {
                     if (from <= to) System.out.print(s.indexOf('b', from, to) + " " + s.indexOf("bc", from, to) + " " + s.indexOf("ab", from, to) + " ");
                 }
             }
-            char[] c = new char[400];
+            char[] c = new char[401];
             for (int from : new int[] {0, 1, 2, 3, 101}) s.getChars(from, from + 300, c, from);
             add(Arrays.hashCode(c));
             // many short ranges of a long string
@@ -114,6 +115,63 @@ public class StringScans {
             }
         }
         report("decode");
+        // every Latin-1 char alone and in text, in languages with and without case rules
+        StringBuilder latin = new StringBuilder();
+        for (char c = 0; c < 256; c++) latin.append(c);
+        for (String lang : new String[] {"", "en", "de", "tr", "az", "lt"}) {
+            Locale locale = Locale.forLanguageTag(lang);
+            for (char c = 0; c < 256; c++) {
+                for (String s : new String[] {"" + c, "Ab" + c + "Yz", "i\u0307" + c}) add(s.toLowerCase(locale).hashCode() * 31L + s.toUpperCase(locale).hashCode());
+            }
+            add(latin.toString().toLowerCase(locale).hashCode());
+            add(latin.toString().toUpperCase(locale).hashCode());
+        }
+        String low = "all lower \u00e9\u00f7", up = "UPPER \u00c9\u00d7";
+        add((low.toLowerCase(Locale.ROOT) == low ? 1 : 0) + (up.toUpperCase(Locale.ROOT) == up ? 2 : 0));
+        try {
+            low.toUpperCase(null);
+        } catch (NullPointerException e) {
+            System.out.println("null locale " + e.getStackTrace()[0]);
+        }
+        report("case");
+        // UTF-8 of every length and mix, whole, cut off, damaged and random
+        for (int n : LENGTHS) {
+            StringBuilder b = new StringBuilder();
+            while (b.length() < n) b.appendCodePoint(switch (R.nextInt(5)) {
+                case 0 -> 0x20 + R.nextInt(0x5f);
+                case 1 -> 0x80 + R.nextInt(0x780);
+                case 2 -> 0x800 + R.nextInt(0xd000);
+                case 3 -> 0xe000 + R.nextInt(0x2000);
+                default -> 0x10000 + R.nextInt(0x100000);
+            });
+            byte[] utf8 = b.toString().getBytes(StandardCharsets.UTF_8);
+            add(Arrays.hashCode(utf8));
+            add(new String(utf8, StandardCharsets.UTF_8).equals(b.toString()) ? 1 : 0);
+            for (int k = 0; k < 60 && utf8.length > 0; k++) {
+                byte[] bad = utf8.clone();
+                int at = R.nextInt(bad.length);
+                bad[at] = (byte) R.nextInt(256);
+                add(new String(bad, StandardCharsets.UTF_8).hashCode());
+                add(new String(utf8, 0, at, StandardCharsets.UTF_8).hashCode());
+                add(new String(utf8, at, utf8.length - at, StandardCharsets.UTF_8).hashCode());
+            }
+            b.insert(R.nextInt(b.length() + 1), (char) (0xd800 + R.nextInt(0x800)));
+            add(Arrays.hashCode(b.toString().getBytes(StandardCharsets.UTF_8)));
+        }
+        for (int lead = 0xc0; lead < 0x100; lead++) {
+            for (int second = 0x7f; second < 0x100; second += 3) {
+                byte[] b = {'a', (byte) lead, (byte) second, (byte) 0x80, (byte) 0xbf, 'z'};
+                for (int len = 1; len <= b.length; len++) add(new String(b, 0, len, StandardCharsets.UTF_8).hashCode());
+            }
+        }
+        for (String s : new String[] {"\u4e2d\ud800", "\udc00\u4e2d", "\ud83d\ude00\ud83d"}) {
+            try {
+                java.nio.file.Files.writeString(java.nio.file.Path.of("/dev/null"), s);
+            } catch (java.io.IOException e) {
+                System.out.println(e);
+            }
+        }
+        report("utf-8");
         // text natives take as JS strings: class names, properties, interned strings
         for (String t : new String[] {"plain", "x".repeat(23), "x".repeat(24), "x".repeat(300), "\u00e9".repeat(30), "\u4e2d\u6587".repeat(20),
             "\ufeffbom" + "\u4e2d".repeat(30), "\ud83d\ude00".repeat(20), "lone\ud83d".repeat(10) + "\u4e2d", "\ude00" + "\u4e2d".repeat(40)}) {
