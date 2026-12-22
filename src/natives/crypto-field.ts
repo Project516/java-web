@@ -139,8 +139,6 @@ export const intrinsics: Natives = {
   "com/sun/crypto/provider/Poly1305.processMultipleBlocks([BII[J[J)V": (_t, [, input, ofs, length, a, r]) =>
     poly1305((input as JArray).a as Int8Array, ofs, length, longs(a), longs(r)),
   [`${PKG}MontgomeryIntegerPolynomialP256.mult([J[J[J)V`]: (_t, [, a, b, out]) => p256Mult(longs(a), longs(b), longs(out)),
-  // Java's callers pass 0 or 1
-  [`${PKG}IntegerPolynomial.conditionalAssign(I[J[J)V`]: (_t, [set, a, b]) => {
-    if (set) longs(a).set(longs(b));
-  },
+  // Java's callers pass 0 or 1, which can be a bit of a secret, so both copy
+  [`${PKG}IntegerPolynomial.conditionalAssign(I[J[J)V`]: (_t, [set, a, b]) => longs(a).set(longs(set ? b : a)),
 };
