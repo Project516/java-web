@@ -652,13 +652,19 @@ interface Loop {
 
 interface LoopPlan {
   loops: Loop[];
+  // the method's body around the loops, which takes forward branches as a loop
+  // does; null when a branch goes back to a place that is no loop's header
+  body: Loop | null;
   byHeader: Map<number, Loop>;
   // back edges of loops that need not count every turn, with the loop's counter
   counted: Map<number, number>;
-  // the innermost loop whose body holds pc: its header is before pc, its last back edge at or after
+  // the innermost loop whose body holds pc: its header is before pc, its last back edge at or after; or body
   owner: (pc: number) => Loop | null;
   endingAt: Map<number, Loop[]>;
 }
+
+// Blocks nest in each other, and the engine's parser recurses for each.
+const MAX_BLOCKS = 250;
 
 // Picks the loops that become JS loops: no branch from outside lands in a
 // body, every back edge in a body goes to the header of a loop around it, and
@@ -695,9 +701,12 @@ function planLoops(c: Uint8Array, a: Analysis): LoopPlan {
 
   const loops: Loop[] = [...ends].sort((x, y) => x[0] - y[0]).map(([h, e]) => ({ h, e, parent: null, forward: new Set(), ent: [] }));
   const byHeader = new Map(loops.map((l) => [l.h, l]));
+  const forward = new Set(jumps.filter(([p, t]) => t > p).map(([, t]) => t));
+  const flat = forward.size <= MAX_BLOCKS && jumps.every(([p, t]) => t > p || ends.has(t));
+  const body: Loop | null = flat ? { h: -1, e: c.length, parent: null, forward: new Set(), ent: [] } : null;
   const owner = (pc: number) => {
     const h = ownerOf(pc);
-    return h < 0 ? null : byHeader.get(h)!;
+    return h < 0 ? body : byHeader.get(h)!;
   };
   for (const l of loops) l.parent = owner(l.h);
   for (const [p, t] of jumps) if (t > p) owner(t)?.forward.add(t);
@@ -712,7 +721,7 @@ function planLoops(c: Uint8Array, a: Analysis): LoopPlan {
     const i = countedBy(c, a, l);
     if (i >= 0) counted.set(l.e, i);
   }
-  return { loops, byHeader, owner, endingAt, counted };
+  return { loops, body, byHeader, owner, endingAt, counted };
 }
 
 // The local that l steps by one right before its only back edge, and changes
@@ -997,7 +1006,7 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   // through each turn of a loop. A loop that starts on an empty stack drops them.
   const drop = `${Array.from({ length: ns }, (_, i) => `${S(i)}=`).join("")}0;`;
   const dropAt = (pc: number) => (a.depth.get(pc) === 0 ? drop : "");
-  const mark = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)), dropAt);
+  const { mark, start } = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)), dropAt);
   for (const [pc, i] of marks) top.out[i] = mark(pc);
 
   const params = Array.from({ length: m.argSlots }, (_, i) => `a${i}`);
@@ -1010,10 +1019,11 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   const typed = (i: number, v: string) => `${L(i)}=${types[i] === "|0" ? `${v}|0` : types[i] === "+" ? `+${v}` : v};`;
   const unset = types.map((type, i) => (type && i >= params.length ? `${L(i)}=0;` : "")).join("");
   out.push(`if(L===null){${params.map((p, i) => typed(i, p)).join("")}${unset}}else{${Array.from({ length: nl }, (_, i) => typed(i, `L[${i}]`)).join("")}${Array.from({ length: ns }, (_, i) => `${S(i)}=S[${i}];`).join("")}}`);
-  out.push(`X:{D:for(;;){try{switch(pc){`);
-  out.push(...top.out);
   // a frame the interpreter left elsewhere steps to the next entry
-  out.push(`default:return rt.viaInterpreter(t,f);}}catch(e){`);
+  const elsewhere = "default:return rt.viaInterpreter(t,f);}";
+  out.push(`X:{D:for(;;){try{${plan.body ? `${start}${elsewhere}}` : "switch(pc){"}`);
+  out.push(...top.out);
+  out.push(`${plan.body ? "" : elsewhere}}catch(e){`);
   if (g.regions.length) out.push(deoptCatch(g));
   out.push(`xs=rt.caught(t,f,pc,e);if(xs>=0){${S(0)}=e.obj;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=e;break X;}return 1;}}}`);
   // the shared exit: spill into the frame's arrays, then leave as x says
@@ -1023,15 +1033,16 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
 }
 
 // The text that starts the code of the leader at pc: it closes the block that
-// ends there, opens the loop that starts there and, outside loops, labels pc as
-// an entry of the dispatch switch.
+// ends there and opens the loop that starts there. Without plan.body it also
+// labels pc as an entry of the dispatch switch, outside loops. With it, start
+// opens the body's blocks and the switch to the ones where a frame resumes.
 //
 // A loop body has no case labels, so a frame that resumes in one (after a call,
 // at a handler, at the header of an inner loop) enters at the case of the
 // outermost loop, which saves pc in rp.
 // Each loop starts with its own switch on rp, which breaks to the block that
 // ends at the resume pc, or at the header of the loop around it.
-function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resumes: Set<number>, handlers: Set<number>, start: (header: number) => string): (pc: number) => string {
+function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resumes: Set<number>, handlers: Set<number>, dropAt: (header: number) => string): { mark: (pc: number) => string; start: string } {
   // the block of l that ends at or around entry p
   const blockOf = (l: Loop, p: number) => {
     let o = plan.owner(p)!;
@@ -1040,17 +1051,20 @@ function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resu
     return o.h;
   };
   const blocks = new Map<Loop, Set<number>>();
-  for (const l of plan.loops) {
+  for (const l of plan.body ? [...plan.loops, plan.body] : plan.loops) {
     // the run loop also enters at a header that the interpreter jumps back to
-    l.ent = marked.filter((p) => p > l.h && p <= l.e && (resumes.has(p) || handlers.has(p) || plan.byHeader.has(p)));
+    l.ent = marked.filter((p) => p > Math.max(l.h, 0) && p <= l.e && (resumes.has(p) || handlers.has(p) || plan.byHeader.has(p) || (l === plan.body && l.forward.has(p))));
     blocks.set(l, new Set([...l.forward, ...l.ent.map((p) => blockOf(l, p))]));
   }
+  const openBlocks = (l: Loop) => [...blocks.get(l)!].sort((x, y) => y - x).map((b) => `B${b}:{`).join("");
   const open = (l: Loop) => {
     // a resume pc in an inner loop leaves rp for that loop's own switch
     const cases = l.ent.map((p) => { const b = blockOf(l, p); return `case ${p}:${b === p ? "" : "rp=xs;"}break B${b};`; });
-    return `L${l.h}:for(;;){${[...blocks.get(l)!].sort((x, y) => y - x).map((b) => `B${b}:{`).join("")}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}${start(l.h)}`;
+    return `L${l.h}:for(;;){${openBlocks(l)}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}${dropAt(l.h)}`;
   };
-  return (pc) => {
+  const { body } = plan;
+  const start = body === null ? "" : `${openBlocks(body)}if(pc!==0){switch(pc){${body.ent.map((p) => { const b = blockOf(body, p); return `case ${p}:${b === p ? "" : "rp=pc;"}break B${b};`; }).join("")}`;
+  const mark = (pc: number) => {
     const o = plan.owner(pc);
     const l = plan.byHeader.get(pc);
     let s = o && blocks.get(o)!.has(pc) ? "}" : "";
@@ -1060,6 +1074,7 @@ function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resu
     }
     return `${s}${l ? open(l) : ""}pc=${pc};`;
   };
+  return { mark, start };
 }
 
 // An exception or deopt inside a region: give each inlined callee a real
@@ -1748,6 +1763,7 @@ for (const c of ["Reference", "PhantomReference"]) {
   PURE[`java/lang/ref/${c}.refersTo0(Ljava/lang/Object;)Z`] = (a) => `(rt.referent(t,${a[0]})===${a[1]}?1:0)`;
 }
 PURE["java/lang/ref/Reference.get()Ljava/lang/Object;"] = (a) => `rt.referent(t,${a[0]})`;
+PURE["java/lang/AbstractStringBuilder.needsNewBuffer([BBIB)Z"] = (a) => `(${a[1]}!==${a[3]}||${a[2]}<0||${a[2]}*(1<<${a[3]})>${a[0]}.a.length?1:0)`;
 PURE["java/lang/System.nanoTime()J"] = () => "rt.nanoTime()";
 PURE["java/lang/System.currentTimeMillis()J"] = () => "BigInt(Date.now())";
 // throws as the native does, with its frame on top of the stack trace
