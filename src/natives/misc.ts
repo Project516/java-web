@@ -199,6 +199,11 @@ for (const [name, k, desc] of [["Int", "I", "I"], ["Long", "J", "J"], ["Referenc
 export const intrinsics: Natives = {
   [`${U}compareAndExchangeByte(Ljava/lang/Object;JBB)B`]: (t, [, o, off, e, v]) => unsafeCas(t, o, off, "B", e, v),
   [`${U}compareAndExchangeShort(Ljava/lang/Object;JSS)S`]: (t, [, o, off, e, v]) => unsafeCas(t, o, off, "S", e, v),
+  // an arena clears each block it allocates with a loop over longs, in whole ones
+  "jdk/internal/foreign/SegmentFactories.initNativeMemory(JJ)V": (t, [address, size]) => {
+    const at = Number(address);
+    t.vm.mem.u8.fill(0, at, at + Math.ceil(Number(size) / 8) * 8);
+  },
   // as bytecode, they go through the BigInt of the value's bits
   "java/lang/Math.abs(D)D": (_t, [v]) => Math.abs(v),
   "java/lang/Math.abs(F)F": (_t, [v]) => Math.abs(v),
