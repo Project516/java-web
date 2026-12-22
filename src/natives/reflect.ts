@@ -3,7 +3,7 @@
 
 import { cpEntry, Reader, Tag, className, utf8 } from "../classfile.ts";
 import {
-  ACC_STATIC, ACC_FINAL, INITIALIZED, JArray, JClass, JField, JMethod, JObject, newArrayData,
+  ACC_STATIC, ACC_FINAL, INITIALIZED, JArray, JClass, JField, JMethod, JObject, longToFloat, newArrayData,
 } from "../runtime.ts";
 import { Frame, JThread, JavaThrow, PendingThrow } from "../thread.ts";
 import { annotationTypes } from "./invoke.ts";
@@ -183,7 +183,7 @@ export function widens(from: string, to: string): boolean {
 
 export function convert(v: any, from: string, to: string): any {
   if (from === to) return v;
-  if (from === "J") return to === "F" ? Math.fround(Number(v)) : Number(v);
+  if (from === "J") return to === "F" ? longToFloat(v) : Number(v);
   if (to === "J") return BigInt(v);
   if (to === "F") return Math.fround(v);
   return v;

@@ -6,7 +6,7 @@
 // code, which throws what it should.
 
 import { ClassWriter } from "../classwriter.ts";
-import { ACC_FINAL, ACC_PUBLIC, ACC_STATIC, ACC_SUPER, INITIALIZED, JArray, JClass, JField, JMethod, JObject, dataOf, readField, setData, writeField } from "../runtime.ts";
+import { ACC_ABSTRACT, ACC_FINAL, ACC_PUBLIC, ACC_STATIC, ACC_SUPER, INITIALIZED, JArray, JClass, JField, JMethod, JObject, dataOf, readField, setData, writeField } from "../runtime.ts";
 import { JThread } from "../thread.ts";
 import type { NativeGen } from "../thread.ts";
 import type { JVM } from "../jvm.ts";
@@ -302,5 +302,6 @@ const ALLOCATE = `java/lang/invoke/DirectMethodHandle.allocateInstance(${OBJ})${
 intrinsics[ALLOCATE] = (t, [handle]) => {
   const target = dataOf(handle) as Target | undefined;
   const c = target?.m.cls ?? t.vm.classOf(t.vm.getField(handle, "java/lang/invoke/DirectMethodHandle$Constructor", "instanceClass"));
-  return c.state === INITIALIZED ? t.vm.newObject(c) : bytecode(t, ALLOCATE, [handle]);
+  // Unsafe.allocateInstance throws for an abstract class
+  return c.state === INITIALIZED && (c.access & ACC_ABSTRACT) === 0 ? t.vm.newObject(c) : bytecode(t, ALLOCATE, [handle]);
 };

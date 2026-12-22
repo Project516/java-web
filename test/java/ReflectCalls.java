@@ -97,6 +97,9 @@ public class ReflectCalls {
             Method m = Arrays.stream(Members.class.getMethods()).filter(x -> x.getName().equals(n)).findFirst().get();
             for (Object x : values()) show(n + " " + (x == null ? null : x.getClass().getSimpleName()), () -> m.invoke(o, x));
         }
+        Method toFloat = Members.class.getMethod("f", float.class);
+        // halfway between two floats once it is rounded to a double
+        show("long to float", () -> toFloat.invoke(o, 4611686293305294849L));
         show("v", () -> Members.class.getMethod("v").invoke(o));
         Method mix = Members.class.getMethod("mix", int.class, long.class, Object.class, double.class, String.class);
         show("mix", () -> mix.invoke(o, 1, 2L, List.of(), 3.0, "e"));
@@ -145,6 +148,8 @@ public class ReflectCalls {
         show("new private", () -> priv.newInstance("2.5"));
         show("new throws", () -> priv.newInstance("no"));
         show("new abstract", () -> Base.class.getConstructor().newInstance());
+        java.lang.invoke.MethodHandle base = MethodHandles.lookup().findConstructor(Base.class, java.lang.invoke.MethodType.methodType(void.class));
+        show("handle abstract", () -> { try { return base.invoke(); } catch (Throwable e) { throw (Exception) e; } });
         show("new string", () -> String.class.getConstructor(char[].class).newInstance((Object) new char[] {'o', 'k'}));
         System.out.println(Square.made);
 
