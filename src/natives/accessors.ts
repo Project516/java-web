@@ -241,12 +241,18 @@ function* newFieldAccessor(t: JThread, name: string, field: JObject, readOnly: n
   return accessor;
 }
 
+// While the VM starts, accessors get their handles: the few calls then set up
+// java.lang.invoke, and the boot snapshot saves every later program that work.
+function started(t: JThread): boolean {
+  return t.vm.getStatic(t.vm.loadBoot("jdk/internal/misc/VM")!, "initLevel") === 4;
+}
+
 export const intrinsics: Natives = {
   // the handles an accessor starts without
-  [DIRECT_METHOD]: (t, [method, callerSensitive]) => (callerSensitive ? bytecode(t, DIRECT_METHOD, [method, callerSensitive]) : null),
-  [UNREFLECT_CONSTRUCTOR]: () => null,
+  [DIRECT_METHOD]: (t, given) => (given[1] || !started(t) ? bytecode(t, DIRECT_METHOD, given) : null),
+  [UNREFLECT_CONSTRUCTOR]: (t, given) => (started(t) ? null : bytecode(t, UNREFLECT_CONSTRUCTOR, given)),
   [CONSTRUCTOR_HANDLE]: (t, [handle]) => (handle === null ? null : bytecode(t, CONSTRUCTOR_HANDLE, [handle])),
-  [UNREFLECT_FIELD]: () => null,
+  [UNREFLECT_FIELD]: (t, given) => (started(t) ? null : bytecode(t, UNREFLECT_FIELD, given)),
 
   [NEW_METHOD]: (t, [method, handle]) => withTarget(t, NEW_METHOD, method, handle),
   [NEW_CONSTRUCTOR]: (t, [ctor, handle]) => withTarget(t, NEW_CONSTRUCTOR, ctor, handle),
