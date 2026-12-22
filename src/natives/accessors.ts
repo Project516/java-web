@@ -29,6 +29,9 @@ const INVOKE = `${METHOD}.invokeImpl(${OBJ}[${OBJ})${OBJ}`;
 const NEW_INSTANCE = `${CONSTRUCTOR}.invokeImpl([${OBJ})${OBJ}`;
 
 // ---- methods and constructors ----------------------------------------------
+// These replace only invokeImpl. The JDK's invoke and newInstance around it have
+// checked the receiver and the number of arguments, and wrap what the member
+// throws; its factory initialized the class before it made the accessor.
 
 // The data of an accessor without its handle. m is where memberTarget looks
 // for the target of a MemberName, so linkTo* takes the accessor for one.
@@ -187,6 +190,8 @@ export function invokerFor(m: JMethod): ((t: JThread, m: JMethod, ...args: any[]
 }
 
 // ---- fields ----------------------------------------------------------------
+// There is an accessor class for each type of field. Only its access to that
+// type is replaced; its other methods throw, or widen what this one returns.
 
 interface FieldTarget {
   f: JField;
