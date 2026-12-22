@@ -423,6 +423,55 @@ function* generate(t: JThread, form: JObject, type: JObject): NativeGen {
   return staticMember(t, cls.methodMap.get(method + desc)!, label.slice(dot + 1), type);
 }
 
+// ---- species of BoundMethodHandle ------------------------------------------
+
+const BOUND = I + "BoundMethodHandle", SPECIES_DATA = `L${BOUND}$SpeciesData;`;
+const SPECIES = `${I}ClassSpecializer$Factory.generateConcreteSpeciesCodeFile(Ljava/lang/String;L${I}ClassSpecializer$SpeciesData;)[B`;
+
+// The class of the handles that bind values of the basic types its name ends
+// with: a constructor, a factory, and copies with no more or one more value.
+function speciesClass(name: string): Uint8Array {
+  const kinds = [...name.slice(name.lastIndexOf("_") + 1)], self = `L${BOUND};`;
+  const desc = (kind: string) => (kind === "L" ? OBJ : kind);
+  const w = new ClassWriter(ACC_FINAL | ACC_SUPER, name, BOUND);
+  w.addField(ACC_STATIC, "BMH_SPECIES", SPECIES_DATA);
+  kinds.forEach((k, i) => w.addField(ACC_FINAL, `arg${k}${i}`, desc(k)));
+  w.addMethod(ACC_FINAL, "speciesData", `()${SPECIES_DATA}`).getstatic(name, "BMH_SPECIES", SPECIES_DATA).op(0xb0);
+
+  const base = `L${TYPE};L${FORM};`, values = kinds.map(desc).join(""), stack = 8 + 2 * kinds.length;
+  const ctor = w.addMethod(ACC_PRIVATE, "<init>", `(${base}${values})V`), make = w.addMethod(ACC_STATIC, "make", `(${base}${values})${self}`);
+  ctor.load("L", 0).load("L", 1).load("L", 2).invokespecial(BOUND, "<init>", `(${base})V`);
+  make.maxStack = stack;
+  make.anew(name).op(0x59).load("L", 0).load("L", 1);
+  let slot = 2;
+  kinds.forEach((k, i) => {
+    ctor.load("L", 0).load(k, slot + 1).putfield(name, `arg${k}${i}`, desc(k));
+    make.load(k, slot);
+    slot += SLOTS[k];
+  });
+  ctor.op(0xb1);
+  make.invokespecial(name, "<init>", `(${base}${values})V`).op(0xb0);
+
+  ["L", "I", "J", "F", "D", ""].forEach((extra, i) => {
+    const more = extra && desc(extra);
+    const c = w.addMethod(ACC_FINAL, extra ? `copyWithExtend${extra}` : "copyWith", `(${base}${more})${self}`);
+    c.exceptions = ["java/lang/Throwable"];
+    c.maxStack = stack;
+    c.getstatic(name, "BMH_SPECIES", SPECIES_DATA).iconst(i).invokevirtual(`${BOUND}$SpeciesData`, "transformHelper", `(I)L${MH};`).load("L", 1).load("L", 2);
+    kinds.forEach((k, j) => c.load("L", 0).getfield(name, `arg${k}${j}`, desc(k)));
+    if (extra) c.load(extra, 3);
+    c.invokevirtual(MH, "invokeBasic", `(${OBJ}${OBJ}${values}${more})${OBJ}`).checkcast(BOUND).op(0xb0);
+  });
+  return w.toBytes();
+}
+
 export const intrinsics: Natives = {
   [GENERATE]: (t, [form, type]) => generate(t, form, type),
+  [SPECIES]: (t, args) => {
+    const name = t.vm.jsString(args[1]).replace(/\./g, "/");
+    if (hasOptions(t.vm) || !name.startsWith(BOUND + "$Species_")) return bytecode(t, SPECIES, args);
+    const bytes = speciesClass(name), array = t.vm.newArray(t.vm.primClass("B"), bytes.length);
+    (array.a as Int8Array).set(bytes);
+    return array;
+  },
 };

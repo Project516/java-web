@@ -1,6 +1,7 @@
 import { natives as continuation } from "./continuation.ts";
 import { intrinsics as accessorIntrinsics } from "./accessors.ts";
 import { intrinsics as lambdaFormIntrinsics } from "./lambdaforms.ts";
+import { intrinsics as proxyIntrinsics } from "./proxies.ts";
 import { intrinsics as arrayIntrinsics } from "./arrays.ts";
 import { intrinsics as base64Intrinsics } from "./base64.ts";
 import { intrinsics as bignumIntrinsics } from "./bignum.ts";
@@ -36,4 +37,4 @@ import type { Natives } from "./util.ts";
 export const natives: Natives = { ...lang, ...misc, ...io, ...loader, ...reflect, ...invoke, ...zip, ...nio, ...net, ...sockets, ...npe, ...stackwalk, ...ref, ...management, ...continuation, ...java2dShape, ...java2dAaPgram, ...java2dPath, ...java2d, ...font, ...instrument };
 
 // Replace Java (non-native) methods of the JDK.
-export const intrinsics: Natives = { ...miscIntrinsics, ...refIntrinsics, ...stringIntrinsics, ...cryptoIntrinsics, ...cipherIntrinsics, ...fieldIntrinsics, ...intpolyIntrinsics, ...base64Intrinsics, ...arrayIntrinsics, ...numberIntrinsics, ...mathIntrinsics, ...zipIntrinsics, ...bignumIntrinsics, ...accessorIntrinsics, ...lambdaFormIntrinsics };
+export const intrinsics: Natives = { ...miscIntrinsics, ...refIntrinsics, ...stringIntrinsics, ...cryptoIntrinsics, ...cipherIntrinsics, ...fieldIntrinsics, ...intpolyIntrinsics, ...base64Intrinsics, ...arrayIntrinsics, ...numberIntrinsics, ...mathIntrinsics, ...zipIntrinsics, ...bignumIntrinsics, ...accessorIntrinsics, ...lambdaFormIntrinsics, ...proxyIntrinsics };

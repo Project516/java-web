@@ -20,6 +20,8 @@ export class Code {
   maxLocals: number;
   // descriptors of the method's annotations, which have no elements
   annotations: string[] = [];
+  // the exceptions the method declares
+  exceptions: string[] = [];
   readonly handlers: { from: Label; to: Label; handler: Label; type: number }[] = [];
   private fixups: { at: number; from: number; label: Label }[] = [];
   constructor(w: ClassWriter, maxLocals: number) {
@@ -78,6 +80,7 @@ export class Code {
   }
   anew(cls: string) { return this.u2op(0xbb, this.w.cls(cls)); }
   checkcast(cls: string) { return this.u2op(0xc0, this.w.cls(cls)); }
+  anewarray(cls: string) { return this.u2op(0xbd, this.w.cls(cls)); }
   instanceOf(cls: string) { return this.u2op(0xc1, this.w.cls(cls)); }
 
   label(): Label { return new Label(); }
@@ -91,8 +94,9 @@ export class Code {
     return this;
   }
 
-  protect(from: Label, to: Label, handler: Label, type: string) {
-    this.handlers.push({ from, to, handler, type: this.w.cls(type) });
+  // an exception handler, for every exception when type is null
+  protect(from: Label, to: Label, handler: Label, type: string | null) {
+    this.handlers.push({ from, to, handler, type: type === null ? 0 : this.w.cls(type) });
     return this;
   }
 
@@ -239,8 +243,14 @@ export class ClassWriter {
         b.u2(this.utf8(m.name));
         b.u2(this.utf8(m.desc));
         if (!m.code) { b.u2(0); continue; }
-        const body = m.code.finish(), { handlers, annotations } = m.code;
-        b.u2(annotations.length ? 2 : 1);
+        const body = m.code.finish(), { handlers, annotations, exceptions } = m.code;
+        b.u2(1 + (annotations.length ? 1 : 0) + (exceptions.length ? 1 : 0));
+        if (exceptions.length) {
+          b.u2(this.utf8("Exceptions"));
+          b.u4(2 + 2 * exceptions.length);
+          b.u2(exceptions.length);
+          for (const e of exceptions) b.u2(this.cls(e));
+        }
         if (annotations.length) {
           b.u2(this.utf8("RuntimeVisibleAnnotations"));
           b.u4(2 + 4 * annotations.length);
