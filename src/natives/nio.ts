@@ -6,7 +6,7 @@ import type { Stat } from "../fs.ts";
 import { preCloseSock } from "../sockets.ts";
 import { closeInotify, sockRead, sockReadv, sockWrite, sockWritev } from "./sockets.ts";
 import { JThread, PendingThrow } from "../thread.ts";
-import { closeFd, DeviceFile, DirectoryFile, newFd, fileInode, fileOf, flush, flushOrThrow, openFile, removePath, renamePath, resolvePath, setMtime, syncPath, writeFailed, writeHooks } from "./io.ts";
+import { closeFd, DeviceFile, DirectoryFile, newFd, fileInode, fileOf, flush, openFile, removePath, renamePath, resolvePath, setMtime, syncOrThrow, syncPath, writeFailed, writeHooks } from "./io.ts";
 import type { OpenFile } from "./io.ts";
 import type { Natives } from "./util.ts";
 
@@ -568,8 +568,8 @@ Object.assign(natives, {
   [`${UFD}pwrite0(Ljava/io/FileDescriptor;JIJ)I`]: (t: JThread, [fd, addr, len, pos]: any[]) => writeAt(t, fd, addr, len, Number(pos)),
   [`${UFD}writev0(Ljava/io/FileDescriptor;JI)J`]: (t: JThread, [fd, addr, n]: any[]) =>
     sockWritev(t, fd, addr, n) ?? vector(t, addr, n, (base, len) => writeAt(t, fd, base, len, null)),
-  [`${UFD}force0(Ljava/io/FileDescriptor;Z)I`]: (t: JThread, [fd]: any[]) => {
-    flushOrThrow(t, chanFile(t, fd));
+  [`${UFD}force0(Ljava/io/FileDescriptor;Z)I`]: (t: JThread, [fd, metaData]: any[]) => {
+    syncOrThrow(t, chanFile(t, fd), !metaData);
     return 0;
   },
   [`${UFD}seek0(Ljava/io/FileDescriptor;J)J`]: (t: JThread, [fd, off]: any[]) => {
@@ -650,7 +650,9 @@ Object.assign(natives, {
     const from = Number(addr), to = from + Number(len);
     for (const [base, m] of mappings(t)) {
       const start = Math.max(from, base), end = Math.min(to, base + m.len);
-      if (start < end && !writeBack(t, m, base, start, end - start)) throw writeFailed(t, m.f.path);
+      if (start >= end) continue;
+      if (!writeBack(t, m, base, start, end - start)) throw writeFailed(t, m.f.path);
+      syncOrThrow(t, m.f, false);
     }
   },
   "java/nio/MappedMemoryUtils.isLoaded0(JJJ)Z": () => 1,

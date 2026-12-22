@@ -567,6 +567,22 @@ export function flushOrThrow(t: JThread, f: OpenFile) {
   if (!flush(t, f)) throw writeFailed(t, f.path);
 }
 
+// Writes the file out and waits for the disk, as fsync does, or fdatasync with dataOnly.
+export function syncOrThrow(t: JThread, f: OpenFile, dataOnly: boolean) {
+  // written in place from now on: a rewrite empties the file for a moment
+  if (f.writable && f.dirty) f.offload(Infinity);
+  flushOrThrow(t, f);
+  const { host } = f.contents;
+  if (host) {
+    hostCall(() => host.sync?.(dataOnly));
+    return;
+  }
+  const h = f.path ? hostCall(() => t.vm.fs.openFile(f.path, false, false, true)) : undefined;
+  if (!h) return;
+  try { hostCall(() => h.sync?.(dataOnly)); }
+  finally { h.close(); }
+}
+
 export function writeFailed(t: JThread, path: string): PendingThrow {
   return new PendingThrow("java/io/IOException", ERRNO[t.vm.fs.writeError(path) ?? ""] ?? "Input/output error");
 }
@@ -793,7 +809,7 @@ export const natives: Natives = {
   "java/io/FileDescriptor.sync0()V": (t, [fdObj]) => {
     const fd = t.vm.getField(fdObj, "java/io/FileDescriptor", "fd");
     const f = table(t).files.get(fd);
-    if (f) flushOrThrow(t, f);
+    if (f) syncOrThrow(t, f, false);
   },
   "java/io/FileDescriptor.close0()V": (t, [fdObj]) => {
     const fd = t.vm.getField(fdObj, "java/io/FileDescriptor", "fd");

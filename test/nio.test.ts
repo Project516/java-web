@@ -10,7 +10,7 @@ import { PendingThrow } from "../src/thread.ts";
 import type { JThread } from "../src/thread.ts";
 import { NodeBackend } from "../src/node.ts";
 import { NativeMemory } from "../src/memory.ts";
-import { OpenFile } from "../src/natives/io.ts";
+import { OpenFile, natives as ioNatives } from "../src/natives/io.ts";
 
 function thread(backend: Backend): JThread {
   const fs = new VFS();
@@ -251,4 +251,19 @@ test("xattr natives report ENOTSUP on open descriptors and EBADF on closed ones"
     expectErrno(() => natives[`${prefix}${sig}`](t, [3, ...args]), ENOTSUP);
     expectErrno(() => natives[`${prefix}${sig}`](t, [99, ...args]), EBADF);
   }
+});
+
+test("force and FileDescriptor.sync wait for the disk", () => {
+  const t = thread(memory()), synced: boolean[] = [];
+  const f = new OpenFile("/file", new Uint8Array(1), true);
+  f.contents.host = { size: () => 1, ino: () => 1, read: () => 0, write: () => {}, truncate: () => {}, close: () => {}, sync: (dataOnly) => { synced.push(dataOnly); } };
+  t.vm.state.set("fds", { files: new Map([[3, f]]) });
+  t.vm.getField = () => 3;
+  const force = natives["sun/nio/ch/UnixFileDispatcherImpl.force0(Ljava/io/FileDescriptor;Z)I"];
+  force(t, [{}, 0]);
+  force(t, [{}, 1]);
+  ioNatives["java/io/FileDescriptor.sync0()V"](t, [{}]);
+  assert.deepEqual(synced, [true, false, false]);
+  f.contents.host.sync = () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); };
+  assert.throws(() => force(t, [{}, 0]), (e) => e instanceof PendingThrow && e.cls === "java/io/IOException" && e.msg === "No space left on device");
 });
