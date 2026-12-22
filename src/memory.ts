@@ -6,7 +6,9 @@ import { PendingThrow } from "./thread.ts";
 const ALIGN = 16, PAGE = 4096;
 // Like a failed malloc in HotSpot, going past this throws OutOfMemoryError.
 const LIMIT = 512 << 20;
-const MIN_SHRINK = 2 << 20;
+// A smaller buffer is kept, so that using a megabyte or two again and again does
+// not make and copy one each time.
+const MIN_SHRINK = 8 << 20;
 
 // Each block has a header of four words right before it. Tables beside the
 // memory would do, but a JS Map with many entries is slow to update, and
@@ -150,7 +152,7 @@ export class NativeMemory {
       this.last = this.word(this.last, BEFORE);
     } while (this.last !== 0 && this.word(this.last, STATE) !== USED);
     this.top = this.last === 0 ? ALIGN : this.last + this.word(this.last, SIZE);
-    if (this.buf.byteLength >= MIN_SHRINK && this.top <= this.buf.byteLength / 4) {
+    if (this.buf.byteLength > MIN_SHRINK && this.top <= this.buf.byteLength / 4) {
       const size = Math.max(this.initial, 2 ** Math.ceil(Math.log2(this.top)));
       // best effort: a free must not fail
       if (size < this.buf.byteLength) {

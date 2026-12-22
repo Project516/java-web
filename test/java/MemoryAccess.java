@@ -75,6 +75,21 @@ public class MemoryAccess {
         System.out.println("byte[] " + sum(MemorySegment.ofArray(new byte[200])));
         System.out.println("long[] " + sum(MemorySegment.ofArray(new long[25])));
         System.out.println("global " + sum(Arena.global().allocate(200)));
+        // memory an arena hands out is clear, also when an earlier one left it dirty
+        long dirty = 0;
+        for (int size : new int[] {1, 7, 8, 13, 64, 100, 4096, 5000, 1 << 20}) {
+            for (int align : new int[] {1, 16, 64, 4096}) {
+                try (Arena a = Arena.ofConfined()) {
+                    a.allocate(size, align).fill((byte) 0x5a);
+                }
+                try (Arena a = Arena.ofConfined()) {
+                    MemorySegment m = a.allocate(size, align), after = a.allocate(8, 8);
+                    after.set(ValueLayout.JAVA_LONG, 0, -1L);
+                    dirty += m.mismatch(MemorySegment.ofArray(new byte[size])) + 1 + m.address() % align + after.get(ValueLayout.JAVA_LONG, 0) + 1;
+                }
+            }
+        }
+        System.out.println("dirty " + dirty);
         Arena confined = Arena.ofConfined(), shared = Arena.ofShared();
         MemorySegment c = confined.allocate(200, 8), s = shared.allocate(200, 8);
         System.out.println("confined " + sum(c) + " shared " + sum(s));
