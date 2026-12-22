@@ -102,8 +102,10 @@ class Recorder implements Backend {
     return d;
   }
 }
-// Runs main (a class, or a jar in LM_JAR mode) over the JDK through rec, with app mounted at /app, to exit code want.
-async function record(rec: Recorder, app: string, classpath: string[], main: string, args: string[] = [], mode = LM_CLASS, want = 0) {
+// Runs main (a class, or a jar in LM_JAR mode) over the JDK through rec, with app mounted at /app.
+// With errors, main is javac on a program that does not compile.
+async function record(rec: Recorder, app: string, classpath: string[], main: string, args: string[] = [], mode = LM_CLASS, errors = false) {
+  let stderr = "";
   const vfs = new VFS();
   vfs.mount("/", new MemoryBackend());
   vfs.mount("/jdk", rec);
@@ -112,10 +114,11 @@ async function record(rec: Recorder, app: string, classpath: string[], main: str
   const vm = new JVM({
     fs: vfs, javaHome: "/jdk", classpath, cwd: "/tmp",
     props: { "java.io.tmpdir": "/tmp", "user.home": "/tmp" },
-    stdout: () => {}, stderr: (b) => { if (want === 0) process.stderr.write(b); },
+    stdout: () => {}, stderr: (b) => { stderr += Buffer.from(b).toString(); },
   });
   const code = await vm.run(mode, main, args);
-  if (code !== want) throw new Error(`${main} exited with ${code}, not ${want}`);
+  // an uncaught exception exits with 1 too, but reports no error in a source file
+  if (code !== (errors ? 1 : 0) || errors !== stderr.includes(".java:1: error: ")) throw new Error(`${main} exited with ${code}: ${stderr}`);
 }
 const recorder = new Recorder(new NodeBackend(jdk));
 for (const main of ["Hello", "Primes", "Shapes"]) await record(recorder, dist, ["/app/samples"], main, main === "Primes" ? ["100"] : []);
@@ -149,7 +152,7 @@ const JAVAC = "com.sun.tools.javac.Main";
 await record(javacRecorder, dist, [], JAVAC, ["-d", "/tmp/out", ...readdirSync(samples).map((f) => `/app/samples/${f}`)]);
 writeFileSync(join(fixtures, "Broken.java"), "class Broken { int f(String s) { retrun s.size() } int g() { return missing; } }\n");
 writeFileSync(join(fixtures, "Wrong.java"), "class Wrong { int f(String s) { return s.size(); } int g() { return missing; } String h() { return 1; } }\n");
-for (const f of ["Broken", "Wrong"]) await record(javacRecorder, fixtures, [], JAVAC, ["-d", "/tmp/out", `/app/${f}.java`], LM_CLASS, 1);
+for (const f of ["Broken", "Wrong"]) await record(javacRecorder, fixtures, [], JAVAC, ["-d", "/tmp/out", `/app/${f}.java`], LM_CLASS, true);
 {
   const vfs = new VFS();
   vfs.mount("/", new MemoryBackend());
