@@ -233,10 +233,32 @@ function javaDecimal(v: number, isFloat: boolean): string {
 
 // ---- text to numbers -----------------------------------------------------------
 
-// The valid decimal forms of FloatingDecimal.readJavaFormatString: group 1 is a
-// symbolic value, group 2 a number without its type suffix. Anything else, hex
-// included, is left to that method, which also words the errors.
-const FLOATING = /^[\x00- ]*(?:([+-]?(?:NaN|Infinity))|([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)[fFdD]?)[\x00- ]*$/;
+// The forms FloatingDecimal.readJavaFormatString accepts: a symbolic value (1),
+// a decimal (2), or a hex float's sign (3), digits before (4) and after (5)
+// the point and binary exponent (6). The rest is left to that method, which
+// words the errors.
+const FLOATING = /^[\x00- ]*(?:([+-]?(?:NaN|Infinity))|(?:([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)|([+-]?)0[xX](?=\.?[0-9a-fA-F])([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?[0-9]+))[fFdD]?)[\x00- ]*$/;
+
+// m × 2^e rounded half even to a binary format of p bits, the smallest of its
+// values 2^least
+function binary(m: bigint, e: number, p: number, least: number): number {
+  const length = m.toString(2).length;
+  if (m === 0n || e + length < least) return 0;
+  const q = Math.max(e + length - p, least), drop = q - e;
+  if (drop <= 0) return Number(m) * 2 ** e;
+  const bits = BigInt(drop);
+  let c = m >> bits;
+  const rest = m - (c << bits), half = 1n << (bits - 1n);
+  if (rest > half || rest === half && c & 1n) c++;
+  return Number(c) * 2 ** q;
+}
+
+function hexFloating(sign: string, int: string, fraction: string, exponent: string, isFloat: boolean): number {
+  const m = BigInt("0x" + int + fraction), e = Number(exponent) - 4 * fraction.length;
+  // fround only turns what is past the largest float into infinity
+  const v = isFloat ? Math.fround(binary(m, e, 24, -149)) : binary(m, e, 53, -1074);
+  return sign === "-" ? -v : v;
+}
 
 // The sign of |s| - a for a decimal numeral s, both nonzero
 function compareDecimal(s: string, a: number): number {
@@ -268,9 +290,11 @@ function nearestFloat(s: string, d: number): number {
 function parseFloating(t: JThread, s: JObject | null, isFloat: boolean): number | NativeGen {
   const m = s === null ? null : FLOATING.exec(t.vm.jsString(s));
   if (m === null) return readFloating(t, s, isFloat);
-  const text = m[1] ?? m[2];
-  const d = Number(text);
-  return isFloat ? nearestFloat(text, d) : d;
+  const [, symbol, decimal, sign, int, fraction = "", exponent] = m;
+  if (symbol !== undefined) return Number(symbol);
+  if (decimal === undefined) return hexFloating(sign, int, fraction, exponent, isFloat);
+  const d = Number(decimal);
+  return isFloat ? nearestFloat(decimal, d) : d;
 }
 
 function* readFloating(t: JThread, s: JObject | null, isFloat: boolean): NativeGen {

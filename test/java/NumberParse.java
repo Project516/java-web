@@ -84,6 +84,27 @@ public class NumberParse {
     }
     System.out.println("halfway " + hash);
 
+    // hex floats around the ties, the subnormals and overflow
+    int[] binades = {-1080, -1074, -1023, -1022, -150, -149, -127, -126, -60, 0, 60, 127, 128, 1023, 1024};
+    for (int i = 0; i < 30000; i++) {
+      StringBuilder digits = new StringBuilder();
+      for (int n = 1 + r.nextInt(i % 5 == 0 ? 40 : 16); n > 0; n--) {
+        digits.append(Character.forDigit(r.nextInt(3) == 0 ? (r.nextBoolean() ? 0 : 8) : r.nextInt(16), 16));
+      }
+      int point = r.nextInt(digits.length() + 1);
+      // the exponent that puts the leading digit near one of the binades
+      int exponent = binades[r.nextInt(binades.length)] - 4 * point + r.nextInt(9) - 4;
+      digits.insert(point, r.nextBoolean() ? "." : "");
+      String s = (r.nextBoolean() ? "0x" : "-0X") + digits + (r.nextBoolean() ? "p" : "P") + exponent + (i % 7 == 0 ? "f" : "");
+      add(parse(2, s, 0));
+      add(parse(3, s, 0));
+    }
+    for (String s : new String[] {"0x1p99999999999999", "0x1p-99999999999999", "-0x0p99999999999999", "0x" + "f".repeat(5000) + "p-19990",
+        "0x." + "0".repeat(5000) + "1p20001", "0x1.fffffffffffff8p1023", "0x1.fffffffffffff7ffp1023", "0x1.ffffffp127", "0x1.fffffefffp127"}) {
+      all(s);
+    }
+    System.out.println("hex " + hash);
+
     String alphabet = "0123456789012345678901234567890123456789..eE+-+-fFdDxXpPaAzN \t\n_";
     String[] parts = {"NaN", "Infinity", "0x", "e-3", "1.5", " ", "0", "922337203685477580"};
     for (int i = 0; i < 30000; i++) {
