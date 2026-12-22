@@ -233,6 +233,31 @@ for (const [name, k, desc] of [["Int", "I", "I"], ["Long", "J", "J"], ["Referenc
   }
 }
 
+// The float and double ones work on the value's bits as an int or a long in the
+// JDK, which a field or array of numbers does not hold.
+for (const [name, k] of [["Float", "F"], ["Double", "D"]]) {
+  // the old value; the new one is stored when the old one has the bits of e
+  const cas = (t: JThread, o: JObject | null, off: bigint, e: number, v: number): number => {
+    const old = unsafeGet(t, o, off, k);
+    if (Object.is(old, e)) unsafePut(t, o, off, k, v);
+    return old;
+  };
+  for (const method of ["compareAndSet", "weakCompareAndSet"]) {
+    for (const suffix of method === "compareAndSet" ? [""] : ["", "Plain", "Acquire", "Release"]) {
+      intrinsics[`${U}${method}${name}${suffix}(Ljava/lang/Object;J${k}${k})Z`] = (t, [, o, off, e, v]) => Object.is(cas(t, o, off, e, v), e);
+    }
+  }
+  for (const suffix of ["", "Acquire", "Release"]) {
+    intrinsics[`${U}compareAndExchange${name}${suffix}(Ljava/lang/Object;J${k}${k})${k}`] = (t, [, o, off, e, v]) => cas(t, o, off, e, v);
+    intrinsics[`${U}getAndSet${name}${suffix}(Ljava/lang/Object;J${k})${k}`] = (t, [, o, off, x]) => unsafeSwap(t, o, off, k, x);
+    intrinsics[`${U}getAndAdd${name}${suffix}(Ljava/lang/Object;J${k})${k}`] = (t, [, o, off, d]) => {
+      const old = unsafeGet(t, o, off, k);
+      unsafePut(t, o, off, k, k === "F" ? Math.fround(old + d) : old + d);
+      return old;
+    };
+  }
+}
+
 export function unsafeSwap(t: JThread, o: JObject | null, off: bigint, k: string, x: any): any {
   const n = Number(off);
   if (isInstanceField(o, n)) return swapField(o, n, x);

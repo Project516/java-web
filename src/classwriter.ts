@@ -18,6 +18,9 @@ export class Code {
   readonly out = new Bytes();
   maxStack = 16;
   maxLocals: number;
+  // descriptors of the method's annotations, which have no elements
+  annotations: string[] = [];
+  readonly handlers: { from: Label; to: Label; handler: Label; type: number }[] = [];
   private fixups: { at: number; from: number; label: Label }[] = [];
   constructor(w: ClassWriter, maxLocals: number) {
     this.w = w;
@@ -85,6 +88,11 @@ export class Code {
     this.op(op);
     this.fixups.push({ at: this.pc, from, label: l });
     this.out.u2(0);
+    return this;
+  }
+
+  protect(from: Label, to: Label, handler: Label, type: string) {
+    this.handlers.push({ from, to, handler, type: this.w.cls(type) });
     return this;
   }
 
@@ -231,15 +239,22 @@ export class ClassWriter {
         b.u2(this.utf8(m.name));
         b.u2(this.utf8(m.desc));
         if (!m.code) { b.u2(0); continue; }
-        const body = m.code.finish();
-        b.u2(1);
+        const body = m.code.finish(), { handlers, annotations } = m.code;
+        b.u2(annotations.length ? 2 : 1);
+        if (annotations.length) {
+          b.u2(this.utf8("RuntimeVisibleAnnotations"));
+          b.u4(2 + 4 * annotations.length);
+          b.u2(annotations.length);
+          for (const a of annotations) { b.u2(this.utf8(a)); b.u2(0); }
+        }
         b.u2(this.utf8("Code"));
-        b.u4(12 + body.length);
+        b.u4(12 + body.length + 8 * handlers.length);
         b.u2(m.code.maxStack);
         b.u2(m.code.maxLocals);
         b.u4(body.length);
         b.raw(body);
-        b.u2(0);
+        b.u2(handlers.length);
+        for (const h of handlers) { b.u2(h.from.pc); b.u2(h.to.pc); b.u2(h.handler.pc); b.u2(h.type); }
         b.u2(0);
       }
       return b.b;
