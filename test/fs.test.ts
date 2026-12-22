@@ -138,3 +138,43 @@ test("a descriptor writes its bytes only while its path names the file it opened
   assert.equal(vfs.rename("/a", "/b"), true);
   assert.equal(vfs.identity("/b"), id);
 });
+
+// The browser's backend: a log appended to by opening it each time must not
+// copy it each time, and bytes read from it earlier must stay as they were.
+test("appends to an in-memory file opened again and again share its buffer", async () => {
+  const { openFile, fileOf, closeFd } = await import("../src/natives/io.ts");
+  const vfs = new VFS();
+  vfs.mount("/", new MemoryBackend());
+  const t = { vm: { fs: vfs, opts: {}, state: new Map(), exited: new Promise(() => {}) } } as any;
+  const append = (path: string, byte: number) => {
+    const fd = openFile(t, path, true, false, true);
+    fileOf(t, fd).write(Uint8Array.of(byte));
+    closeFd(t, fd);
+  };
+  vfs.write("/log", new Uint8Array(0));
+  const buffers = new Set<ArrayBufferLike>();
+  for (let i = 0; i < 1000; i++) {
+    append("/log", i);
+    buffers.add(vfs.read("/log")!.buffer);
+  }
+  assert.ok(buffers.size < 12, `${buffers.size} buffers`);
+  assert.deepEqual(vfs.read("/log"), Uint8Array.from({ length: 1000 }, (_, i) => i));
+
+  // a copy of the entry under another name grows apart from it
+  const held = vfs.read("/log")!;
+  vfs.write("/copy", held);
+  append("/log", 1);
+  append("/copy", 2);
+  assert.equal(held.length, 1000);
+  assert.equal(vfs.read("/log")!.at(-1), 1);
+  assert.equal(vfs.read("/copy")!.at(-1), 2);
+
+  // cutting a file short and writing past the end leaves zeros, not old bytes
+  const fd = openFile(t, "/log", true, false, false);
+  const f = fileOf(t, fd);
+  f.setLength(10);
+  f.pos = 500;
+  f.write(Uint8Array.of(9));
+  closeFd(t, fd);
+  assert.deepEqual(vfs.read("/log")!.subarray(10, 500), new Uint8Array(490));
+});

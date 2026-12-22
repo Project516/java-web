@@ -34,8 +34,9 @@ export function processPipe(t: JThread, fd: number): ProcessPipe | undefined {
 }
 
 // A file's bytes, shared by every descriptor open on it, as an inode is.
-// Small files live in data; past STREAM_MIN the file is read and written on
-// the host through one handle instead, so its size does not cost memory.
+// Where the backend has handles, an existing file is read and written on the
+// host through one, so neither open nor a change costs its whole size. New and
+// truncated files, and every file of other backends, live in data.
 // size is kept here in both cases: changes made outside the VM are not seen.
 interface Contents {
   data: Uint8Array;
@@ -51,6 +52,11 @@ interface Contents {
   ino?: number;
   // the file the path named when these bytes were read or last written (VFS.identity)
   ident?: number;
+  // bytes of a host file from cacheAt on, for small reads; missed counts the
+  // bytes such windows asked for
+  cache?: Uint8Array;
+  cacheAt?: number;
+  missed?: number;
 }
 
 // Opens a file's host handle when it outgrows memory. Kept apart from the
@@ -58,9 +64,11 @@ interface Contents {
 const hostOpeners = new WeakMap<Contents, (path: string) => FileHandle | undefined>();
 const closesHosts = new WeakSet<JVM>();
 
-// A snapshot cannot hold a host handle, nor the opener a file may still need.
+// A snapshot cannot hold a host handle a restored descriptor would need, nor
+// the opener a file may still need. A small file only read is opened again.
 export function streams(f: OpenFile): boolean {
-  return f instanceof DirectoryFile || !!f.contents.host || hostOpeners.has(f.contents);
+  const c = f.contents;
+  return f instanceof DirectoryFile || hostOpeners.has(c) || (!!c.host && (!!c.hostWritable || c.size >= STREAM_MIN));
 }
 
 // Host handles of files the program leaves open close when its VM exits.
@@ -71,7 +79,7 @@ function closeHostsOnExit(vm: JVM) {
     const tab = vm.state.get("fds") as FdTable | undefined;
     for (const f of tab?.files.values() ?? []) {
       f.contents.host?.close();
-      f.contents.host = undefined;
+      f.contents.host = f.contents.cache = undefined;
       f.contents.pin?.close();
       f.contents.pin = undefined;
     }
@@ -83,9 +91,20 @@ function closeHostsOnExit(vm: JVM) {
 // apart from Contents, which a snapshot saves.
 export const writeHooks = new WeakMap<Contents, Set<(pos: number, src: Uint8Array) => void>>();
 
-// Bigger files stream to the host where the backend can: small ones stay in
-// memory, where many small reads and writes cost no system call each.
+// A file written in memory moves to the host at this size where the backend
+// can, so its size does not cost memory.
 const STREAM_MIN = 4 << 20;
+// Past this size it moves there at the first write-out that leaves it open, as
+// writing it whole again for each later one would cost more than a handle.
+const REWRITE_MAX = 64 << 10;
+// Host reads up to SMALL_READ bytes of a file under STREAM_MIN go through a
+// WINDOW of it. A bigger file's are read anew, so they show what others wrote.
+const WINDOW = 8 << 10, SMALL_READ = 512;
+
+// The buffers files grew into, and how far each is taken: a view ending there
+// may extend into the rest without a copy, so appends to a file opened again
+// and again stay cheap.
+const taken = new WeakMap<ArrayBufferLike, number>();
 
 function hostCall<T>(call: () => T): T {
   try { return call(); }
@@ -124,20 +143,55 @@ export class OpenFile {
     const n = Math.min(len, this.size - this.pos);
     const host = this.contents.host;
     if (host && n) {
-      const got = hostCall(() => host.read(dst, off, n, this.pos));
+      const window = n <= SMALL_READ && this.size < STREAM_MIN;
+      const got = window ? this.readWindow(host, dst, off, n) : hostCall(() => host.read(dst, off, n, this.pos));
       this.pos += got;
       return got || -1;
     }
-    dst.set(this.data.subarray(this.pos, this.pos + n), off);
+    if (n === 1) dst[off] = this.data[this.pos];
+    else dst.set(this.data.subarray(this.pos, this.pos + n), off);
     this.pos += n;
     return n;
   }
 
+  private readWindow(host: FileHandle, dst: Uint8Array, off: number, n: number): number {
+    const c = this.contents;
+    let cache = c.cache, at = this.pos - c.cacheAt!;
+    if (!cache || at < 0 || at + n > cache.length) {
+      // reads all over a file that asked for as much as it holds: keep it all
+      const whole = (c.missed = (c.missed ?? 0) + WINDOW) > c.size;
+      const start = whole ? 0 : this.pos;
+      const length = whole ? c.size : Math.min(WINDOW, c.size - start);
+      const next = cache?.buffer.byteLength === length ? new Uint8Array(cache.buffer) : new Uint8Array(length);
+      c.cache = undefined;
+      const got = hostCall(() => host.read(next, 0, length, start));
+      cache = c.cache = next.subarray(0, got);
+      c.cacheAt = start;
+      if (whole) c.missed = 0;
+      at = this.pos - start;
+    }
+    const got = Math.max(0, Math.min(n, cache.length - at));
+    if (got === 1) dst[off] = cache[at];
+    else dst.set(cache.subarray(at, at + got), off);
+    return got;
+  }
+
   write(src: Uint8Array, atPosition = false) {
-    if (this.append && !atPosition) this.pos = this.size;
-    const host = this.contents.host;
+    // as write(2), which neither moves nor extends anything for no bytes
+    if (!src.length) return;
+    const c = this.contents;
+    const host = c.host;
+    // the host end, which others may have moved, as O_APPEND does
+    if (this.append && !atPosition) this.pos = host ? hostCall(() => host.size()) : this.size;
     if (host) {
+      const cache = c.cache;
+      c.cache = undefined;
       hostCall(() => host.write(src, this.pos));
+      if (cache) {
+        const from = Math.max(this.pos, c.cacheAt!), to = Math.min(this.pos + src.length, c.cacheAt! + cache.length);
+        if (from < to) cache.set(src.subarray(from - this.pos, to - this.pos), from - c.cacheAt!);
+        c.cache = cache;
+      }
       for (const hook of writeHooks.get(this.contents) ?? []) hook(this.pos, src);
       this.pos += src.length;
       if (this.pos > this.size) this.size = this.pos;
@@ -145,13 +199,9 @@ export class OpenFile {
     }
     const end = this.pos + src.length;
     if (end >= STREAM_MIN && this.stream()) return this.write(src, atPosition);
+    if (end > this.data.length) this.grow(Math.max(end, this.data.length * 2, 64), end);
     // past the end, the gap reads as zeros (the buffer may hold bytes from before a truncation)
-    if (this.pos > this.size) this.data.fill(0, this.size, Math.min(this.pos, this.data.length));
-    if (end > this.data.length) {
-      const next = new Uint8Array(Math.max(end, this.data.length * 2, 64));
-      next.set(this.data.subarray(0, this.size));
-      this.data = next;
-    }
+    if (this.pos > this.size) this.data.fill(0, this.size, this.pos);
     this.data.set(src, this.pos);
     for (const hook of writeHooks.get(this.contents) ?? []) hook(this.pos, src);
     this.pos = end;
@@ -162,20 +212,36 @@ export class OpenFile {
   setLength(n: number) {
     const host = this.contents.host;
     if (host) {
+      this.contents.cache = undefined;
       hostCall(() => host.truncate(n));
       this.size = n;
       if (this.pos > n) this.pos = n;
       return;
     }
     if (n >= STREAM_MIN && this.stream()) return this.setLength(n);
-    if (n > this.data.length) {
-      const next = new Uint8Array(n);
-      next.set(this.data.subarray(0, this.size));
-      this.data = next;
-    } else if (n > this.size) this.data.fill(0, this.size, n);
+    if (n > this.data.length) this.grow(n, n);
+    if (n > this.size) this.data.fill(0, this.size, n);
     this.size = n;
     if (this.pos > n) this.pos = n;
     this.dirty = true;
+  }
+
+  // Makes data hold at least end bytes, allocating length of them if it must.
+  private grow(length: number, end: number) {
+    const data = this.data;
+    if (taken.get(data.buffer) === data.length && data.byteOffset === 0 && end <= data.buffer.byteLength) {
+      this.data = new Uint8Array(data.buffer);
+    } else {
+      this.data = new Uint8Array(length);
+      this.data.set(data.subarray(0, this.size));
+    }
+    taken.set(this.data.buffer, Infinity);
+  }
+
+  // Moves a file of n bytes to the host where that pays: ahead of a large copy
+  // into it, or when it is written out and stays open.
+  offload(n: number) {
+    if (n >= REWRITE_MAX && !this.contents.host) this.stream();
   }
 
   // Moves the bytes to the host file; on failure they stay in memory and the
@@ -210,7 +276,7 @@ export class OpenFile {
     const c = this.contents;
     if (--c.refs > 0) return;
     c.host?.close();
-    c.host = undefined;
+    c.host = c.cache = undefined;
     c.pin?.close();
     c.pin = undefined;
   }
@@ -344,10 +410,13 @@ export function openFile(t: JThread, path: string, write: boolean, truncate: boo
     return tab.next++;
   }
   if (write && fs.denied(abs)) notFound(path, "Permission denied");
-  // a file too big to hold, or one that may be written but not read, goes through a host handle
-  if (st && !shared && !truncate && (st.size >= STREAM_MIN || (write && !fs.access(abs, 4))) && fs.canOpenFile(abs, write)) {
+  // An existing file goes through a host handle. An empty one may be a virtual
+  // file whose size the host does not know, so it is read whole.
+  if (st && !shared && !truncate && !st.special && (st.size > 0 || (write && !fs.access(abs, 4))) && fs.canOpenFile(abs, write)) {
     const host = openHost(fs, abs, write, readable);
     if (host) {
+      // a warm snapshot checks that the files its warm-up read are unchanged
+      if (st.size < STREAM_MIN) fs.recordWarmFile(abs);
       closeHostsOnExit(t.vm);
       const f = new OpenFile(abs, new Uint8Array(0), write, { data: new Uint8Array(0), size: host.size(), dirty: false, refs: 0, host, hostWritable: write, hostReadable: readable, ino: st.ino });
       if (append) { f.pos = f.size; f.append = true; }
@@ -419,8 +488,9 @@ function openHost(fs: VFS, abs: string, write: boolean, readable: boolean): File
   catch { return undefined; }
 }
 
-// Writes reach the file system when a file is closed. Another open or a stat
-// of the same path sees them at once on a real OS, so write them out first.
+// Writes to a file held in memory reach the file system when it is closed.
+// Another open or a stat of the same path sees them at once on a real OS, so
+// write them out first.
 export function syncPath(t: JThread, abs: string) {
   syncOpenFiles(t.vm, abs);
 }
@@ -428,7 +498,13 @@ export function syncPath(t: JThread, abs: string) {
 // The same for a reader outside Java, such as the page's cjFileBlob.
 export function syncOpenFiles(vm: JVM, abs: string) {
   const tab = vm.state.get("fds") as FdTable | undefined;
-  if (tab) for (const f of tab.files.values()) if (f.path === abs) flushFile(vm, f);
+  if (tab) for (const f of tab.files.values()) if (f.path === abs) writeOutOpen(vm, f);
+}
+
+// writes out a file that stays open
+function writeOutOpen(vm: JVM, f: OpenFile): boolean {
+  if (f.dirty) f.offload(f.size);
+  return flushFile(vm, f);
 }
 
 // Pending writes go out first, so closing the file later does not change the time again.
@@ -452,7 +528,7 @@ export function fileOf(t: JThread, fd: number): OpenFile {
 
 // Writes the file's buffered bytes; false if the host refused them.
 export function flush(t: JThread, f: OpenFile): boolean {
-  return flushFile(t.vm, f);
+  return writeOutOpen(t.vm, f);
 }
 
 function flushFile(vm: JVM, f: OpenFile): boolean {
@@ -460,7 +536,10 @@ function flushFile(vm: JVM, f: OpenFile): boolean {
   // to that file alone, which the path no longer reaches
   if (f.dirty && f.writable && f.path && f.contents.ident !== undefined && vm.fs.identity(f.path) !== f.contents.ident) return true;
   if (f.dirty && f.writable && f.path) {
-    const data = f.data.slice(0, f.size);
+    // the backend may keep these bytes: a later append goes past them, but a
+    // write within them shows there before the next write-out
+    const data = f.data = f.data.subarray(0, f.size);
+    if (taken.has(data.buffer)) taken.set(data.buffer, data.length);
     let ok = vm.fs.write(f.path, data);
     // an open file keeps its write access when the file's mode changes, as an fd does
     let mode = 0;
@@ -482,7 +561,8 @@ const ERRNO: Record<string, string> = {
 };
 
 // Where Java learns of a write that failed: HotSpot reports it from write(),
-// java-web, which buffers, from the flush, sync or close that writes it out.
+// as a host handle does; for a file held in memory, the flush, sync or close
+// that writes it out does.
 export function flushOrThrow(t: JThread, f: OpenFile) {
   if (!flush(t, f)) throw writeFailed(t, f.path);
 }
@@ -513,7 +593,7 @@ export function closeFd(t: JThread, fd: number) {
   const tab = table(t);
   const f = tab.files.get(fd);
   if (f) {
-    const ok = flush(t, f);
+    const ok = flushFile(t.vm, f);
     tab.files.delete(fd);
     f.close();
     if (f.writable && f.path) t.vm.opts.fileClosed?.(f.path);

@@ -87,9 +87,11 @@ export class NodeBackend implements Backend {
     if (!this.writable && this.stats.has(p)) return this.stats.get(p)!;
     let st: Stat | null = null;
     try {
-      const s = fs.statSync(this.host(p));
-      st = { dir: s.isDirectory(), size: s.size, mtime: s.mtimeMs, atime: s.atimeMs, mode: s.mode & 0o7777, ino: s.ino, nlink: s.nlink };
-      if (!s.isDirectory() && !s.isFile()) st.special = true;
+      const s = fs.statSync(this.host(p), { throwIfNoEntry: false });
+      if (s) {
+        st = { dir: s.isDirectory(), size: s.size, mtime: s.mtimeMs, atime: s.atimeMs, mode: s.mode & 0o7777, ino: s.ino, nlink: s.nlink };
+        if (!s.isDirectory() && !s.isFile()) st.special = true;
+      }
     } catch {
       st = null;
     }
@@ -98,8 +100,8 @@ export class NodeBackend implements Backend {
   }
   lstat(p: string): Stat | null {
     try {
-      const s = fs.lstatSync(this.host(p));
-      if (!s.isSymbolicLink()) return null;
+      const s = fs.lstatSync(this.host(p), { throwIfNoEntry: false });
+      if (!s?.isSymbolicLink()) return null;
       return { dir: false, size: s.size, mtime: s.mtimeMs, atime: s.atimeMs, mode: s.mode & 0o7777, link: s.size, ino: s.ino, nlink: s.nlink };
     } catch {
       return null;
@@ -306,7 +308,7 @@ export class NodeBackend implements Backend {
   remove(p: string) {
     try {
       if (fs.lstatSync(this.host(p)).isDirectory()) fs.rmdirSync(this.host(p));
-      else fs.rmSync(this.host(p));
+      else fs.unlinkSync(this.host(p));
       return true;
     } catch {
       return false;
