@@ -31,7 +31,8 @@ const NEW_INSTANCE = `${CONSTRUCTOR}.invokeImpl([${OBJ})${OBJ}`;
 // ---- methods and constructors ----------------------------------------------
 // These replace only invokeImpl. The JDK's invoke and newInstance around it have
 // checked the receiver and the number of arguments, and wrap what the member
-// throws; its factory initialized the class before it made the accessor.
+// throws. While a class is being initialized, its members are called through
+// the handles, which make other threads wait.
 
 // The data of an accessor without its handle. m is where memberTarget looks
 // for the target of a MemberName, so linkTo* takes the accessor for one.
@@ -72,7 +73,9 @@ function* withTarget(t: JThread, key: string, member: JObject, handle: JObject |
   return accessor;
 }
 
-function args(target: Target, given: JArray | null): any[] | null {
+// The arguments as the target takes them, or null when only the handles will do.
+function args(t: JThread, target: Target, given: JArray | null): any[] | null {
+  if (target.m.cls.state !== INITIALIZED || (given?.a.length ?? 0) !== target.types.length || t.vm.state.has(SHOWN)) return null;
   const out: any[] = [];
   for (let i = 0; i < target.types.length; i++) {
     const type = target.types[i], o = given!.a[i] as JObject | null;
@@ -91,9 +94,9 @@ function args(target: Target, given: JArray | null): any[] | null {
 function* invoke(t: JThread, accessor: JObject, obj: JObject | null, given: JArray | null): NativeGen {
   const target = dataOf(accessor) as Target | undefined;
   if (target !== undefined) {
-    const { m } = target, values = args(target, given);
-    const callee = m.isStatic || m.isPrivate ? m : obj!.cls.selectMethod(m.key);
-    if (values !== null && callee !== null && !callee.isAbstract && !t.vm.state.has(SHOWN)) {
+    const { m } = target, values = args(t, target, given);
+    const callee = m.isStatic || m.isPrivate ? m : obj === null ? null : obj.cls.selectMethod(m.key);
+    if (values !== null && callee !== null && !callee.isAbstract) {
       if (++target.calls === HOT) target.invoker = yield* invoker(t, m);
       const r = yield t.call(callee, ...(m.isStatic ? values : [obj, ...values]));
       return m.ret === "V" ? null : yield* box(t, m.ret, r);
@@ -108,8 +111,8 @@ function* invoke(t: JThread, accessor: JObject, obj: JObject | null, given: JArr
 function* newInstance(t: JThread, accessor: JObject, given: JArray | null): NativeGen {
   const target = dataOf(accessor) as Target | undefined;
   if (target !== undefined) {
-    const { m } = target, values = args(target, given);
-    if (values !== null && !t.vm.state.has(SHOWN)) {
+    const { m } = target, values = args(t, target, given);
+    if (values !== null) {
       if (++target.calls === HOT) target.invoker = yield* invoker(t, m);
       const o = t.vm.newObject(m.cls);
       yield t.call(m, o, ...values);
@@ -261,14 +264,14 @@ for (const [suffix, name, d] of [
   intrinsics[cls + NEW_FIELD] = (t, given) => (given[1] === null ? newFieldAccessor(t, cls, given[0], given[3]) : bytecode(t, cls + NEW_FIELD, given));
   intrinsics[get] = (t, given) => {
     const { f } = fieldTarget(t, given[0]);
-    if (f.isStatic) return f.cls.statics[f.slot];
+    if (f.isStatic) return f.cls.state === INITIALIZED ? f.cls.statics[f.slot] : throughHandles(t, get, given);
     return holds(f, given[1]) ? readField(given[1], f.slot) : throughHandles(t, get, given);
   };
   intrinsics[set] = (t, given) => {
     const [accessor, obj, v] = given, { f, type, readOnly } = fieldTarget(t, accessor);
     if (readOnly || (d === OBJ && v !== null && !v.cls.isAssignableTo(type))) return throughHandles(t, set, given);
-    if (f.isStatic) f.cls.statics[f.slot] = v;
-    else if (holds(f, obj)) writeField(obj, f.slot, v);
+    if (f.isStatic && f.cls.state === INITIALIZED) f.cls.statics[f.slot] = v;
+    else if (!f.isStatic && holds(f, obj)) writeField(obj, f.slot, v);
     else return throughHandles(t, set, given);
   };
 }

@@ -40,6 +40,28 @@ public class ReflectCalls {
     }
     static class Broken { static { if (true) throw new IllegalStateException("broken"); } public static void run() {} public static int x; public Broken() {} }
 
+    // reads and calls its own members before it has set them
+    static class Slow {
+        public static int v; public final int made;
+        static final java.util.concurrent.CountDownLatch STARTED = Gate.STARTED;
+        static {
+            try {
+                System.out.println("inside " + Gate.FIELD.get(null) + " " + Gate.GET.invoke(null) + " " + ((Slow) Gate.NEW.newInstance()).made);
+                STARTED.countDown();
+                Thread.sleep(100);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+            v = 5;
+        }
+        public Slow() { made = v; }
+        public static int get() { return v; }
+    }
+    static class Gate {
+        static final java.util.concurrent.CountDownLatch STARTED = new java.util.concurrent.CountDownLatch(1);
+        static Field FIELD; static Method GET; static Constructor<?> NEW;
+    }
+
     static int calls;
 
     static void show(String what, java.util.concurrent.Callable<Object> c) { show(what, 40, c); }
@@ -145,6 +167,18 @@ public class ReflectCalls {
         fin.setAccessible(true);
         show("set final", () -> { fin.set(o, 77); return fin.get(o); });
         show("inherited", () -> { seen.setInt(sq, seen.getInt(sq) + 1); return seen.get(sq); });
+
+        // other threads wait for a class that is being initialized
+        Class<?> slow = Class.forName("ReflectCalls$Slow", false, ReflectCalls.class.getClassLoader());
+        Gate.FIELD = slow.getField("v"); Gate.GET = slow.getMethod("get"); Gate.NEW = slow.getConstructor();
+        Thread init = new Thread(() -> { try { Class.forName("ReflectCalls$Slow"); } catch (ClassNotFoundException e) { throw new AssertionError(e); } });
+        init.start();
+        Gate.STARTED.await();
+        Object[] seen3 = new Object[3];
+        Thread[] readers = {new Thread(() -> { try { seen3[0] = Gate.FIELD.get(null); } catch (Exception e) { seen3[0] = e; } }), new Thread(() -> { try { seen3[1] = Gate.GET.invoke(null); } catch (Exception e) { seen3[1] = e; } }), new Thread(() -> { try { seen3[2] = ((Slow) Gate.NEW.newInstance()).made; } catch (Exception e) { seen3[2] = e; } })};
+        for (Thread r : readers) r.start();
+        for (Thread r : readers) r.join();
+        System.out.println("waited " + Arrays.toString(seen3));
 
         // a class whose initializer fails
         show("broken method", () -> Broken.class.getMethod("run").invoke(null));
