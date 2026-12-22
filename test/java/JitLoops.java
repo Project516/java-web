@@ -232,6 +232,56 @@ public class JitLoops {
         return s;
     }
 
+    // counters that start anywhere, count down, are changed in the body, or share a slot with other types
+    static long counters(int n) {
+        long h = 0;
+        for (int i = -n; i < n; i++) h = h * 31 + i;
+        for (int i = n; i > 3; i--) h ^= i;
+        for (int i = 0; i < n; i++) {
+            if ((i & 5) == 5) i += 2;
+            h += i;
+        }
+        for (int i = 1; i < n; i += 2) h = h * 3 + i;
+        for (int i = 0, j = n; i < j; i++, j--) h += i * j;
+        for (int i = Integer.MAX_VALUE - 5; i > 0; i++) h++;
+        for (byte b = 0; b < 100; b++) h += b;
+        return h;
+    }
+
+    static long slots(int n) {
+        long h = 0;
+        for (int k = 0; k < 3; k++) {
+            { int a = k; for (int i = 0; i < n; i++) a += i; h += a; }
+            { double a = k / 2.0; for (int i = 0; i < n; i++) a = a * 0.5 + i; h = h * 31 + Double.doubleToLongBits(a); }
+            { long a = k; for (int i = 0; i < n; i++) a = a * 7 + i; h ^= a; }
+            { float a = k; for (int i = 0; i < n; i++) a += i * 0.25f; h = h * 31 + Float.floatToIntBits(a); }
+            { String a = "" + k; for (int i = 0; i < n; i += n / 3 + 1) a += i; h += a.hashCode(); }
+        }
+        return h;
+    }
+
+    static double mixed(boolean flag, char c, short s, float f, double d, long l, int n) {
+        double sum = -0.0;
+        for (int i = 0; i < n; i++) {
+            if (flag) sum += d * f;
+            sum += (c + s) * 0.5 - l;
+            f = -f;
+            d = i == n / 2 ? Double.NaN : d + 1;
+            if (d != d) d = 3;
+            flag = !flag;
+        }
+        return sum + 1 / sum;
+    }
+
+    static volatile boolean released;
+
+    // no call and no lock in the loop: only its turn running out lets the other thread run
+    static int countUntilReleased() {
+        int i = 0;
+        for (; !released; i++) spinning = true;
+        return i;
+    }
+
     static int stepsAfterCalls(int n) {
         int s = 0;
         for (int i = 0; i < n; i++) {
@@ -261,6 +311,9 @@ public class JitLoops {
         run("sync", 20, 3000, JitLoops::syncLoop);
         run("long", 1000, 3000000, JitLoops::longLoop);
         run("calls", 20, 3000, JitLoops::stepsAfterCalls);
+        run("counters", 40, 5000, JitLoops::counters);
+        run("slots", 30, 5000, JitLoops::slots);
+        run("mixed", 21, 5000, n -> Double.doubleToLongBits(mixed(n % 2 == 0, 'x', (short) -9, 1.5f, 0.25, n, n)));
         long strings = 0;
         for (int r = 0; r < 600; r++) strings += stringSwitch(20 + r % 3).length();
         System.out.println("stringSwitch " + strings + " " + stringSwitch(3000).hashCode());
@@ -330,6 +383,16 @@ public class JitLoops {
         Thread.sleep(50);
         stop = true;
         spinner.join();
+        spinning = false;
+        for (int k = 0; k < 3; k++) {
+            released = false;
+            Thread counter = new Thread(() -> System.out.println("counted " + (countUntilReleased() >= 0)));
+            counter.start();
+            while (!spinning) Thread.onSpinWait();
+            Thread.sleep(20);
+            released = true;
+            counter.join();
+        }
         System.out.println("tryInLoop again " + tryInLoop(100) + " " + nestedTry(50));
     }
 }
