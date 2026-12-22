@@ -7,14 +7,9 @@ import { JThread, PendingThrow } from "../thread.ts";
 import { u8 } from "./util.ts";
 import type { Natives } from "./util.ts";
 
-// Slicing-by-8 tables of CRC32, then of CRC32C once it is used: table k holds
-// the CRC of a byte followed by k zero bytes. One constant array serves both,
-// which the engine reads faster than one passed as an argument.
-const CRC_TABLES = new Int32Array(2 * 8 * 256);
-const CRC32C = 8 * 256;
-
-function fillCrcTables(at: number, polynomial: number) {
-  const t = CRC_TABLES.subarray(at, at + 8 * 256);
+// slicing-by-8: table k holds the CRC of a byte followed by k zero bytes
+function crcTable(polynomial: number): Int32Array {
+  const t = new Int32Array(8 * 256);
   for (let n = 0; n < 256; n++) {
     let c = n;
     for (let k = 0; k < 8; k++) c = c & 1 ? polynomial ^ (c >>> 1) : c >>> 1;
@@ -24,28 +19,35 @@ function fillCrcTables(at: number, polynomial: number) {
     let c = t[n];
     for (let k = 1; k < 8; k++) t[k * 256 + n] = c = t[c & 0xff] ^ (c >>> 8);
   }
+  return t;
 }
-fillCrcTables(0, 0xedb88320);
-
-function updateCrc(at: number, c: number, b: Uint8Array): number {
-  const T = CRC_TABLES, n = b.length;
-  let i = 0;
-  for (; i + 8 <= n; i += 8) {
-    const x = c ^ (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24));
-    c = T[at + 1792 + (x & 0xff)] ^ T[at + 1536 + ((x >>> 8) & 0xff)] ^ T[at + 1280 + ((x >>> 16) & 0xff)] ^ T[at + 1024 + (x >>> 24)] ^
-      T[at + 768 + b[i + 4]] ^ T[at + 512 + b[i + 5]] ^ T[at + 256 + b[i + 6]] ^ T[at + b[i + 7]];
-  }
-  for (; i < n; i++) c = T[at + ((c ^ b[i]) & 0xff)] ^ (c >>> 8);
-  return c;
-}
+const CRC_TABLE = crcTable(0xedb88320);
 
 export function crc32(crc: number, b: Uint8Array): number {
-  return ~updateCrc(0, ~crc, b);
+  const T = CRC_TABLE, n = b.length;
+  let c = ~crc, i = 0;
+  for (; i + 8 <= n; i += 8) {
+    const x = c ^ (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24));
+    c = T[1792 + (x & 0xff)] ^ T[1536 + ((x >>> 8) & 0xff)] ^ T[1280 + ((x >>> 16) & 0xff)] ^ T[1024 + (x >>> 24)] ^
+      T[768 + b[i + 4]] ^ T[512 + b[i + 5]] ^ T[256 + b[i + 6]] ^ T[b[i + 7]];
+  }
+  for (; i < n; i++) c = T[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+  return ~c;
 }
 
+let crc32cTable: Int32Array | null = null;
+
+// The same loop as crc32, which is faster with its table a constant of the code.
 function crc32c(crc: number, b: Uint8Array): number {
-  if (CRC_TABLES[CRC32C + 1] === 0) fillCrcTables(CRC32C, 0x82f63b78);
-  return updateCrc(CRC32C, crc, b);
+  const T = (crc32cTable ??= crcTable(0x82f63b78)), n = b.length;
+  let c = crc, i = 0;
+  for (; i + 8 <= n; i += 8) {
+    const x = c ^ (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24));
+    c = T[1792 + (x & 0xff)] ^ T[1536 + ((x >>> 8) & 0xff)] ^ T[1280 + ((x >>> 16) & 0xff)] ^ T[1024 + (x >>> 24)] ^
+      T[768 + b[i + 4]] ^ T[512 + b[i + 5]] ^ T[256 + b[i + 6]] ^ T[b[i + 7]];
+  }
+  for (; i < n; i++) c = T[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+  return c;
 }
 
 // CRC32C is Java code that HotSpot replaces with intrinsics
@@ -163,7 +165,7 @@ export const natives: Natives = {
   [`${D}reset(J)V`]: (t, [addr]) => deflater(t, addr).reset(),
   [`${D}end(J)V`]: (t, [addr]) => void streams(t).delete(addr),
 
-  "java/util/zip/CRC32.update(II)I": (_t, [crc, b]) => ~(CRC_TABLES[(~crc ^ b) & 0xff] ^ (~crc >>> 8)),
+  "java/util/zip/CRC32.update(II)I": (_t, [crc, b]) => ~(CRC_TABLE[(~crc ^ b) & 0xff] ^ (~crc >>> 8)),
   "java/util/zip/CRC32.updateBytes0(I[BII)I": (_t, [crc, b, off, len]) => crc32(crc, u8(b as JArray, off, len)),
   "java/util/zip/CRC32.updateByteBuffer0(IJII)I": (t, [crc, addr, off, len]) => crc32(crc, mem(t, addr + BigInt(off), len)),
   "java/util/zip/Adler32.update(II)I": (_t, [a, b]) => adler32(a, Uint8Array.of(b)),
