@@ -36,7 +36,7 @@ function memberField(mn: JObject): JField {
 }
 
 // Descriptor of a MethodType, Class or String member type.
-function typeDescriptor(t: JThread, type: JObject): string {
+export function typeDescriptor(t: JThread, type: JObject): string {
   const vm = t.vm;
   if (type.cls.name === "java/lang/String") return vm.jsString(type);
   if (type.cls.name === "java/lang/Class") return vm.classOf(type).desc;
@@ -103,6 +103,15 @@ function initMethodMember(t: JThread, mn: JObject, m: JMethod, refKind: number) 
   vm.setField(mn, MN, "clazz", vm.mirror(m.cls));
   vm.setField(mn, MN, "method", resolvedMethodName(t, m));
   setData(mn, { m });
+}
+
+// a resolved MemberName for the static method m, whose MethodType is type
+export function staticMember(t: JThread, m: JMethod, name: string, type: JObject): JObject {
+  const mn = t.vm.newObject(t.vm.loadBoot(MN)!);
+  t.vm.setField(mn, MN, "name", t.vm.intern(name));
+  t.vm.setField(mn, MN, "type", type);
+  initMethodMember(t, mn, m, REF_invokeStatic);
+  return mn;
 }
 
 function initFieldMember(t: JThread, mn: JObject, f: JField, setter: boolean) {

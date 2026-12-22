@@ -18,6 +18,11 @@ export class Code {
   readonly out = new Bytes();
   maxStack = 16;
   maxLocals: number;
+  // descriptors of the method's annotations, which have no elements
+  annotations: string[] = [];
+  // the exceptions the method declares
+  exceptions: string[] = [];
+  readonly handlers: { from: Label; to: Label; handler: Label; type: number }[] = [];
   private fixups: { at: number; from: number; label: Label }[] = [];
   constructor(w: ClassWriter, maxLocals: number) {
     this.w = w;
@@ -75,6 +80,7 @@ export class Code {
   }
   anew(cls: string) { return this.u2op(0xbb, this.w.cls(cls)); }
   checkcast(cls: string) { return this.u2op(0xc0, this.w.cls(cls)); }
+  anewarray(cls: string) { return this.u2op(0xbd, this.w.cls(cls)); }
   instanceOf(cls: string) { return this.u2op(0xc1, this.w.cls(cls)); }
 
   label(): Label { return new Label(); }
@@ -85,6 +91,12 @@ export class Code {
     this.op(op);
     this.fixups.push({ at: this.pc, from, label: l });
     this.out.u2(0);
+    return this;
+  }
+
+  // an exception handler, for every exception when type is null
+  protect(from: Label, to: Label, handler: Label, type: string | null) {
+    this.handlers.push({ from, to, handler, type: type === null ? 0 : this.w.cls(type) });
     return this;
   }
 
@@ -202,6 +214,11 @@ export class ClassWriter {
     return this.entry(`m${tag}${owner}.${name}:${desc}`, (b) => { b.u1(tag); b.u2(c); b.u2(nt); });
   }
 
+  sourceFile(name: string) {
+    const u = this.utf8(name);
+    this.attrs.push(["SourceFile", [u >> 8, u & 0xff]]);
+  }
+
   addField(access: number, name: string, desc: string) {
     this.fields.push({ access, name, desc });
   }
@@ -231,15 +248,28 @@ export class ClassWriter {
         b.u2(this.utf8(m.name));
         b.u2(this.utf8(m.desc));
         if (!m.code) { b.u2(0); continue; }
-        const body = m.code.finish();
-        b.u2(1);
+        const body = m.code.finish(), { handlers, annotations, exceptions } = m.code;
+        b.u2(1 + (annotations.length ? 1 : 0) + (exceptions.length ? 1 : 0));
+        if (exceptions.length) {
+          b.u2(this.utf8("Exceptions"));
+          b.u4(2 + 2 * exceptions.length);
+          b.u2(exceptions.length);
+          for (const e of exceptions) b.u2(this.cls(e));
+        }
+        if (annotations.length) {
+          b.u2(this.utf8("RuntimeVisibleAnnotations"));
+          b.u4(2 + 4 * annotations.length);
+          b.u2(annotations.length);
+          for (const a of annotations) { b.u2(this.utf8(a)); b.u2(0); }
+        }
         b.u2(this.utf8("Code"));
-        b.u4(12 + body.length);
+        b.u4(12 + body.length + 8 * handlers.length);
         b.u2(m.code.maxStack);
         b.u2(m.code.maxLocals);
         b.u4(body.length);
         b.raw(body);
-        b.u2(0);
+        b.u2(handlers.length);
+        for (const h of handlers) { b.u2(h.from.pc); b.u2(h.to.pc); b.u2(h.handler.pc); b.u2(h.type); }
         b.u2(0);
       }
       return b.b;
