@@ -220,6 +220,9 @@ function caught(t: JThread, f: Frame, pc: number, e: unknown): number {
   return unwind(t, f, at);
 }
 
+// More than any constructor of the VM's own exceptions needs.
+const CONSTRUCTOR_FRAMES = 50;
+
 // The exception for a throw by compiled code itself, constructed in place, or
 // null when the run loop has to do it.
 function construct(t: JThread, f: Frame, pc: number, e: PendingThrow): JObject | null {
@@ -229,14 +232,25 @@ function construct(t: JThread, f: Frame, pc: number, e: PendingThrow): JObject |
   if (!c || c.state !== INITIALIZED) return null;
   const init = c.methodMap.get(e.msg === null ? "<init>()V" : "<init>(Ljava/lang/String;)V");
   if (!init) return null;
+  // the constructor must not be what overflows the stack: that raises the limit
+  if (t.frames.length + CONSTRUCTOR_FRAMES >= t.stackLimit) return null;
   f.pc = pc;
   const o = vm.newObject(c), depth = t.frames.length, slice = t.slice;
   // a constructor cut short by the end of the turn would need the run loop
   t.slice = Math.max(slice, 1 << 20);
-  const r = hooks.callNested(t, init, e.msg === null ? [o] : [o, vm.str(e.msg)]);
-  t.slice = slice;
-  if (r !== PUSHED && r !== INTERPRET && r !== THROWN) return o;
-  t.frames.length = depth;
+  try {
+    const r = hooks.callNested(t, init, e.msg === null ? [o] : [o, vm.str(e.msg)]);
+    if (r !== PUSHED && r !== INTERPRET && r !== THROWN) return o;
+  } catch {
+    // the run loop constructs it again and reports what went wrong
+  } finally {
+    t.slice = slice;
+  }
+  while (t.frames.length > depth) {
+    const top = t.top;
+    if (top instanceof Frame) hooks.popFrame(t, top);
+    else t.frames.pop();
+  }
   return null;
 }
 

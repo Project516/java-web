@@ -229,6 +229,8 @@ export class JThread {
       f.locals = null as any;
       f.stack = null as any;
       f.sp = 0;
+      f.needLock = false;
+      f.direct = true;
     }
     if (f.lock !== lock) f.lock = lock;
     this.frames.push(f);

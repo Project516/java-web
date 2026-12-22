@@ -58,6 +58,8 @@ public class ExceptionPaths {
         });
         run("init", k -> viaInit(k));
         run("overflow", k -> { try { return forever(k); } catch (StackOverflowError e) { return 1; } });
+        // implicit exceptions on every frame up to the end of the stack
+        run("edge", k -> { if (k > 2) return 1; try { return edge(null); } catch (StackOverflowError e) { return 1; } });
         // an exception that no frame of a thread catches, after its frames compiled
         Thread t = new Thread(() -> { for (int k = 0; k < 3000; k++) try { fin(3, k, ops.get("shared")); } catch (Mine e) { count++; } fin(3, 0, x -> { throw new Mine(55); }); });
         t.setUncaughtExceptionHandler((x, e) -> System.out.println("uncaught " + trace(e)));
@@ -68,5 +70,6 @@ public class ExceptionPaths {
         for (Thread x : two) x.join();
         System.out.println(Arrays.toString(sums));
     }
+    static int edge(String s) { int n = 0; try { n = s.length(); } catch (NullPointerException e) { n++; } try { n += small[3 + n]; } catch (ArrayIndexOutOfBoundsException e) { n++; } return edge(s) + n; }
     static int forever(int k) { return forever(k + 1) + 1; }
 }
