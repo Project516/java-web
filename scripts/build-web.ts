@@ -102,8 +102,8 @@ class Recorder implements Backend {
     return d;
   }
 }
-// Runs main (a class, or a jar in LM_JAR mode) over the JDK through rec, with app mounted at /app.
-async function record(rec: Recorder, app: string, classpath: string[], main: string, args: string[] = [], mode = LM_CLASS) {
+// Runs main (a class, or a jar in LM_JAR mode) over the JDK through rec, with app mounted at /app, to exit code want.
+async function record(rec: Recorder, app: string, classpath: string[], main: string, args: string[] = [], mode = LM_CLASS, want = 0) {
   const vfs = new VFS();
   vfs.mount("/", new MemoryBackend());
   vfs.mount("/jdk", rec);
@@ -112,10 +112,10 @@ async function record(rec: Recorder, app: string, classpath: string[], main: str
   const vm = new JVM({
     fs: vfs, javaHome: "/jdk", classpath, cwd: "/tmp",
     props: { "java.io.tmpdir": "/tmp", "user.home": "/tmp" },
-    stdout: () => {}, stderr: (b) => process.stderr.write(b),
+    stdout: () => {}, stderr: (b) => { if (want === 0) process.stderr.write(b); },
   });
   const code = await vm.run(mode, main, args);
-  if (code !== 0) throw new Error(`${main} exited with ${code}`);
+  if (code !== want) throw new Error(`${main} exited with ${code}, not ${want}`);
 }
 const recorder = new Recorder(new NodeBackend(jdk));
 for (const main of ["Hello", "Primes", "Shapes"]) await record(recorder, dist, ["/app/samples"], main, main === "Primes" ? ["100"] : []);
@@ -141,9 +141,15 @@ cpSync(join(packs, "src"), join(fixtures, "src"), { recursive: true });
 const appRecorder = new Recorder(new NodeBackend(jdk));
 await record(appRecorder, fixtures, ["/app/app.jar", "/app/lib.jar"], "App");
 
-// Record what javac reads: the compile above, and the one the browser self test runs.
+// Record what javac reads: the compile above, the one the browser self test
+// runs, and the javac command as a page runs it, with and without errors to report.
 const javacRecorder = new Recorder(new NodeBackend(jdk));
 await record(javacRecorder, fixtures, ["/app/driver"], "Compile", ["/app/lib.jar:/app/proc.jar", "/app/proc.jar", "/tmp", "/app/src/Model.java", "/app/src/Uses.java"]);
+const JAVAC = "com.sun.tools.javac.Main";
+await record(javacRecorder, dist, [], JAVAC, ["-d", "/tmp/out", ...readdirSync(samples).map((f) => `/app/samples/${f}`)]);
+writeFileSync(join(fixtures, "Broken.java"), "class Broken { int f(String s) { retrun s.size() } int g() { return missing; } }\n");
+writeFileSync(join(fixtures, "Wrong.java"), "class Wrong { int f(String s) { return s.size(); } int g() { return missing; } String h() { return 1; } }\n");
+for (const f of ["Broken", "Wrong"]) await record(javacRecorder, fixtures, [], JAVAC, ["-d", "/tmp/out", `/app/${f}.java`], LM_CLASS, 1);
 {
   const vfs = new VFS();
   vfs.mount("/", new MemoryBackend());
