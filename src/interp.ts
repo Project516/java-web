@@ -832,6 +832,7 @@ function stepNative(t: JThread, f: NativeFrame): boolean {
   if (req.kind === "invoke") {
     const m: JMethod = req.m;
     const args: any[] = req.args;
+    if (req.tail) t.frames.pop();
     try {
       if (m.code) {
         checkStack(t);

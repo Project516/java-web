@@ -60,6 +60,17 @@ function* newWalker(t: JThread, given: any[]): NativeGen {
   if (yield t.callVirtual(given[1], "contains", `(${OBJ})Z`, option)) t.vm.state.set(SHOWN, true);
 }
 
+function original(t: JThread, key: string): JMethod {
+  const dot = key.indexOf(".");
+  return t.vm.loadBoot(key.slice(0, dot))!.methodMap.get(key.slice(dot + 1))!.original!;
+}
+
+// The member runs below a frame of the native only on a platform thread, where
+// it does no harm. A virtual thread could not unmount there.
+function* compiledPath(t: JThread, target: Target): NativeGen {
+  if (++target.calls >= HOT || t.mounted !== null) target.invoker ??= yield* invoker(t, target.m);
+}
+
 function* withTarget(t: JThread, key: string, member: JObject, handle: JObject | null): NativeGen {
   const accessor: JObject = yield* bytecode(t, key, [member, handle]);
   if (handle === null) {
@@ -92,12 +103,14 @@ function args(t: JThread, target: Target, given: JArray | null): any[] | null {
 }
 
 function* invoke(t: JThread, accessor: JObject, obj: JObject | null, given: JArray | null): NativeGen {
-  const target = dataOf(accessor) as Target | undefined;
+  const target = dataOf(accessor) as Target | undefined, slow = original(t, INVOKE);
   if (target !== undefined) {
     const { m } = target, values = args(t, target, given);
+    if (values !== null) yield* compiledPath(t, target);
+    const fast = direct(t, accessor, given, slow);
+    if (fast !== slow) return yield t.tailCall(fast, accessor, obj, given);
     const callee = m.isStatic || m.isPrivate ? m : obj === null ? null : obj.cls.selectMethod(m.key);
-    if (values !== null && callee !== null && !callee.isAbstract) {
-      if (++target.calls === HOT) target.invoker = yield* invoker(t, m);
+    if (values !== null && t.mounted === null && callee !== null && !callee.isAbstract) {
       const r = yield t.call(callee, ...(m.isStatic ? values : [obj, ...values]));
       return m.ret === "V" ? null : yield* box(t, m.ret, r);
     }
@@ -105,15 +118,17 @@ function* invoke(t: JThread, accessor: JObject, obj: JObject | null, given: JArr
       t.vm.setField(accessor, METHOD, "target", yield* bytecode(t, DIRECT_METHOD, [target.member, 0]));
     }
   }
-  return yield* bytecode(t, INVOKE, [accessor, obj, given]);
+  return yield t.tailCall(slow, accessor, obj, given);
 }
 
 function* newInstance(t: JThread, accessor: JObject, given: JArray | null): NativeGen {
-  const target = dataOf(accessor) as Target | undefined;
+  const target = dataOf(accessor) as Target | undefined, slow = original(t, NEW_INSTANCE);
   if (target !== undefined) {
     const { m } = target, values = args(t, target, given);
-    if (values !== null) {
-      if (++target.calls === HOT) target.invoker = yield* invoker(t, m);
+    if (values !== null) yield* compiledPath(t, target);
+    const fast = direct(t, accessor, given, slow);
+    if (fast !== slow) return yield t.tailCall(fast, accessor, given);
+    if (values !== null && t.mounted === null) {
       const o = t.vm.newObject(m.cls);
       yield t.call(m, o, ...values);
       return o;
@@ -123,7 +138,7 @@ function* newInstance(t: JThread, accessor: JObject, given: JArray | null): Nati
       t.vm.setField(accessor, CONSTRUCTOR, "target", yield* bytecode(t, CONSTRUCTOR_HANDLE, [direct]));
     }
   }
-  return yield* bytecode(t, NEW_INSTANCE, [accessor, given]);
+  return yield t.tailCall(slow, accessor, given);
 }
 
 // A static method with the parameters of invokeImpl, for all targets of one
