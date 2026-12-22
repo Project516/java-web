@@ -42,6 +42,33 @@ test("directories list what is in them after every kind of change", () => {
   assert.deepEqual(fs.list("/a")?.sort(), ["bb", "c"]);
 });
 
+test("renaming a directory in memory moves what is in it", () => {
+  const fs = new MemoryBackend();
+  const data = (n: number) => new Uint8Array([n]);
+  for (const d of ["/a", "/a/sub", "/a/sub/deep", "/empty", "/full", "/full/x"]) fs.mkdir(d);
+  fs.write("/a/f", data(1));
+  fs.write("/a/sub/deep/g", data(2));
+  fs.write("/file", data(3));
+  const id = fs.identity("/a/sub/deep/g");
+  const events: string[] = [];
+  fs.onChange = (path, entry) => events.push(`${path} ${entry === null ? "gone" : entry === "dir" ? "dir" : "file"}`);
+
+  for (const to of ["/full", "/file", "/a/sub/in", "/none/a"]) assert.equal(fs.rename("/a", to), false, to);
+  assert.equal(fs.rename("/missing", "/b"), false);
+  assert.equal(events.length, 0);
+
+  assert.equal(fs.rename("/a", "/empty"), true);
+  assert.equal(fs.stat("/a"), null);
+  assert.deepEqual(fs.list("/")?.sort(), ["empty", "file", "full"]);
+  assert.deepEqual(fs.list("/empty")?.sort(), ["f", "sub"]);
+  assert.deepEqual(fs.read("/empty/sub/deep/g"), data(2));
+  assert.equal(fs.identity("/empty/sub/deep/g"), id);
+  // what IndexedDB is told adds up to the new tree
+  const kept = new Map(events.map((e) => e.split(" ") as [string, string]));
+  assert.deepEqual([...kept].filter(([, v]) => v !== "gone").map(([p]) => p).sort(), ["/empty", "/empty/f", "/empty/sub", "/empty/sub/deep", "/empty/sub/deep/g"]);
+  assert.deepEqual([...kept].filter(([, v]) => v === "gone").map(([p]) => p).sort(), ["/a", "/a/f", "/a/sub", "/a/sub/deep", "/a/sub/deep/g"]);
+});
+
 // an entry whose signature cannot be read is reported, not taken as unchanged
 test("unknown host signatures are reported and never deduplicated", () => {
   const vfs = new VFS();

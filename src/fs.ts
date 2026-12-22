@@ -669,12 +669,23 @@ export class MemoryBackend implements Backend {
 
   rename(from: string, to: string) {
     const f = this.files.get(from);
-    if (!f || this.dirs.has(to) || !this.dirs.has(parentOf(to))) return false;
+    if (!f) return this.renameDir(from, to);
+    if (this.dirs.has(to) || !this.dirs.has(parentOf(to))) return false;
     this.files.delete(from);
     this.dirs.get(parentOf(from))!.delete(nameOf(from));
     this.changed(from, null);
     this.setFile(to, f);
     return true;
+  }
+
+  // as rename(2): the target may be an empty directory, and not in the one renamed
+  private renameDir(from: string, to: string): boolean {
+    if (from === to) return this.dirs.has(from);
+    if (from === "/" || !this.dirs.has(from) || this.files.has(to) || !this.dirs.has(parentOf(to)) || to.startsWith(from + "/")) return false;
+    if (this.dirs.has(to) && !this.remove(to)) return false;
+    this.addDir(to);
+    for (const name of this.list(from)!) this.rename(`${from}/${name}`, `${to}/${name}`);
+    return this.remove(from);
   }
 
   // directories keep no time
