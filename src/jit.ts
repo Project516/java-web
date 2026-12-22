@@ -1860,7 +1860,7 @@ function genInvoke(
     parts.push(`tm=${K(special)};${known ? "" : `if(${args[0]}===null)np(${pc});`}`);
   } else parts.push(`tm=${K(target)};`);
   const invoker = invokerFor(target);
-  if (invoker !== null) parts.push(`tm=${K(invoker)}(tm,${args.join(",")});`);
+  if (invoker !== null) parts.push(`tm=${K(invoker)}(t,tm,${args.join(",")});`);
   const ret = target.ret;
   const res = (v: string) => (ret === "V" ? "" : `s${base}=${v};`);
   const recv = target.isStatic ? "null" : args[0];

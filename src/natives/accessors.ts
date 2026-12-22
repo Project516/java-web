@@ -44,6 +44,18 @@ interface Target {
 
 const HOT = 16;
 
+// Set once a program has a StackWalker that shows hidden frames. Such a walk
+// shows the frames of the handles, so calls go through them from then on.
+const SHOWN = "hidden frames shown";
+const WALKER = "java/lang/StackWalker";
+const NEW_WALKER = `${WALKER}.<init>(Ljava/util/EnumSet;IL${WALKER}$ExtendedOption;Ljdk/internal/vm/ContinuationScope;Ljdk/internal/vm/Continuation;)V`;
+
+function* newWalker(t: JThread, given: any[]): NativeGen {
+  yield* bytecode(t, NEW_WALKER, given);
+  const option = t.vm.getStatic(t.vm.loadBoot(WALKER + "$Option")!, "SHOW_HIDDEN_FRAMES");
+  if (yield t.callVirtual(given[1], "contains", `(${OBJ})Z`, option)) t.vm.state.set(SHOWN, true);
+}
+
 function* withTarget(t: JThread, key: string, member: JObject, handle: JObject | null): NativeGen {
   const accessor: JObject = yield* bytecode(t, key, [member, handle]);
   if (handle === null) {
@@ -78,7 +90,7 @@ function* invoke(t: JThread, accessor: JObject, obj: JObject | null, given: JArr
   if (target !== undefined) {
     const { m } = target, values = args(target, given);
     const callee = m.isStatic || m.isPrivate ? m : obj!.cls.selectMethod(m.key);
-    if (values !== null && callee !== null && !callee.isAbstract) {
+    if (values !== null && callee !== null && !callee.isAbstract && !t.vm.state.has(SHOWN)) {
       if (++target.calls === HOT) target.invoker = yield* invoker(t, m);
       const r = yield t.call(callee, ...(m.isStatic ? values : [obj, ...values]));
       return m.ret === "V" ? null : yield* box(t, m.ret, r);
@@ -94,7 +106,7 @@ function* newInstance(t: JThread, accessor: JObject, given: JArray | null): Nati
   const target = dataOf(accessor) as Target | undefined;
   if (target !== undefined) {
     const { m } = target, values = args(target, given);
-    if (values !== null) {
+    if (values !== null && !t.vm.state.has(SHOWN)) {
       if (++target.calls === HOT) target.invoker = yield* invoker(t, m);
       const o = t.vm.newObject(m.cls);
       yield t.call(m, o, ...values);
@@ -151,9 +163,9 @@ const PRIMITIVE: Record<string, string> = { Z: "boolean", B: "byte", C: "char", 
 
 // The invoker for a compiled call of invokeImpl whose arguments have exactly
 // the target's types, else the method given.
-function direct(accessor: JObject | null, given: JArray | null, m: JMethod): JMethod {
+function direct(t: JThread, accessor: JObject | null, given: JArray | null, m: JMethod): JMethod {
   const target = accessor === null ? undefined : (dataOf(accessor) as Target | undefined);
-  if (target === undefined || target.invoker === null) return m;
+  if (target === undefined || target.invoker === null || t.vm.state.has(SHOWN)) return m;
   const { types } = target;
   for (let i = 0; i < types.length; i++) {
     const type = types[i], o = given!.a[i] as JObject | null;
@@ -166,11 +178,11 @@ function direct(accessor: JObject | null, given: JArray | null, m: JMethod): JMe
 
 // What a compiled call of invokeImpl asks for the method to call: takes the
 // method and its arguments.
-export function invokerFor(m: JMethod): ((m: JMethod, ...args: any[]) => JMethod) | null {
+export function invokerFor(m: JMethod): ((t: JThread, m: JMethod, ...args: any[]) => JMethod) | null {
   if (!m.intrinsic) return null;
   const key = `${m.cls.name}.${m.key}`;
-  if (key === INVOKE) return (tm, accessor, _obj, given) => direct(accessor, given, tm);
-  if (key === NEW_INSTANCE) return (tm, accessor, given) => direct(accessor, given, tm);
+  if (key === INVOKE) return (t, tm, accessor, _obj, given) => direct(t, accessor, given, tm);
+  if (key === NEW_INSTANCE) return (t, tm, accessor, given) => direct(t, accessor, given, tm);
   return null;
 }
 
@@ -232,6 +244,7 @@ export const intrinsics: Natives = {
   [NEW_CONSTRUCTOR]: (t, [ctor, handle]) => withTarget(t, NEW_CONSTRUCTOR, ctor, handle),
   [INVOKE]: (t, [accessor, obj, given]) => invoke(t, accessor, obj, given),
   [NEW_INSTANCE]: (t, [accessor, given]) => newInstance(t, accessor, given),
+  [NEW_WALKER]: (t, given) => newWalker(t, given),
 };
 
 for (const [suffix, name, d] of [
