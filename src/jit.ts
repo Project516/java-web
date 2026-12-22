@@ -212,11 +212,32 @@ function errorExit(f: Frame, pc: number): number {
 
 // A JS exception in compiled code, with results as for unwind.
 function caught(t: JThread, f: Frame, pc: number, e: unknown): number {
-  if (e instanceof JavaThrow) {
-    t.thrown = e.obj;
-    return unwind(t, f, pc);
-  }
-  return errorExit(f, e instanceof PendingThrow && e.pc !== undefined ? e.pc : pc);
+  let at = pc;
+  if (e instanceof PendingThrow && e.pc !== undefined) at = e.pc;
+  const exc = e instanceof JavaThrow ? e.obj : e instanceof PendingThrow ? construct(t, f, at, e) : null;
+  if (exc === null) return errorExit(f, at);
+  t.thrown = exc;
+  return unwind(t, f, at);
+}
+
+// The exception for a throw by compiled code itself, constructed in place, or
+// null when the run loop has to do it.
+function construct(t: JThread, f: Frame, pc: number, e: PendingThrow): JObject | null {
+  const vm = t.vm;
+  if (e.native || e.ctor || vm.debugger !== null || e.cls === "java/lang/OutOfMemoryError" || e.cls === "java/lang/StackOverflowError") return null;
+  const c = vm.loadBoot(e.cls);
+  if (!c || c.state !== INITIALIZED) return null;
+  const init = c.methodMap.get(e.msg === null ? "<init>()V" : "<init>(Ljava/lang/String;)V");
+  if (!init) return null;
+  f.pc = pc;
+  const o = vm.newObject(c), depth = t.frames.length, slice = t.slice;
+  // a constructor cut short by the end of the turn would need the run loop
+  t.slice = Math.max(slice, 1 << 20);
+  const r = hooks.callNested(t, init, e.msg === null ? [o] : [o, vm.str(e.msg)]);
+  t.slice = slice;
+  if (r !== PUSHED && r !== INTERPRET && r !== THROWN) return o;
+  t.frames.length = depth;
+  return null;
 }
 
 // Leaves compiled code through an exit once its frame is spilled.
