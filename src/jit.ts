@@ -190,25 +190,68 @@ function fallback(t: JThread, f: Frame) {
   return SUSPEND;
 }
 
-// An exception in compiled code: the pc of the handler (>= 0); an exit code
-// to take, as -x - 2; or -1 when the frame is gone and the code returns.
+// Unwinds a compiled frame for the exception t.thrown: the pc of the handler
+// (>= 0); an exit code to take, as -x - 2; or -1 when the frame is gone and the
+// code returns. A direct call then returns UNWIND, and its caller goes on from
+// there: a JS throw would cost microseconds in each frame.
+function unwind(t: JThread, f: Frame, pc: number): number {
+  const exc = t.thrown!;
+  // a debugger sees the throw from the frame it happens in, through raise
+  const h = t.vm.debugger !== null ? -2 : hooks.findHandler(t, f, pc, exc);
+  if (h >= 0) return h;
+  if (h < -1) return errorExit(f, pc);
+  hooks.popFrame(t, f);
+  if (!f.direct) hooks.raise(t, exc);
+  return -1;
+}
+
+function errorExit(f: Frame, pc: number): number {
+  f.direct = false;
+  return -(pc * exitCode(1, 0, 0) + EXIT_ERROR) - 2;
+}
+
+// A JS exception in compiled code, with results as for unwind.
 function caught(t: JThread, f: Frame, pc: number, e: unknown): number {
-  const error = (at: number) => {
-    f.direct = false;
-    return -(at * exitCode(1, 0, 0) + EXIT_ERROR) - 2;
-  };
-  if (e instanceof JavaThrow) {
-    // a debugger sees the throw from the frame it happens in, through raise
-    if (t.vm.debugger !== null) return error(pc);
-    const h = hooks.findHandler(t, f, pc, e.obj);
-    if (h >= 0) return h;
-    if (h < -1) return error(pc);
-    hooks.popFrame(t, f);
-    if (f.direct) throw e;
-    hooks.raise(t, e.obj);
-    return -1;
+  let at = pc;
+  if (e instanceof PendingThrow && e.pc !== undefined) at = e.pc;
+  const exc = e instanceof JavaThrow ? e.obj : e instanceof PendingThrow ? construct(t, f, at, e) : null;
+  if (exc === null) return errorExit(f, at);
+  t.thrown = exc;
+  return unwind(t, f, at);
+}
+
+// More than any constructor of the VM's own exceptions needs.
+const CONSTRUCTOR_FRAMES = 50;
+
+// The exception for a throw by compiled code itself, constructed in place, or
+// null when the run loop has to do it.
+function construct(t: JThread, f: Frame, pc: number, e: PendingThrow): JObject | null {
+  const vm = t.vm;
+  if (e.native || e.ctor || vm.debugger !== null || e.cls === "java/lang/OutOfMemoryError" || e.cls === "java/lang/StackOverflowError") return null;
+  const c = vm.loadBoot(e.cls);
+  if (!c || c.state !== INITIALIZED) return null;
+  const init = c.methodMap.get(e.msg === null ? "<init>()V" : "<init>(Ljava/lang/String;)V");
+  if (!init) return null;
+  // the constructor must not be what overflows the stack: that raises the limit
+  if (t.frames.length + CONSTRUCTOR_FRAMES >= t.stackLimit) return null;
+  f.pc = pc;
+  const o = vm.newObject(c), depth = t.frames.length, slice = t.slice;
+  // a constructor cut short by the end of the turn would need the run loop
+  t.slice = Math.max(slice, 1 << 20);
+  try {
+    const r = hooks.callNested(t, init, e.msg === null ? [o] : [o, vm.str(e.msg)]);
+    if (r !== PUSHED && r !== INTERPRET && r !== THROWN) return o;
+  } catch {
+    // the run loop constructs it again and reports what went wrong
+  } finally {
+    t.slice = slice;
   }
-  return error(e instanceof PendingThrow && e.pc !== undefined ? e.pc : pc);
+  while (t.frames.length > depth) {
+    const top = t.top;
+    if (top instanceof Frame) hooks.popFrame(t, top);
+    else t.frames.pop();
+  }
+  return null;
 }
 
 // Leaves compiled code through an exit once its frame is spilled.
@@ -249,6 +292,10 @@ function at(e: PendingThrow, pc: number | undefined): PendingThrow {
 
 // results of runtime.slowCall
 export const PUSHED = Object.freeze({ pushed: true }), INTERPRET = Object.freeze({ interpret: true });
+export const THROWN = Object.freeze({ thrown: true });
+// what compiled code returns when it is gone and its caller has t.thrown to
+// handle, as against 0 for a result in t.ret and 1 for frames left to the run loop
+export const UNWIND = 2;
 
 const STRING_BUILDER = "java/lang/StringBuilder";
 
@@ -275,6 +322,7 @@ const runtime = {
   fallback,
   viaInterpreter,
   caught,
+  unwind,
   leave,
   basicTarget(t: JThread, mh: JObject | null, pc: number): JMethod {
     if (mh === null) npeAt(pc);
@@ -327,7 +375,8 @@ const runtime = {
   },
   // A call that is not direct: the result of a native or an interpreted
   // method. When the callee's frames must finish in the run loop (xp) or the
-  // run loop must make the call (xi), returns E with the exit code in xc.
+  // run loop must make the call (xi), returns E with the exit code in xc. For
+  // an exception, xc is negative.
   slowCall(t: JThread, m: JMethod, args: any[], xp: number, xi: number): any {
     let r;
     if (m.isAbstract) r = INTERPRET;
@@ -343,13 +392,23 @@ const runtime = {
         r = PUSHED;
       } else if (m.ret === "Z" && typeof r === "boolean") r = r ? 1 : 0;
     }
-    if (r === PUSHED) runtime.xc = xp;
+    if (r === THROWN) runtime.xc = -1;
+    else if (r === PUSHED) runtime.xc = xp;
     else if (r === INTERPRET) runtime.xc = xi;
     else return r;
     return runtime.E;
   },
   E: Object.freeze({ exit: true }),
   xc: 0,
+  // a direct call that did not return: E, with the exit code as for slowCall
+  left(t: JThread, cf: Frame, r: number, xp: number) {
+    if (r === UNWIND) runtime.xc = -1;
+    else {
+      t.unpool(cf);
+      runtime.xc = xp;
+    }
+    return runtime.E;
+  },
   // slowCall's counterpart for a virtual call that missed its inlining guard:
   // dispatches through the site's cache and calls a compiled target directly.
   // Up to four argument slots come as parameters, more in an array.
@@ -358,12 +417,8 @@ const runtime = {
     const tm: JMethod = a0 !== null && a0.cls === ic[0] ? ic[1] : runtime.select(a0, ic, pc);
     let cf: Frame | null;
     if (tm.jit !== null && (cf = t.enter(tm, a0)) !== null) {
-      if ((tm.jit as (...a: any[]) => number)(t, cf, a0, a1, a2, a3) !== 0) {
-        t.unpool(cf);
-        runtime.xc = xp;
-        return runtime.E;
-      }
-      return t.ret;
+      const r = (tm.jit as (...a: any[]) => number)(t, cf, a0, a1, a2, a3);
+      return r === 0 ? t.ret : runtime.left(t, cf, r, xp);
     }
     return runtime.callvSlow(t, tm, [a0, a1, a2, a3], xp, xi);
   },
@@ -373,12 +428,8 @@ const runtime = {
     const tm: JMethod = recv !== null && recv.cls === ic[0] ? ic[1] : runtime.select(recv, ic, pc);
     let cf: Frame | null;
     if (tm.jit !== null && (cf = t.enter(tm, recv)) !== null) {
-      if ((tm.jit as (...a: any[]) => number)(t, cf, ...args) !== 0) {
-        t.unpool(cf);
-        runtime.xc = xp;
-        return runtime.E;
-      }
-      return t.ret;
+      const r = (tm.jit as (...a: any[]) => number)(t, cf, ...args);
+      return r === 0 ? t.ret : runtime.left(t, cf, r, xp);
     }
     return runtime.callvSlow(t, tm, args, xp, xi);
   },
@@ -403,19 +454,23 @@ const runtime = {
     return a;
   },
   div0(pc?: number): never { throw at(new PendingThrow("java/lang/ArithmeticException", "/ by zero"), pc); },
-  aastore(o: JArray, i: number, v: JObject | null, pc?: number) {
-    const a = runtime.arr(o, i, pc);
-    if (v !== null && !v.cls.isAssignableTo(o.cls.component!)) throw at(new PendingThrow("java/lang/ArrayStoreException", v.cls.javaName), pc);
-    a[i] = v;
+  storable(o: JArray, v: JObject, cell: any[], pc: number) {
+    if (!v.cls.isAssignableTo(o.cls.component!)) throw at(new PendingThrow("java/lang/ArrayStoreException", v.cls.javaName), pc);
+    cell[0] = o.cls;
+    cell[1] = v.cls;
   },
   newarray(c: JClass, elem: string, n: number, pc?: number) {
     if (n < 0) throw at(new PendingThrow("java/lang/NegativeArraySizeException", String(n)), pc);
     return new JArray(c, newArrayData(elem, n));
   },
-  cast(t: JThread, o: JObject, c: JClass, pc?: number) {
-    if (o.cls !== c && !o.cls.isAssignableTo(c)) {
-      throw at(new PendingThrow("java/lang/ClassCastException", t.vm.castMessage(o.cls, c)), pc);
-    }
+  cast(t: JThread, from: JClass, to: JClass, cell: any[], pc: number) {
+    if (!from.isAssignableTo(to)) throw at(new PendingThrow("java/lang/ClassCastException", t.vm.castMessage(from, to)), pc);
+    cell[0] = from;
+  },
+  instance(from: JClass, of: JClass, cell: any[]): boolean {
+    const is = from.isAssignableTo(of);
+    cell[is ? 0 : 1] = from;
+    return is;
   },
   f2i(v: number) {
     if (v !== v) return 0;
@@ -648,13 +703,19 @@ interface Loop {
 
 interface LoopPlan {
   loops: Loop[];
+  // the method's body around the loops, which takes forward branches as a loop
+  // does; null when a branch goes back to a place that is no loop's header
+  body: Loop | null;
   byHeader: Map<number, Loop>;
   // back edges of loops that need not count every turn, with the loop's counter
   counted: Map<number, number>;
-  // the innermost loop whose body holds pc: its header is before pc, its last back edge at or after
+  // the innermost loop whose body holds pc: its header is before pc, its last back edge at or after; or body
   owner: (pc: number) => Loop | null;
   endingAt: Map<number, Loop[]>;
 }
+
+// Blocks nest in each other, and the engine's parser recurses for each.
+const MAX_BLOCKS = 250;
 
 // Picks the loops that become JS loops: no branch from outside lands in a
 // body, every back edge in a body goes to the header of a loop around it, and
@@ -691,9 +752,12 @@ function planLoops(c: Uint8Array, a: Analysis): LoopPlan {
 
   const loops: Loop[] = [...ends].sort((x, y) => x[0] - y[0]).map(([h, e]) => ({ h, e, parent: null, forward: new Set(), ent: [] }));
   const byHeader = new Map(loops.map((l) => [l.h, l]));
+  const forward = new Set(jumps.filter(([p, t]) => t > p).map(([, t]) => t));
+  const flat = forward.size <= MAX_BLOCKS && jumps.every(([p, t]) => t > p || ends.has(t));
+  const body: Loop | null = flat ? { h: -1, e: c.length, parent: null, forward: new Set(), ent: [] } : null;
   const owner = (pc: number) => {
     const h = ownerOf(pc);
-    return h < 0 ? null : byHeader.get(h)!;
+    return h < 0 ? body : byHeader.get(h)!;
   };
   for (const l of loops) l.parent = owner(l.h);
   for (const [p, t] of jumps) if (t > p) owner(t)?.forward.add(t);
@@ -708,7 +772,7 @@ function planLoops(c: Uint8Array, a: Analysis): LoopPlan {
     const i = countedBy(c, a, l);
     if (i >= 0) counted.set(l.e, i);
   }
-  return { loops, byHeader, owner, endingAt, counted };
+  return { loops, body, byHeader, owner, endingAt, counted };
 }
 
 // The local that l steps by one right before its only back edge, and changes
@@ -993,7 +1057,7 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   // through each turn of a loop. A loop that starts on an empty stack drops them.
   const drop = `${Array.from({ length: ns }, (_, i) => `${S(i)}=`).join("")}0;`;
   const dropAt = (pc: number) => (a.depth.get(pc) === 0 ? drop : "");
-  const mark = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)), dropAt);
+  const { mark, start } = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)), dropAt);
   for (const [pc, i] of marks) top.out[i] = mark(pc);
 
   const params = Array.from({ length: m.argSlots }, (_, i) => `a${i}`);
@@ -1006,12 +1070,17 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
   const typed = (i: number, v: string) => `${L(i)}=${types[i] === "|0" ? `${v}|0` : types[i] === "+" ? `+${v}` : v};`;
   const unset = types.map((type, i) => (type && i >= params.length ? `${L(i)}=0;` : "")).join("");
   out.push(`if(L===null){${params.map((p, i) => typed(i, p)).join("")}${unset}}else{${Array.from({ length: nl }, (_, i) => typed(i, `L[${i}]`)).join("")}${Array.from({ length: ns }, (_, i) => `${S(i)}=S[${i}];`).join("")}}`);
-  out.push(`X:{D:for(;;){try{switch(pc){`);
-  out.push(...top.out);
   // a frame the interpreter left elsewhere steps to the next entry
-  out.push(`default:return rt.viaInterpreter(t,f);}}catch(e){`);
+  const elsewhere = "default:return rt.viaInterpreter(t,f);}";
+  // U holds the code, which breaks out of it with t.thrown set
+  const unwound = `if(xs>=0){${S(0)}=t.thrown;t.thrown=null;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=new rt.JavaThrow(t.thrown);break X;}return f.direct?${UNWIND}:1;`;
+  out.push(`X:{D:for(;;){try{U:{${plan.body ? `${start}${elsewhere}}` : "switch(pc){"}`);
+  out.push(...top.out);
+  out.push(`${plan.body ? "" : elsewhere}}}catch(e){`);
   if (g.regions.length) out.push(deoptCatch(g));
-  out.push(`xs=rt.caught(t,f,pc,e);if(xs>=0){${S(0)}=e.obj;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=e;break X;}return 1;}}}`);
+  out.push(`xs=rt.caught(t,f,pc,e);if(xs>=0){${S(0)}=t.thrown;t.thrown=null;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=e;break X;}return f.direct?${UNWIND}:1;}`);
+  // outside the try, since unwind throws when the frames below belong to a nested run of the interpreter
+  out.push(`xs=rt.unwind(t,f,pc);${unwound}}}`);
   // the shared exit: spill into the frame's arrays, then leave as x says
   const stack = Array.from({ length: ns }, (_, i) => `case ${ns - i}:S[${ns - i - 1}]=${S(ns - i - 1)};`).join("");
   out.push(`f.pc=x>>>13;xs=x>>>3&1023;${spillLocals()}switch(xs){${stack}}f.sp=xs;return rt.leave(t,f,x,xe);})`);
@@ -1019,15 +1088,16 @@ function generateCode(t: JThread, m: JMethod): { src: string; consts: any[] } {
 }
 
 // The text that starts the code of the leader at pc: it closes the block that
-// ends there, opens the loop that starts there and, outside loops, labels pc as
-// an entry of the dispatch switch.
+// ends there and opens the loop that starts there. Without plan.body it also
+// labels pc as an entry of the dispatch switch, outside loops. With it, start
+// opens the body's blocks and the switch to the ones where a frame resumes.
 //
 // A loop body has no case labels, so a frame that resumes in one (after a call,
 // at a handler, at the header of an inner loop) enters at the case of the
 // outermost loop, which saves pc in rp.
 // Each loop starts with its own switch on rp, which breaks to the block that
 // ends at the resume pc, or at the header of the loop around it.
-function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resumes: Set<number>, handlers: Set<number>, start: (header: number) => string): (pc: number) => string {
+function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resumes: Set<number>, handlers: Set<number>, dropAt: (header: number) => string): { mark: (pc: number) => string; start: string } {
   // the block of l that ends at or around entry p
   const blockOf = (l: Loop, p: number) => {
     let o = plan.owner(p)!;
@@ -1036,17 +1106,20 @@ function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resu
     return o.h;
   };
   const blocks = new Map<Loop, Set<number>>();
-  for (const l of plan.loops) {
+  for (const l of plan.body ? [...plan.loops, plan.body] : plan.loops) {
     // the run loop also enters at a header that the interpreter jumps back to
-    l.ent = marked.filter((p) => p > l.h && p <= l.e && (resumes.has(p) || handlers.has(p) || plan.byHeader.has(p)));
+    l.ent = marked.filter((p) => p > Math.max(l.h, 0) && p <= l.e && (resumes.has(p) || handlers.has(p) || plan.byHeader.has(p) || (l === plan.body && l.forward.has(p))));
     blocks.set(l, new Set([...l.forward, ...l.ent.map((p) => blockOf(l, p))]));
   }
+  const openBlocks = (l: Loop) => [...blocks.get(l)!].sort((x, y) => y - x).map((b) => `B${b}:{`).join("");
   const open = (l: Loop) => {
     // a resume pc in an inner loop leaves rp for that loop's own switch
     const cases = l.ent.map((p) => { const b = blockOf(l, p); return `case ${p}:${b === p ? "" : "rp=xs;"}break B${b};`; });
-    return `L${l.h}:for(;;){${[...blocks.get(l)!].sort((x, y) => y - x).map((b) => `B${b}:{`).join("")}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}${start(l.h)}`;
+    return `L${l.h}:for(;;){${openBlocks(l)}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}${dropAt(l.h)}`;
   };
-  return (pc) => {
+  const { body } = plan;
+  const start = body === null ? "" : `${openBlocks(body)}if(pc!==0){switch(pc){${body.ent.map((p) => { const b = blockOf(body, p); return `case ${p}:${b === p ? "" : "rp=pc;"}break B${b};`; }).join("")}`;
+  const mark = (pc: number) => {
     const o = plan.owner(pc);
     const l = plan.byHeader.get(pc);
     let s = o && blocks.get(o)!.has(pc) ? "}" : "";
@@ -1056,6 +1129,7 @@ function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resu
     }
     return `${s}${l ? open(l) : ""}pc=${pc};`;
   };
+  return { mark, start };
 }
 
 // An exception or deopt inside a region: give each inlined callee a real
@@ -1255,7 +1329,13 @@ function insnCode(g: Gen, b: Body, pc: number) {
     case 0x50: case 0x52:
       emit(`if(${top(3)}===null)np(${pc});a=${top(3)}.a;if(${top(2)}>>>0>=a.length)rt.arr(${top(3)},${top(2)},${pc});a[${top(2)}]=${top(1)};`);
       break;
-    case 0x53: emit(`rt.aastore(${top(2)},${top(1)},${top()},${pc});`); break;
+    case 0x53: {
+      // [array class, value class] of the store checked last here
+      const cell = K([null, null]);
+      emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});` +
+        `if(${top()}!==null&&(${top()}.cls!==${cell}[1]||${top(2)}.cls!==${cell}[0]))rt.storable(${top(2)},${top()},${cell},${pc});a[${top(1)}]=${top()};`);
+      break;
+    }
     case 0x57: case 0x58: break;
     case 0x59: emit(`${S(d)}=${top()};`); break;
     case 0x5a: emit(`${S(d)}=${top()};${top()}=${top(1)};${top(1)}=${S(d)};`); break;
@@ -1420,7 +1500,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
     case 0xbe: emit(`if(${top()}===null)np(${pc});${top()}=${top()}.a.length;`); break;
     case 0xbf:
       if (region) throw NO_INLINE;
-      emit(`if(${top()}===null)np(${pc});throw new rt.JavaThrow(${top()});`);
+      emit(`if(${top()}===null)np(${pc});t.thrown=${top()};break U;`);
       break;
     case 0xc0: case 0xc1: {
       const k = cls.rcp[idx2] as JClass | undefined;
@@ -1429,9 +1509,10 @@ function insnCode(g: Gen, b: Body, pc: number) {
         emit(`if(${top()}===null){${op === 0xc1 ? `${top()}=0;` : ""}}else{${slow(pc, d)}}`);
         break;
       }
-      const kc = K(k);
-      if (op === 0xc0) emit(`if(${top()}!==null)rt.cast(t,${top()},${kc},${pc});`);
-      else emit(`${top()}=${top()}!==null&&(${top()}.cls===${kc}||${top()}.cls.isAssignableTo(${kc}))?1:0;`);
+      // the subclass that passed last here, and for instanceof the class that did not
+      const kc = K(k), cell = K([null, null]);
+      if (op === 0xc0) emit(`if(${top()}!==null&&(v=${top()}.cls)!==${kc}&&v!==${cell}[0])rt.cast(t,v,${kc},${cell},${pc});`);
+      else emit(`${top()}=${top()}!==null&&((v=${top()}.cls)===${kc}||v===${cell}[0]||v!==${cell}[1]&&rt.instance(v,${kc},${cell}))?1:0;`);
       break;
     }
     case 0xc2:
@@ -1737,6 +1818,7 @@ for (const c of ["Reference", "PhantomReference"]) {
   PURE[`java/lang/ref/${c}.refersTo0(Ljava/lang/Object;)Z`] = (a) => `(rt.referent(t,${a[0]})===${a[1]}?1:0)`;
 }
 PURE["java/lang/ref/Reference.get()Ljava/lang/Object;"] = (a) => `rt.referent(t,${a[0]})`;
+PURE["java/lang/AbstractStringBuilder.needsNewBuffer([BBIB)Z"] = (a) => `(${a[1]}!==${a[3]}||${a[2]}<0||${a[2]}*(1<<${a[3]})>${a[0]}.a.length?1:0)`;
 PURE["java/lang/System.nanoTime()J"] = () => "rt.nanoTime()";
 PURE["java/lang/System.currentTimeMillis()J"] = () => "BigInt(Date.now())";
 // throws as the native does, with its frame on top of the stack trace
@@ -1865,11 +1947,11 @@ function genInvoke(
   const res = (v: string) => (ret === "V" ? "" : `s${base}=${v};`);
   const recv = target.isStatic ? "null" : args[0];
   parts.push(`if(tm.jit!==null&&(cf=t.enter(tm,${recv}))!==null){`);
-  parts.push(`r=tm.jit(t,cf${args.map((x) => "," + x).join("")});if(r!==0){t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}`);
+  parts.push(`r=tm.jit(t,cf${args.map((x) => "," + x).join("")});if(r!==0){if(r===2)break U;t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}`);
   parts.push(`${res("t.ret")}}`);
   // a native callee runs here; anything else goes through the interpreter
   const xp = g.xcode(pc, base, EXIT_SUSPEND), xi = g.xcode(pc, slowDepth, EXIT_INTERPRET);
-  parts.push(`else{v=rt.slowCall(t,tm,[${nativeArgs(target, args).join(",")}],${xp},${xi});if(v===rt.E){x=rt.xc;break X;}`);
+  parts.push(`else{v=rt.slowCall(t,tm,[${nativeArgs(target, args).join(",")}],${xp},${xi});if(v===rt.E){if((x=rt.xc)<0)break U;break X;}`);
   parts.push(`${res("v")}if(t.state!==0)${exit(next, ret === "V" ? base : base + (isWide(ret) ? 2 : 1), EXIT_SUSPEND)}}`);
   return parts.join("");
 }
@@ -1884,7 +1966,7 @@ function genGuardMiss(g: Gen, pc: number, next: number, d: number, target: JMeth
   const xp = g.xcode(pc, base, EXIT_SUSPEND), xi = g.xcode(pc, d, EXIT_INTERPRET);
   const cell = g.K([null, null, target.key, false]);
   const call = n <= 4 ? `rt.callv(t,f,${cell},${pc},${xp},${xi},${args})` : `rt.callvMany(t,f,${cell},[${args}],${pc},${xp},${xi})`;
-  return `v=${call};if(v===rt.E){x=rt.xc;break X;}${ret === "V" ? "" : `s${base}=v;`}` +
+  return `v=${call};if(v===rt.E){if((x=rt.xc)<0)break U;break X;}${ret === "V" ? "" : `s${base}=v;`}` +
     `if(t.state!==0)${g.exit(next, ret === "V" ? base : base + (isWide(ret) ? 2 : 1), EXIT_SUSPEND)}`;
 }
 
@@ -1925,14 +2007,14 @@ function genPolymorphic(g: Gen, pc: number, next: number, d: number, target: JMe
       const push = target.ret === "V" ? "" : `s${base}=t.ret;`;
       return `if(${args[0]}!==null&&${args[0]}===${cell}[0]){f.pc=${pc};tm=${cell}[1];` +
         `if(tm.jit!==null&&tm.cls.state===${INITIALIZED}&&(cf=t.enter(tm,null))!==null){` +
-        `r=tm.jit(t,cf${args.map((x) => "," + x).join("")});if(r!==0){t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}${push}}` +
+        `r=tm.jit(t,cf${args.map((x) => "," + x).join("")});if(r!==0){if(r===2)break U;t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}${push}}` +
         `else{${call(pc, d)}}}else{rt.vhTarget(t,${cell},${args[0]},${K(link.appendix)});${code}}`;
     }
   }
   const push = target.ret === "V" ? "" : `s${base}=t.ret;`;
   return `f.pc=${pc};${select}` +
     `if(tm.jit!==null&&tm.cls.state===${INITIALIZED}&&(cf=t.enter(tm,${callArgs[0] ?? "null"}))!==null){` +
-    `r=tm.jit(t,cf${callArgs.map((x) => "," + x).join("")});if(r!==0){t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}` +
+    `r=tm.jit(t,cf${callArgs.map((x) => "," + x).join("")});if(r!==0){if(r===2)break U;t.unpool(cf);${exit(pc, base, EXIT_SUSPEND)}}` +
     `${push}}else{${call(pc, d)}}`;
 }
 

@@ -204,6 +204,8 @@ export const intrinsics: Natives = {
     const at = Number(address);
     t.vm.mem.u8.fill(0, at, at + Math.ceil(Number(size) / 8) * 8);
   },
+  // as bytecode, each append of a StringBuilder compares BigInts
+  "java/lang/AbstractStringBuilder.needsNewBuffer([BBIB)Z": (_t, [value, coder, n, newCoder]) => coder !== newCoder || n < 0 || n * (1 << newCoder) > value.a.length,
   // as bytecode, they go through the BigInt of the value's bits
   "java/lang/Math.abs(D)D": (_t, [v]) => Math.abs(v),
   "java/lang/Math.abs(F)F": (_t, [v]) => Math.abs(v),
