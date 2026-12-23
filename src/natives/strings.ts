@@ -1,12 +1,12 @@
-// StringBuilder.append(String) and toString as natives: they are the hottest
-// JDK calls in code built with -XDstringConcat=inline, and HotSpot's JIT
-// collapses them. They follow AbstractStringBuilder.append,
-// ensureCapacityNewCoder, newCapacity and String.<init>(AbstractStringBuilder,
-// Void) of the pinned JDK, so buffer growth and string coders match.
+// StringBuilder appends and toString, String.substring and split by one char
+// as natives: they are among the hottest JDK calls, and HotSpot's JIT collapses
+// them. They follow AbstractStringBuilder.append, newCapacity, String.<init>
+// (AbstractStringBuilder, Void), substring and split of the pinned JDK, so
+// buffer growth, string coders and shared instances match.
 // The jimage string reader is here too.
 
 import { JArray, MAX_HEAP, newArrayData } from "../runtime.ts";
-import type { FieldKey, JClass, JMethod, JObject } from "../runtime.ts";
+import type { FieldKey, JClass, JMethod, JObject, NativeFn } from "../runtime.ts";
 import { PendingThrow } from "../thread.ts";
 import type { JThread } from "../thread.ts";
 import type { JVM } from "../jvm.ts";
@@ -59,6 +59,32 @@ function inflate(src: Int8Array, srcLen: number, dst: Int8Array, dstChar: number
   }
 }
 
+// Room in self for len more chars of coder add: AbstractStringBuilder's
+// ensureCapacitySameCoder and ensureCapacityNewCoder. Returns the value bytes.
+function reserve(self: JObject, add: number, len: number): Int8Array {
+  const coder = self[sbCoder] as number;
+  let value = (self[sbValue] as JArray).a as Int8Array;
+  const newCoder = coder | add;
+  const min = ((self[sbCount] as number) + len) | 0;
+  const old = value.length >> coder;
+  if (newCoder === coder && min - old <= 0) return value;
+  const cap = min - old > 0 ? newCapacity(value.length, newCoder, min) : old;
+  if (coder === newCoder) {
+    if (cap > old) {
+      const grown = newBytes(cap << newCoder);
+      grown.set(value);
+      value = grown;
+    }
+  } else {
+    const buf = newBytes(cap << 1);
+    inflate(value, self[sbCount] as number, buf, 0);
+    value = buf;
+  }
+  self[sbValue] = new JArray((self[sbValue] as JArray).cls, value);
+  self[sbCoder] = newCoder;
+  return value;
+}
+
 function appendString(t: JThread, args: any[]): JObject {
   const self: JObject = args[0], str: JObject | null = args[1];
   const vm = t.vm;
@@ -67,32 +93,123 @@ function appendString(t: JThread, args: any[]): JObject {
   const sBytes = (s[strValue] as JArray).a as Int8Array;
   const sCoder = s[strCoder] as number;
   const len = sBytes.length >> sCoder;
-  const coder = self[sbCoder] as number;
-  const count = self[sbCount] as number;
-  let value = (self[sbValue] as JArray).a as Int8Array;
-  const newCoder = coder | sCoder;
-  const min = (count + len) | 0;
-  const old = value.length >> coder;
-  if (newCoder !== coder || min - old > 0) {
-    const cap = min - old > 0 ? newCapacity(value.length, newCoder, min) : old;
-    if (coder === newCoder) {
-      if (cap > old) {
-        const grown = newBytes(cap << newCoder);
-        grown.set(value);
-        value = grown;
-      }
-    } else {
-      const buf = newBytes(cap << 1);
-      inflate(value, count, buf, 0);
-      value = buf;
-    }
-    self[sbValue] = new JArray((self[sbValue] as JArray).cls, value);
-    self[sbCoder] = newCoder;
-  }
-  if (sCoder === newCoder) value.set(sBytes, count << newCoder);
+  const value = reserve(self, sCoder, len);
+  const count = self[sbCount] as number, coder = self[sbCoder] as number;
+  if (sCoder === coder) value.set(sBytes, count << coder);
   else inflate(sBytes, len, value, count);
-  self[sbCount] = min;
+  self[sbCount] = (count + len) | 0;
   return self;
+}
+
+function appendChar(t: JThread, args: any[]): JObject {
+  const self: JObject = args[0], c: number = args[1];
+  slots(t.vm);
+  const value = reserve(self, c > 0xff ? 1 : 0, 1);
+  const count = self[sbCount] as number;
+  if (self[sbCoder] === 0) value[count] = c;
+  else {
+    value[count * 2] = c;
+    value[count * 2 + 1] = c >> 8;
+  }
+  self[sbCount] = count + 1;
+  return self;
+}
+
+// append(int) and append(long)
+function appendInteger(t: JThread, args: any[]): JObject {
+  const self: JObject = args[0];
+  slots(t.vm);
+  const text = String(args[1] as number | bigint);
+  const value = reserve(self, 0, text.length);
+  const count = self[sbCount] as number;
+  if (self[sbCoder] === 0) for (let i = 0; i < text.length; i++) value[count + i] = text.charCodeAt(i);
+  else for (let i = 0, j = count * 2; i < text.length; i++, j += 2) {
+    value[j] = text.charCodeAt(i);
+    value[j + 1] = 0;
+  }
+  self[sbCount] = count + text.length;
+  return self;
+}
+
+// The String of chars [from, to) of bytes, as StringLatin1.newString and
+// StringUTF16.newString build it: "" for none, Latin-1 when the chars fit.
+function slice(vm: JVM, bytes: Int8Array, coder: number, from: number, to: number): JObject {
+  const n = to - from;
+  if (n === 0) return vm.intern("");
+  let value: Int8Array | null = null;
+  if (coder === 1) {
+    let i = from;
+    while (i < to && bytes[i * 2 + 1] === 0) i++;
+    if (i === to) {
+      value = newBytes(n);
+      for (let j = 0; j < n; j++) value[j] = bytes[(from + j) * 2];
+      coder = 0;
+    }
+  }
+  if (value === null) {
+    const start = from << coder, size = n << coder;
+    value = newBytes(size);
+    if (size > 64) value.set(bytes.subarray(start, start + size));
+    else for (let j = 0; j < size; j++) value[j] = bytes[start + j];
+  }
+  const s = vm.newObject(strClass);
+  fill(vm, s, value, coder);
+  return s;
+}
+
+const SUBSTRING = `${STR}.substring(II)L${STR};`;
+
+function substring(t: JThread, args: any[]) {
+  const self: JObject = args[0], begin: number = args[1], end: number = args[2];
+  slots(t.vm);
+  const bytes = (self[strValue] as JArray).a as Int8Array, coder = self[strCoder] as number;
+  const length = bytes.length >> coder;
+  // the Java method throws
+  if (begin < 0 || end > length || begin > end) return bytecode(t, SUBSTRING, args);
+  return begin === 0 && end === length ? self : slice(t.vm, bytes, coder, begin, end);
+}
+
+// String.split(char, int, boolean), split by a single literal char
+function splitChar(t: JThread, args: any[]): JArray {
+  const self: JObject = args[0], ch: number = args[1], limit: number = args[2], withDelimiters: number = args[3];
+  const vm = t.vm;
+  slots(vm);
+  const bytes = (self[strValue] as JArray).a as Int8Array, coder = self[strCoder] as number;
+  const length = bytes.length >> coder;
+  const units = coder === 0 ? null : new Uint16Array(bytes.buffer, bytes.byteOffset, length);
+  // indexOf(ch, off): a Latin-1 string holds no char above 0xff
+  const find = (off: number) => units !== null ? scan(units, ch, off, length) : ch > 0xff ? -1 : scan(bytes, (ch << 24) >> 24, off, length);
+  const parts: JObject[] = [];
+  let delimiter: JObject | null = null;
+  if (withDelimiters) {
+    const value = newBytes(ch > 0xff ? 2 : 1);
+    value[0] = ch;
+    if (ch > 0xff) value[1] = ch >> 8;
+    delimiter = vm.newObject(strClass);
+    fill(vm, delimiter, value, ch > 0xff ? 1 : 0);
+  }
+  let matches = 0, off = 0;
+  for (let next; (next = find(off)) >= 0; ) {
+    if (limit > 0 && matches >= limit - 1) {
+      // substring returns the string itself for its whole range
+      parts.push(off === 0 ? self : slice(vm, bytes, coder, off, length));
+      off = length;
+      matches++;
+      break;
+    }
+    parts.push(slice(vm, bytes, coder, off, next));
+    if (delimiter !== null) parts.push(delimiter);
+    off = next + 1;
+    matches++;
+  }
+  if (off === 0) parts.push(self);
+  else {
+    if (limit <= 0 || matches < limit) parts.push(slice(vm, bytes, coder, off, length));
+    if (limit === 0) while (parts.length > 0 && (parts[parts.length - 1][strValue] as JArray).a.length === 0) parts.pop();
+  }
+  const out = newArrayData("L", parts.length) as JObject[];
+  for (let i = 0; i < out.length; i++) out[i] = parts[i];
+  return new JArray(vm.arrayOf(strClass), out);
 }
 
 // String.<init>(AbstractStringBuilder, Void), the body of StringBuilder.toString
@@ -475,6 +592,11 @@ function changeCase(t: JThread, key: string, args: any[], map: Int16Array) {
   return s;
 }
 
+// append(type) of StringBuilder and of the class it inherits it from
+function appends(type: string, fn: NativeFn): Natives {
+  return { [`${ASB}.append(${type})L${ASB};`]: fn, [`java/lang/StringBuilder.append(${type})Ljava/lang/StringBuilder;`]: fn };
+}
+
 const DECODE = "java/lang/String.decodeUTF8_UTF16([BII[BIZ)I", ENCODE = "java/lang/String.encodeUTF8_UTF16([BZ)[B";
 const TO_LOWER = "java/lang/StringLatin1.toLowerCase(Ljava/lang/String;[BLjava/util/Locale;)Ljava/lang/String;";
 const TO_UPPER = "java/lang/StringLatin1.toUpperCase(Ljava/lang/String;[BLjava/util/Locale;)Ljava/lang/String;";
@@ -508,7 +630,11 @@ export const intrinsics: Natives = {
   "java/lang/StringUTF16.compress([BI[BII)I": (_t, [src, sp, dst, dp, n]) => compress(unitsOf(src), sp, bytesOf(dst), dp, n),
   "java/lang/StringUTF16.toBytes([CII)[B": charsToBytes,
   "jdk/internal/jimage/ImageStringsReader.stringFromByteBuffer(Ljava/nio/ByteBuffer;I)Ljava/lang/String;": imageString,
-  [`${ASB}.append(Ljava/lang/String;)L${ASB};`]: appendString,
-  "java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;": appendString,
+  ...appends("Ljava/lang/String;", appendString),
+  ...appends("C", appendChar),
+  ...appends("I", appendInteger),
+  ...appends("J", appendInteger),
+  [SUBSTRING]: substring,
+  [`${STR}.split(CIZ)[L${STR};`]: splitChar,
   "java/lang/String.<init>(Ljava/lang/AbstractStringBuilder;Ljava/lang/Void;)V": stringFromBuilder,
 };
