@@ -15,6 +15,8 @@ const WARM_ORDER = "#warm-order";
 const PROFILE_ORDER = "#profile-order";
 const CODE_ORDER = "#code-order";
 const KEEP_SNAPSHOTS = 4, KEEP_WARM_SNAPSHOTS = 2, KEEP_PROFILES = 16, KEEP_CODE = 4;
+// saved code is several megabytes, and /files/ shares the origin's quota with it
+const MIN_FREE_FOR_CODE = 200 * 1024 * 1024;
 
 function request<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -187,6 +189,11 @@ export async function loadCode(key: string): Promise<unknown> {
   return image;
 }
 
+async function hasRoomForCode(): Promise<boolean> {
+  const { quota = Infinity, usage = 0 } = (await navigator.storage?.estimate()) ?? {};
+  return quota - usage >= MIN_FREE_FOR_CODE;
+}
+
 export function saveCode(key: string, image: CodeImage) {
-  useValue(`code:${key}`, CODE_ORDER, KEEP_CODE, image).catch(() => {});
+  hasRoomForCode().then((room) => (room ? useValue(`code:${key}`, CODE_ORDER, KEEP_CODE, image) : undefined)).catch(() => {});
 }

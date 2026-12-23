@@ -69,6 +69,7 @@ export class CodeStore {
   // generated methods the stored image lacks, and the number it has
   private readonly added = new Set<string>();
   private stored = 0;
+  private damaged = false;
 
   constructor(vm: JVM, cache: CodeCache, key: string, saved: unknown) {
     this.vm = vm;
@@ -153,6 +154,12 @@ export class CodeStore {
     return { src: r.src, consts };
   }
 
+  // m's saved code turned out to be damaged
+  drop(m: JMethod) {
+    this.methods.delete(`${this.loaderNumber(m.cls.loader)}:${m.cls.name}.${m.key}`);
+    this.damaged = true;
+  }
+
   // Takes code just generated for m, before it runs: its inline caches are empty.
   keep(m: JMethod, code: SavedJit) {
     if (this.off || !this.isJdk(m.cls)) return;
@@ -199,7 +206,8 @@ export class CodeStore {
     throw UNAVAILABLE;
   }
 
-  // Never loads, initializes or resolves a class, so no Java code runs.
+  // May create array classes and mirrors, but reads no class file and initializes
+  // nothing, so no Java code runs.
   private link(c: Constant): unknown {
     if ("class" in c) {
       const loader = this.loaders[c.loader];
@@ -224,7 +232,7 @@ export class CodeStore {
 
   // saved code is only a cache: failing to keep it never fails the run
   save() {
-    if (this.off || this.added.size < Math.max(MIN_NEW, this.stored / 20)) return;
+    if (this.off || (!this.damaged && this.added.size < Math.max(MIN_NEW, this.stored / 20))) return;
     const methods = [...this.methods.values()].slice(-MAX_METHODS);
     try {
       this.cache.save(this.key, { key: this.key, methods });
@@ -232,6 +240,7 @@ export class CodeStore {
       return;
     }
     this.added.clear();
+    this.damaged = false;
     this.stored = methods.length;
   }
 }

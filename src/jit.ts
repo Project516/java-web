@@ -127,6 +127,18 @@ function inlinable(callee: JMethod): boolean {
   return true;
 }
 
+const build = ({ src, consts }: SavedJit) => new Function("rt", "K", src)(runtime, consts) as Compiled;
+
+// The function of saved code, or null when the code is damaged.
+function buildSaved(code: SavedJit): Compiled | null {
+  try {
+    const jit: unknown = build(code);
+    return typeof jit === "function" ? jit as Compiled : null;
+  } catch {
+    return null;
+  }
+}
+
 function compile(t: JThread, m: JMethod) {
   if (disabled || m.noJit || !m.code || m.name === "<clinit>" || m.code.code.length > MAX_CODE) return;
   const vm = t.vm;
@@ -134,7 +146,7 @@ function compile(t: JThread, m: JMethod) {
   try {
     // saved code does not say what it inlined
     let code = vm.keepJit || inlining ? undefined : vm.jitCode.get(m);
-    let generated = false;
+    let generated = false, jit: Compiled | null = null;
     if (code) vm.jitCode.delete(m);
     else {
       // code generated for stats or without inlining is for this process only
@@ -144,14 +156,18 @@ function compile(t: JThread, m: JMethod) {
         m.hot = RETRY_HOT;
         return;
       }
-      generated = reusable && !saved;
-      code = saved ?? generate(t, m);
+      if (saved) {
+        jit = buildSaved(saved);
+        if (jit === null) vm.codes!.drop(m);
+      }
+      generated = reusable && jit === null;
+      code = jit === null ? generate(t, m) : saved!;
       if (vm.keepJit && reusable) vm.jitCode.set(m, code);
     }
     const { src, consts } = code;
     if (consts.some((v) => namesUnloadable(v, m.cls))) pin(m);
     if (dump && m.toString().includes(dump)) console.error(`// ${m}\n${src}`);
-    m.jit = new Function("rt", "K", src)(runtime, consts) as Compiled;
+    m.jit = jit ?? build(code);
     if (generated) vm.codes?.keep(m, code);
     vm.profile?.note(m);
     for (const c of inlining ?? []) {

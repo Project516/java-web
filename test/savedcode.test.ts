@@ -93,19 +93,25 @@ test("a damaged store or one with another key gives a normal run", async () => {
   const expected = java(dir);
   await run(dir);
   const [file] = stores(dir);
-  const { methods } = read(file);
+  const { key, methods } = read(file);
   const damaged = [
     Buffer.from("not gzip"),
     readFileSync(file).subarray(0, 100),
     gzipSync("{"),
     gzipSync(JSON.stringify({ key: "another", methods })),
-    gzipSync(JSON.stringify({ key: read(file).key, methods: [null, { name: 1 }] })),
+    gzipSync(JSON.stringify({ key, methods: [null, { name: 1 }] })),
   ];
   for (const data of damaged) {
     writeFileSync(file, data);
     const result = await run(dir);
     assert.equal(result.out, expected);
     assert.deepEqual(result.linked, []);
+  }
+  // code that does not parse, or makes no function, is generated again and saved
+  for (const src of ["(", ""]) {
+    writeFileSync(file, gzipSync(JSON.stringify({ key, methods: methods.map((m) => ({ ...m, src })) })));
+    assert.equal((await run(dir)).out, expected);
+    assert.ok((read(file).methods as { src?: string }[]).some((m) => m.src !== src));
   }
 });
 
