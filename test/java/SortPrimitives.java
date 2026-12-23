@@ -25,7 +25,8 @@ public class SortPrimitives {
             case 4 -> Float.POSITIVE_INFINITY;
             case 5 -> Float.NEGATIVE_INFINITY;
             case 6 -> Float.MIN_VALUE * (x % 3);
-            default -> Float.intBitsToFloat((int) x);
+            // quiet NaNs only: signaling ones do not survive in a float here
+            default -> Float.intBitsToFloat((int) x | ((x & 0x7f800000) == 0x7f800000 ? 0x400000 : 0));
         };
     }
 
