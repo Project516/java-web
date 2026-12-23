@@ -218,6 +218,9 @@ IndexedDB (the 4 most recently used). Later runs with the same class path and
 `cheerpjInit` options start from it instead of booting, in this page and in
 later visits.
 
+It also keeps the names of the methods each program's run compiled (16
+programs), so that the next run compiles them sooner.
+
 With `warmSnapshot: true`, `cheerpjRunLibrary` also saves its VM after a call
 returns once its calls have loaded at least 200 classes since boot (one javac
 compile loads over a thousand) and no library handles are live. Later library

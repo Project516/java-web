@@ -79,6 +79,10 @@ reads all of them. The snapshots, about 1 MB each, are kept in
 most recently used. Set `JAVA_WEB_SNAPSHOT_DIR` to keep them elsewhere, or to
 an empty value to turn them off.
 
+The same directory keeps, for each main class or jar and class path, the names
+of the methods a run compiled (the 32 most recently saved). The next run
+compiles them sooner. It holds no code, so changed classes are safe.
+
 Set `warmSnapshot: true` in `startLibrary` options to save the VM after a call
 returns once its calls have loaded at least 200 classes since boot (one javac
 compile loads over a thousand) and no library handles are live. A later library
