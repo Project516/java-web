@@ -470,7 +470,7 @@ export function dumpVM(vm: JVM, main: JThread, key: string, library = false): Sn
       const key = f.m ? `${f.m.cls.name}.${f.m.key}` : "vm";
       if (key === REF_WAIT) return { $: "native", m: e.enc(f.m, p) };
       if (key === WAIT0) {
-        const o = (t.frames[i - 1] as Frame).locals[0] as JObject;
+        const o = (t.stack[i - 1] as Frame).locals[0] as JObject;
         const w = monitorOf(o)?.waiters?.find((x) => x.t === t);
         if (!w) throw new Error(`snapshot: ${p} in wait0 is not a waiter`);
         return { $: "rewait", m: e.enc(f.m, p), o: e.enc(o, p), n: w.count };
@@ -598,7 +598,7 @@ export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
     for (const f of mainRec.frames as any[]) {
       if (f.$ === "library") {
         const gen = vm.library.loop(main);
-        main.frames.push(new NativeFrame(gen, null, "V", false));
+        main.push(new NativeFrame(gen, null, "V", false));
       } else throw new Error(`snapshot: unsupported main frame ${f.$}`);
     }
   }
@@ -620,17 +620,17 @@ export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
         fr.sp = f.sp;
         fr.lock = d.dec(f.k);
         fr.needLock = f.nl;
-        t.frames.push(fr);
+        t.push(fr);
       } else if (f.$ === "body") {
         const gen = vm.threadBody(t, t.obj!, true);
         gen.next();
-        t.frames.push(new NativeFrame(gen, null, "V", false));
+        t.push(new NativeFrame(gen, null, "V", false));
       } else if (f.$ === "native") {
         const m = d.dec(f.m) as JMethod;
-        t.frames.push(new NativeFrame(vm.bindNative(m)(t, []) as NativeGen, m, m.ret, false));
+        t.push(new NativeFrame(vm.bindNative(m)(t, []) as NativeGen, m, m.ret, false));
       } else {
         const m = d.dec(f.m) as JMethod;
-        t.frames.push(new NativeFrame(rewait(t, d.dec(f.o), f.n), m, "V", false));
+        t.push(new NativeFrame(rewait(t, d.dec(f.o), f.n), m, "V", false));
       }
     }
   });

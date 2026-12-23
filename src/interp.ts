@@ -17,11 +17,11 @@ const MAX_FRAMES = 6000;
 // Over the limit, a StackOverflowError is thrown with some headroom so it can
 // be constructed and handled; the limit drops back once the stack unwinds.
 function checkStack(t: JThread) {
-  if (t.frames.length < t.stackLimit) return;
+  if (t.depth < t.stackLimit) return;
   // Overflows inside handlers of overflows have no headroom left to build an
   // error with its constructor, so a bare one is thrown.
   if (t.stackLimit >= 2 * MAX_FRAMES) throw new JavaThrow(t.vm.newObject(t.vm.loadBootOrFail("java/lang/StackOverflowError")));
-  t.stackLimit = t.frames.length + 1500;
+  t.stackLimit = t.depth + 1500;
   throw new PendingThrow("java/lang/StackOverflowError");
 }
 const INT_MIN = -2147483648;
@@ -78,7 +78,7 @@ function findHandlerAt(t: JThread, f: Frame, pc: number, exc: JObject): number {
   f.pc = pc;
   const h = findHandler(t.vm, f, exc);
   f.pc = save;
-  if (h >= 0 && t.frames.length < MAX_FRAMES - 500) t.stackLimit = MAX_FRAMES;
+  if (h >= 0 && t.depth < MAX_FRAMES - 500) t.stackLimit = MAX_FRAMES;
   return h;
 }
 
@@ -602,7 +602,7 @@ export function invoke(t: JThread, f: Frame, m: JMethod): boolean {
     for (let i = 0; i < n; i++) locals[i] = stack[base + i];
     f.sp = base;
     if (m.isSynchronized) lockFrame(t, callee, m.isStatic ? t.vm.mirror(m.cls) : locals[0]);
-    t.frames.push(callee);
+    t.push(callee);
     return false;
   }
   const args: any[] = [];
@@ -645,7 +645,7 @@ function lockFrame(t: JThread, f: Frame, o: JObject) {
 }
 
 function popFrame(t: JThread, f: Frame) {
-  t.frames.pop();
+  t.pop();
   if (f.lock) t.vm.monitorExit(t, f.lock);
 }
 
@@ -675,7 +675,7 @@ export function deliver(t: JThread, v: any, ret: string, reexec: boolean) {
 // Unwinds to the nearest handler for exc.
 export function raise(t: JThread, exc: JObject) {
   if (t.vm.debugger !== null && t.vm.debugger.thrown(t, exc)) return;
-  while (t.frames.length > 0) {
+  while (t.depth > 0) {
     const f = t.top;
     if (f instanceof NativeFrame) {
       f.thrown = exc;
@@ -687,7 +687,7 @@ export function raise(t: JThread, exc: JObject) {
       return;
     }
     if (h >= 0) {
-      if (t.frames.length < MAX_FRAMES - 500) t.stackLimit = MAX_FRAMES;
+      if (t.depth < MAX_FRAMES - 500) t.stackLimit = MAX_FRAMES;
       t.excReported = null;
       f.sp = 0;
       f.stack[f.sp++] = exc;
@@ -743,7 +743,7 @@ function* resolveHandler(t: JThread, f: Frame, exc: JObject, start: number): Nat
         continue;
       }
     }
-    if (t.frames.length < MAX_FRAMES - 500) t.stackLimit = MAX_FRAMES;
+    if (t.depth < MAX_FRAMES - 500) t.stackLimit = MAX_FRAMES;
     t.excReported = null;
     f.sp = 1;
     f.stack[0] = exc;
@@ -751,9 +751,9 @@ function* resolveHandler(t: JThread, f: Frame, exc: JObject, start: number): Nat
     return;
   }
   // Unwind the throwing frame while keeping this native frame on top.
-  const resolver = t.frames.pop()!;
+  const resolver = t.pop()!;
   popFrame(t, f);
-  t.frames.push(resolver);
+  t.push(resolver);
   throw new JavaThrow(exc);
 }
 
@@ -769,7 +769,7 @@ export function handleError(t: JThread, e: unknown) {
 // spills), INTERPRET when the run loop must make the call, or THROWN with the
 // exception in t.thrown.
 function callNested(t: JThread, m: JMethod, args: any[]): any {
-  if (m.isSynchronized || t.frames.length - t.base >= MAX_DIRECT || t.frames.length >= t.stackLimit) return INTERPRET;
+  if (m.isSynchronized || t.depth - t.base >= MAX_DIRECT || t.depth >= t.stackLimit) return INTERPRET;
   if (m.jit === null && !m.noJit) compileIfHot(t, m);
   const f = new Frame(m);
   const locals = f.locals;
@@ -780,10 +780,10 @@ function callNested(t: JThread, m: JMethod, args: any[]): any {
     slot += isWide(p) ? 2 : 1;
   }
   f.direct = true;
-  t.frames.push(f);
-  const depth = t.frames.length;
+  t.push(f);
+  const depth = t.depth;
   for (;;) {
-    if (t.frames.length < depth) return t.ret;
+    if (t.depth < depth) return t.ret;
     const top = t.top;
     if (!f.direct || t.slice <= 0 || t.state !== RUNNABLE || top instanceof NativeFrame || top.needLock) {
       f.direct = false;
@@ -792,15 +792,15 @@ function callNested(t: JThread, m: JMethod, args: any[]): any {
     const jit = top.m.jit;
     if (jit === null) t.slice = interpret(t, top, t.slice);
     else {
-      const n = t.frames.length;
+      const n = t.depth;
       try {
         if (jit(t, top) === UNWIND) return THROWN;
       } catch (e) {
-        if (t.frames.length < depth) throw e;
+        if (t.depth < depth) throw e;
         handleError(t, e);
       }
       // a call that returned is cheap; one left part done used up its own budget
-      t.slice -= t.frames[n - 1] === top ? 4000 : 1;
+      t.slice -= t.depth >= n && t.stack[n - 1] === top ? 4000 : 1;
     }
   }
 }
@@ -820,12 +820,12 @@ function stepNative(t: JThread, f: NativeFrame): boolean {
       r = f.gen.next(v);
     }
   } catch (e) {
-    t.frames.pop();
+    t.pop();
     handleError(t, f.m ? fromNative(e, f.m) : e);
     return false;
   }
   if (r.done) {
-    t.frames.pop();
+    t.pop();
     deliver(t, r.value, f.ret, f.reexec);
     return false;
   }
@@ -833,7 +833,7 @@ function stepNative(t: JThread, f: NativeFrame): boolean {
   if (req.kind === "invoke") {
     const m: JMethod = req.m;
     const args: any[] = req.args;
-    if (req.tail) t.frames.pop();
+    if (req.tail) t.pop();
     try {
       if (m.code) {
         checkStack(t);
@@ -846,7 +846,7 @@ function stepNative(t: JThread, f: NativeFrame): boolean {
           slot += isWide(m.params[i]) ? 2 : 1;
         }
         if (m.isSynchronized) lockFrame(t, callee, m.isStatic ? t.vm.mirror(m.cls) : args[0]);
-        t.frames.push(callee);
+        t.push(callee);
       } else {
         callNative(t, m, args);
       }
@@ -880,7 +880,7 @@ if (entryStats) process.on("exit", () => {
 
 // Counts an entry into compiled code by the caller that made it.
 function countEntry(t: JThread, f: Frame) {
-  const c = t.frames[t.frames.length - 2];
+  const c = t.stack[t.depth - 2];
   const caller = c instanceof Frame
     ? `${c.m} @${c.pc} op=${c.code[c.pc]?.toString(16)} ${c.m.jit ? "jit" : c.m.noJit ? "nojit" : "interp"}`
     : "native";
@@ -913,7 +913,7 @@ export function runThread(t: JThread, budget: number): number {
       budget--;
     } else if (jit !== null) {
       if (entryStats) countEntry(t, f);
-      t.base = t.frames.length;
+      t.base = t.depth;
       t.slice = budget;
       try {
         jit(t, f);
@@ -923,7 +923,7 @@ export function runThread(t: JThread, budget: number): number {
       budget = t.slice - 4000;
     } else budget = interpret(t, f, budget);
   }
-  if (t.frames.length === 0 && t.state !== TERMINATED) terminate(t);
+  if (t.depth === 0 && t.state !== TERMINATED) terminate(t);
   return budget;
 }
 

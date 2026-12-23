@@ -977,8 +977,7 @@ export class JVM {
   }
 
   dumpStack(t: JThread) {
-    for (let i = t.frames.length - 1; i >= 0; i--) {
-      const f = t.frames[i];
+    for (const f of t.frames.reverse()) {
       if (f instanceof Frame) console.error(`    at ${f.m} pc=${f.pc} line=${f.m.lineAt(f.pc)}`);
       else console.error(`    at <native ${f.m ?? "vm"}>`);
     }
@@ -1192,7 +1191,7 @@ export class JVM {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     for (const t of this.threads) {
-      t.frames = [];
+      t.truncate(0);
       t.state = TERMINATED;
     }
     this.exitResolve(code);

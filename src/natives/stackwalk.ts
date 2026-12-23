@@ -50,7 +50,7 @@ function isWalkerImpl(m: JMethod): boolean {
 }
 
 // The frames a walk visits, from the top, read as it asks for them.
-function* walked(t: JThread, frames: AnyFrame[], skip: number, hidden: boolean): Generator<Frame> {
+function* walked(t: JThread, frames: AnyFrame[] | null, skip: number, hidden: boolean): Generator<Frame> {
   let below = false;
   for (const f of javaFrames(t, frames)) {
     below ||= !isWalkerImpl(f.m);
@@ -89,7 +89,7 @@ export const natives: Natives = {
   "java/lang/StackStreamFactory$AbstractStackWalker.callStackWalk(IILjdk/internal/vm/ContinuationScope;Ljdk/internal/vm/Continuation;II[Ljava/lang/Object;)Ljava/lang/Object;":
     function* (t, [self, mode, skip, , cont, bufSize, start, frames]): NativeGen {
       // a continuation is walked while it is not mounted, as Continuation.getStackTrace does
-      const lazy = walked(t, cont ? frozenFrames(cont) ?? [] : t.frames, skip, (mode & SHOW_HIDDEN_FRAMES) !== 0);
+      const lazy = walked(t, cont ? frozenFrames(cont) ?? [] : null, skip, (mode & SHOW_HIDDEN_FRAMES) !== 0);
       const anchor = nextAnchor++;
       // a virtual thread that unmounts during the walk takes its frames along, so they are read now
       const w: Walk = t.mounted === null ? lazy : [...lazy].values();
@@ -132,7 +132,7 @@ function stackOf(t: JThread, thread: JObject): JObject | null {
   const target = own ?? [...t.vm.threads].find((c) => c.mounted === thread);
   if (!target) return null;
   const ste = t.vm.loadBoot("java/lang/StackTraceElement")!;
-  const items = [...javaFrames(target, target.frames, own !== undefined)].filter((f) => !isHidden(f.m)).map(({ m, pc }) => {
+  const items = [...javaFrames(target, null, own !== undefined)].filter((f) => !isHidden(f.m)).map(({ m, pc }) => {
     const e = t.vm.newObject(ste);
     fillElement(t, e, m.cls, m.name, pc, m);
     return e;

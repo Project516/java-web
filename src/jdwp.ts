@@ -1110,8 +1110,8 @@ class Agent implements DebugEvents {
     s.skipFrame = null;
     if (skip) return false;
     if (s.depth === STEP_INTO && s.size === STEP_MIN) return this.completed(t, s);
-    if (s.frame && t.frames[s.len - 1] !== s.frame) return this.completed(t, s);
-    if (t.frames.length > s.len) {
+    if (s.frame && (t.depth < s.len || t.stack[s.len - 1] !== s.frame)) return this.completed(t, s);
+    if (t.depth > s.len) {
       return s.depth === STEP_INTO && !this.filtered(s.req, classOf(f.m)) && hasLines(f.m) && this.completed(t, s);
     }
     if (s.depth === STEP_OUT) return false;
