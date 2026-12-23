@@ -84,6 +84,11 @@ export class JImage {
     this.index = new ImageIndex(index);
   }
 
+  // the size in bytes of a resource, or -1 when the image has none of that name
+  size(module: string, name: string): number {
+    return this.index.find(`/${module}/${name}`)?.[7] ?? -1;
+  }
+
   read(module: string, name: string): Uint8Array | null {
     const full = `/${module}/${name}`;
     const attrs = this.index.find(full);

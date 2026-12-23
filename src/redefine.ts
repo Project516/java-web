@@ -82,6 +82,8 @@ export function checkRedefinition(vm: JVM, c: JClass, bytes: Uint8Array): ClassF
 // Gives c the class file cf (from bytes), which checkRedefinition passed. loaded are the loaded classes.
 export function redefineClass(vm: JVM, c: JClass, cf: ClassFile, bytes: Uint8Array, loaded: Iterable<JClass>) {
   const old = c.cf!;
+  // saved code may have inlined what changes here
+  vm.codes = null;
   // a view reads these through c
   const mirror = vm.mirror(c);
   c.allSupers();

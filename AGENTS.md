@@ -117,6 +117,8 @@ Most code changes need no doc change. Agents can read the code.
   networking under Node, and the browser's HTTP proxy over `fetch`.
 - `src/snapshot.ts`: boot and warm snapshots. `src/library.ts`,
   `src/bridge.ts`: library mode and its JS proxies.
+- `src/profile.ts`, `src/savedcode.ts`: which methods a run compiled, and the
+  code it generated for the JDK's, kept for the next run of the program.
 - `src/jdwp.ts`, `src/debug.ts`, `src/redefine.ts`, `src/agents.ts`: the
   debugger agent, class redefinition and `-javaagent`.
 - `src/node.ts`: the Node entry and `java-web` command. `src/browser/`: the

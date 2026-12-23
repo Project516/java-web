@@ -79,6 +79,12 @@ export function noteBackedge(t: JThread, m: JMethod) {
 
 export interface SavedJit { src: string; consts: any[] }
 
+// a method with saved code (src/savedcode.ts) compiles after 50 calls: on its
+// second, a short program would compile many it hardly runs
+export const SAVED_HOT = THRESHOLD - 50;
+// calls before a method tries its saved code again, for the classes it names to be ready
+const RETRY_HOT = THRESHOLD - 60;
+
 // Gives m the code saved with a warm snapshot, compiled on its first call.
 export function restoreJit(vm: JVM, m: JMethod, code: SavedJit) {
   if (disabled || noInline || stats) return;
@@ -121,6 +127,18 @@ function inlinable(callee: JMethod): boolean {
   return true;
 }
 
+const build = ({ src, consts }: SavedJit) => new Function("rt", "K", src)(runtime, consts) as Compiled;
+
+// The function of saved code, or null when the code is damaged.
+function buildSaved(code: SavedJit): Compiled | null {
+  try {
+    const jit: unknown = build(code);
+    return typeof jit === "function" ? jit as Compiled : null;
+  } catch {
+    return null;
+  }
+}
+
 function compile(t: JThread, m: JMethod) {
   if (disabled || m.noJit || !m.code || m.name === "<clinit>" || m.code.code.length > MAX_CODE) return;
   const vm = t.vm;
@@ -128,15 +146,29 @@ function compile(t: JThread, m: JMethod) {
   try {
     // saved code does not say what it inlined
     let code = vm.keepJit || inlining ? undefined : vm.jitCode.get(m);
+    let generated = false, jit: Compiled | null = null;
     if (code) vm.jitCode.delete(m);
     else {
-      code = generate(t, m);
-      if (vm.keepJit && !stats && !noInline) vm.jitCode.set(m, code);
+      // code generated for stats or without inlining is for this process only
+      const reusable = !stats && !noInline;
+      const saved = reusable && !inlining ? vm.codes?.take(m) : undefined;
+      if (saved === null) {
+        m.hot = RETRY_HOT;
+        return;
+      }
+      if (saved) {
+        jit = buildSaved(saved);
+        if (jit === null) vm.codes!.drop(m);
+      }
+      generated = reusable && jit === null;
+      code = jit === null ? generate(t, m) : saved!;
+      if (vm.keepJit && reusable) vm.jitCode.set(m, code);
     }
     const { src, consts } = code;
     if (consts.some((v) => namesUnloadable(v, m.cls))) pin(m);
     if (dump && m.toString().includes(dump)) console.error(`// ${m}\n${src}`);
-    m.jit = new Function("rt", "K", src)(runtime, consts) as Compiled;
+    m.jit = jit ?? build(code);
+    if (generated) vm.codes?.keep(m, code);
     vm.profile?.note(m);
     for (const c of inlining ?? []) {
       let callers = inlinedInto.get(c);
@@ -1712,6 +1744,8 @@ function neverRan(m: JMethod, pc: number): boolean {
 
 function regionInline(g: Gen, b: Body, op: number, pc: number, d: number, target: JMethod | undefined, known: boolean): string {
   if (!target || target.polymorphic || (op === 0xb8 && target.cls.state !== INITIALIZED)) throw NO_INLINE;
+  // as in genInvoke
+  if (op === 0xb8) g.K(target.cls);
   let callee = op === 0xb7 ? g.t.vm.specialTarget(b.m.cls, target) : target;
   let guard: JClass | null = null;
   if (op === 0xb9 || !isFixed(op, callee)) {
@@ -1997,6 +2031,9 @@ function genInvoke(
   const n = target.argSlots;
   const base = d - n;
   const args = Array.from({ length: n }, (_, i) => `s${base + i}`);
+  // A static call's code relies on the class being initialized, and inlined it
+  // may name nothing of it. As a constant, saved code waits for the class too.
+  if (op === 0xb8) K(target.cls);
   const kind = plain ? null : unsafeArrayKind(target);
   if (kind !== null) {
     const call = genInvoke(g, op, pc, next, d, target, cls, slowDepth, inline, known, true);

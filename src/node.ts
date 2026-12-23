@@ -16,6 +16,7 @@ import type { Backend, Stat } from "./fs.ts";
 import { Bridge, nativeTable } from "./bridge.ts";
 import { JVM, LM_CLASS, LM_JAR, LM_MODULE, SnapshotError } from "./jvm.ts";
 import type { SnapshotImage, WarmSnapshotImage } from "./snapshot.ts";
+import type { CodeCache } from "./savedcode.ts";
 import { hostNatives } from "./hostnatives.ts";
 import { ImageBackend, imageFd } from "./image.ts";
 import { NodeNet } from "./net-node.ts";
@@ -492,7 +493,7 @@ function defaultSnapshotDir(): string | null {
   return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "java-web", "snapshots");
 }
 
-const KEEP_SNAPSHOTS = 16, KEEP_WARM_SNAPSHOTS = 2, KEEP_MARKERS = 256, KEEP_PROFILES = 32;
+const KEEP_SNAPSHOTS = 16, KEEP_WARM_SNAPSHOTS = 2, KEEP_MARKERS = 256, KEEP_PROFILES = 32, KEEP_CODE = 4;
 
 // set by the build of dist/node.js: names its code and image
 declare const JAVA_WEB_BUILD: string;
@@ -540,6 +541,18 @@ function snapshotCache(dir: string, build: string) {
       .sort((a, b) => b.t - a.t).slice(keep);
     for (const { f } of old) fs.rmSync(f, { force: true });
   };
+  // renames a complete file into place, then prunes its kind
+  const replace = (target: string, data: string | Uint8Array, ext: string, keep: number) => {
+    const tmp = `${target}.${process.pid}.tmp`;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(tmp, data);
+      fs.renameSync(tmp, target);
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+    prune(ext, keep);
+  };
   const profileFile = (key: string) => name(key) + ".hot";
   const profiles = {
     load: (key: string): unknown => {
@@ -550,21 +563,31 @@ function snapshotCache(dir: string, build: string) {
         return null;
       }
     },
-    save: (key: string, methods: string[]) => {
-      const tmp = `${profileFile(key)}.${process.pid}.tmp`;
+    save: (key: string, methods: string[]) => replace(profileFile(key), JSON.stringify({ key, methods }), ".hot", KEEP_PROFILES),
+  };
+  const codeFile = (key: string) => name(key) + ".code";
+  // zlib is loaded here, as a run without saved code needs none
+  const codes: CodeCache = {
+    load: (key) => {
       try {
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(tmp, JSON.stringify({ key, methods }));
-        fs.renameSync(tmp, profileFile(key));
-      } finally {
-        fs.rmSync(tmp, { force: true });
+        const data = fs.readFileSync(codeFile(key));
+        const image: unknown = JSON.parse(process.getBuiltinModule("node:zlib").gunzipSync(data).toString());
+        const now = new Date();
+        fs.utimesSync(codeFile(key), now, now);
+        return image;
+      } catch {
+        return null;
       }
-      prune(".hot", KEEP_PROFILES);
+    },
+    save: (key, image) => {
+      const data = process.getBuiltinModule("node:zlib").gzipSync(JSON.stringify(image), { level: 1 });
+      replace(codeFile(key), data, ".code", KEEP_CODE);
     },
   };
   return {
     build,
     profiles,
+    codes,
     load: (key: string) => {
       try {
         const image = deserialize(fs.readFileSync(file(key)));
@@ -645,7 +668,7 @@ export function nodeVm(o: LauncherOptions): JVM {
   const build = snapDir ? buildId(vfs, packaged) : null;
   const cache = snapDir && build ? snapshotCache(snapDir, build) : null;
   const vm: JVM = new JVM({
-    ...(cache ? { snapshots: cache, profiles: cache.profiles } : {}),
+    ...(cache ? { snapshots: cache, profiles: cache.profiles, codes: cache.codes } : {}),
     ...(o.warmSnapshot && cache ? { warmSnapshot: true, warmSnapshots: {
       load: cache.loadWarm, save: cache.saveWarm, drop: cache.dropWarm,
     } } : {}),

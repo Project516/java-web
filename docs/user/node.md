@@ -81,7 +81,10 @@ an empty value to turn them off.
 
 The same directory keeps, for each main class or jar and class path, the names
 of the methods a run compiled (the 32 most recently saved). The next run
-compiles them sooner. It holds no code, so changed classes are safe.
+compiles them sooner. Names hold no code, so changed classes are safe. The
+directory also keeps the JavaScript compiled for the JDK's own methods (the 4
+most recently used), which the next run uses as it is. Code for your classes is
+never kept.
 
 Set `warmSnapshot: true` in `startLibrary` options to save the VM after a call
 returns once its calls have loaded at least 200 classes since boot (one javac
