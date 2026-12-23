@@ -225,15 +225,15 @@ interface Shown {
 // ones too. A carrier thread shows its own frames, below its virtual thread's.
 function threadFrames(t: JThread, maxDepth: number): Shown[] {
   const out: Shown[] = [];
-  let i = t.frames.length - 1;
+  let i = t.depth - 1;
   if (isCarrier(t)) {
     while (i >= 0) {
-      const f = t.frames[i--];
+      const f = t.stack[i--];
       if (f instanceof NativeFrame && f.entry?.virtual) break;
     }
   }
   for (; i >= 0 && (maxDepth < 0 || out.length < maxDepth); i--) {
-    const f = t.frames[i];
+    const f = t.stack[i]!;
     if (f instanceof NativeFrame) {
       if (f.entry) continue;
       if (f.m) out.push({ m: f.m, pc: -2, at: i });

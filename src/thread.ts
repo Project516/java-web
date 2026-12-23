@@ -20,6 +20,9 @@ export class Frame {
   direct = false;
   // index in its thread's pool of direct-call frames, or -1
   poolSlot = -1;
+  // the method a pooled frame can be entered for again as it is: it holds no
+  // values and no monitor. Its call then returns without the run loop.
+  ready: JMethod | null = null;
   constructor(m: JMethod, lazy = false) {
     const code = m.code!;
     this.m = m;
@@ -153,7 +156,10 @@ export class JThread {
   readonly vm: JVM;
   readonly id = nextId++;
   obj: JObject | null = null;
-  frames: AnyFrame[] = [];
+  // The frames are stack[0, depth). A compiled call leaves its pooled frame in
+  // its slot when it returns, so that calls only move depth.
+  stack: (AnyFrame | null)[] = [];
+  depth = 0;
   // waiting to enter a monitor
   blockedOnMonitor = false;
   // the monitor it is blocked entering, and the one it is in wait() on
@@ -176,11 +182,13 @@ export class JThread {
   daemon = false;
   parkPermit = false;
   // frame count that triggers StackOverflowError
-  stackLimit = 6000;
+  private maxDepth = 6000;
   // return value of a direct compiled call, and the frame count when the
   // run loop last entered compiled code
   ret: any = undefined;
-  base = 0;
+  private runBase = 0;
+  // enter takes a ready frame below this depth
+  private enterLimit = 0;
   // the exception of a direct compiled call that returned UNWIND
   thrown: JObject | null = null;
   // what is left of the run loop's budget while compiled code runs: its
@@ -203,15 +211,59 @@ export class JThread {
     this.vm = vm;
   }
 
-  // Frames for direct compiled calls, reused by stack depth once popped. A
-  // frame that suspends leaves the pool, so the pool never keeps the values
-  // it spilled.
+  // Frames for direct compiled calls, reused by stack depth. A frame that
+  // suspends leaves the pool, so the pool never keeps the values it spilled.
   private pool: (Frame | null)[] = [];
+
+  // A copy of the frames, bottom first.
+  get frames(): AnyFrame[] {
+    return this.stack.slice(0, this.depth) as AnyFrame[];
+  }
+
+  push(f: AnyFrame) {
+    const d = this.depth++;
+    if (d < this.stack.length) this.stack[d] = f;
+    else this.stack.push(f);
+  }
+
+  pop(): AnyFrame | undefined {
+    if (this.depth === 0) return undefined;
+    const d = --this.depth, f = this.stack[d]!;
+    this.stack[d] = d < this.pool.length ? this.pool[d] : null;
+    return f;
+  }
+
+  truncate(depth: number) {
+    while (this.depth > depth) this.pop();
+  }
+
+  // Removes count frames from index at on.
+  take(at: number, count: number): AnyFrame[] {
+    const above = this.stack.slice(at, this.depth) as AnyFrame[];
+    this.truncate(at);
+    for (let i = count; i < above.length; i++) this.push(above[i]);
+    above.length = count;
+    return above;
+  }
 
   // The pushed frame of a direct call to compiled m, or null when the call
   // goes through the run loop: the stack is too deep or the monitor is taken.
+  // It runs for every call, so a frame left ready for m is taken as it is.
   enter(m: JMethod, recv: JObject | null): Frame | null {
-    const d = this.frames.length;
+    const d = this.depth;
+    if (d < this.enterLimit) {
+      const f = this.stack[d] as Frame | null;
+      if (f !== null && f.ready === m) {
+        f.pc = 0;
+        this.depth = d + 1;
+        return f;
+      }
+    }
+    return this.enterSlow(m, recv);
+  }
+
+  private enterSlow(m: JMethod, recv: JObject | null): Frame | null {
+    const d = this.depth;
     if (d - this.base >= MAX_DIRECT || d >= this.stackLimit) return null;
     let lock: JObject | null = null;
     if (m.isSynchronized) {
@@ -219,21 +271,22 @@ export class JThread {
       if (!this.vm.tryMonitorEnter(this, lock)) return null;
     }
     const f = this.pool[d] ?? this.pooled(m, d);
-    // only what a call or a spill left in it: this runs for every call
     if (f.m !== m) {
       f.m = m;
       f.code = m.code!.code;
     }
     f.pc = 0;
-    if (f.locals !== null) {
-      f.locals = null as any;
-      f.stack = null as any;
-      f.sp = 0;
-      f.needLock = false;
-      f.direct = true;
-    }
-    if (f.lock !== lock) f.lock = lock;
-    this.frames.push(f);
+    f.locals = null as any;
+    f.stack = null as any;
+    f.sp = 0;
+    f.needLock = false;
+    f.direct = true;
+    f.lock = lock;
+    f.ready = m.isSynchronized ? null : m;
+    this.push(f);
+    // enter reads the slot above without a bounds check of its own
+    if (this.depth === this.stack.length) this.stack.push(null);
+    this.enterLimit = Math.min(this.base + MAX_DIRECT, this.stackLimit, this.stack.length);
     return f;
   }
 
@@ -243,7 +296,6 @@ export class JThread {
     while (this.pool.length < d) this.pool.push(null);
     const f = new Frame(m, true);
     f.poolSlot = d;
-    f.direct = true;
     this.pool[d] = f;
     return f;
   }
@@ -251,11 +303,27 @@ export class JThread {
   // A direct frame whose call suspended: the run loop finishes it like any frame.
   unpool(f: Frame) {
     f.direct = false;
-    if (this.pool[f.poolSlot] === f) this.pool[f.poolSlot] = null;
+    f.ready = null;
+    const d = f.poolSlot;
+    if (this.pool[d] !== f) return;
+    this.pool[d] = null;
+    if (d >= this.depth && this.stack[d] === f) this.stack[d] = null;
+  }
+
+  get stackLimit(): number { return this.maxDepth; }
+  set stackLimit(n: number) {
+    this.maxDepth = n;
+    this.enterLimit = 0;
+  }
+
+  get base(): number { return this.runBase; }
+  set base(n: number) {
+    this.runBase = n;
+    this.enterLimit = Math.min(n + MAX_DIRECT, this.maxDepth, this.stack.length);
   }
 
   get top(): AnyFrame {
-    return this.frames[this.frames.length - 1];
+    return this.stack[this.depth - 1] as AnyFrame;
   }
 
   get name(): string {
@@ -273,7 +341,7 @@ export class JThread {
   }
 
   pushNative(gen: NativeGen, m: JMethod | null, ret: string, reexec: boolean) {
-    this.frames.push(new NativeFrame(gen, m, ret, reexec));
+    this.push(new NativeFrame(gen, m, ret, reexec));
   }
 
   // Blocks the thread until the promise settles. Resolves to the value, or

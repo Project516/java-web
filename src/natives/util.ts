@@ -38,14 +38,15 @@ export function jstr(t: JThread, o: JObject | null): string | null {
 
 // Frames of the current thread from the top, skipping VM-internal ones. As
 // in HotSpot, a continuation's entry is not shown, and a mounted virtual
-// thread's stack ends at its continuation. frames are t's own, or a yielded
-// continuation's. The carrier's own trace (whole) goes on below the virtual thread's.
-export function* javaFrames(t: JThread, frames: AnyFrame[] = t.frames, whole = false): Generator<{ m: JMethod; pc: number }> {
-  for (let i = frames.length - 1; i >= 0; i--) {
-    const f = frames[i] as any;
+// thread's stack ends at its continuation. frames are a yielded continuation's,
+// or null for t's own. The carrier's own trace (whole) goes on below the virtual thread's.
+export function* javaFrames(t: JThread, frames: AnyFrame[] | null = null, whole = false): Generator<{ m: JMethod; pc: number }> {
+  const from = frames ?? t.stack;
+  for (let i = (frames ? frames.length : t.depth) - 1; i >= 0; i--) {
+    const f = from[i] as any;
     if (f instanceof NativeFrame) {
       const entry = f.entry;
-      if (entry?.virtual && t.mounted && frames === t.frames && !whole) return;
+      if (entry?.virtual && t.mounted && frames === null && !whole) return;
       if (entry) continue;
     }
     if (f.code) yield { m: f.m, pc: f.pc };

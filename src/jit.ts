@@ -237,9 +237,9 @@ function construct(t: JThread, f: Frame, pc: number, e: PendingThrow): JObject |
   const init = c.methodMap.get(e.msg === null ? "<init>()V" : "<init>(Ljava/lang/String;)V");
   if (!init) return null;
   // the constructor must not be what overflows the stack: that raises the limit
-  if (t.frames.length + CONSTRUCTOR_FRAMES >= t.stackLimit) return null;
+  if (t.depth + CONSTRUCTOR_FRAMES >= t.stackLimit) return null;
   f.pc = pc;
-  const o = vm.newObject(c), depth = t.frames.length, slice = t.slice;
+  const o = vm.newObject(c), depth = t.depth, slice = t.slice;
   // a constructor cut short by the end of the turn would need the run loop
   t.slice = Math.max(slice, 1 << 20);
   try {
@@ -250,16 +250,17 @@ function construct(t: JThread, f: Frame, pc: number, e: PendingThrow): JObject |
   } finally {
     t.slice = slice;
   }
-  while (t.frames.length > depth) {
+  while (t.depth > depth) {
     const top = t.top;
     if (top instanceof Frame) hooks.popFrame(t, top);
-    else t.frames.pop();
+    else t.pop();
   }
   return null;
 }
 
 // Leaves compiled code through an exit once its frame is spilled.
 function leave(t: JThread, f: Frame, x: number, xe: any): number {
+  f.ready = null;
   switch (x & 7) {
     case EXIT_FALLBACK: return fallback(t, f);
     case EXIT_INTERPRET: return viaInterpreter(t, f);
@@ -328,6 +329,12 @@ const runtime = {
   caught,
   unwind,
   leave,
+  // a compiled method returns v from a frame that was not ready
+  done(t: JThread, f: Frame, v: any) {
+    hooks.popFrame(t, f);
+    if (f.direct) t.ret = v;
+    else hooks.deliver(t, v, f.m.ret, false);
+  },
   basicTarget(t: JThread, mh: JObject | null, pc: number): JMethod {
     if (mh === null) npeAt(pc);
     if (formVm !== t.vm) {
@@ -392,7 +399,7 @@ const runtime = {
         throw fromNative(e, m);
       }
       if (runtime.isGen(r)) {
-        t.frames.push(new NativeFrame(r, m, m.ret, false));
+        t.push(new NativeFrame(r, m, m.ret, false));
         r = PUSHED;
       } else if (m.ret === "Z" && typeof r === "boolean") r = r ? 1 : 0;
     }
@@ -1232,7 +1239,7 @@ function deoptCatch(g: Gen): string {
       const locals = Array.from({ length: code.maxLocals }, (_, i) => q.L(i));
       const stack = Array.from({ length: inner ? inner.base : code.maxStack }, (_, i) => q.S(i));
       const at = inner ? `${inner.callPc},${inner.base}` : "dpc,dsp";
-      s += `t.frames.push(rt.frame(${g.K(q.m)},[${locals}],[${stack}],${at}));`;
+      s += `t.push(rt.frame(${g.K(q.m)},[${locals}],[${stack}],${at}));`;
     });
     exits.push(exitCode(outer.callPc, outer.base, 0));
     const ids = cases.get(s);
@@ -1528,9 +1535,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
         emit(`${region.result !== null && op !== 0xb1 ? `${region.result}=${v};` : ""}break R${region.id};`);
         break;
       }
-      const pop = m.isSynchronized ? "H.popFrame(t,f);" : "t.frames.pop();";
-      // deliver only tells void, boolean and wide results apart
-      emit(`${pop}if(f.direct){t.ret=${v};return 0;}H.deliver(t,${v},"${m.ret[0] === "[" ? "L" : m.ret[0]}",false);return 0;`);
+      emit(`if(f.ready!==null){t.depth--;t.ret=${v};}else rt.done(t,f,${v});return 0;`);
       break;
     }
     case 0xb2: case 0xb3: {

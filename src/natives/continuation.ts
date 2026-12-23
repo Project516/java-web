@@ -52,7 +52,7 @@ function pack(frames: AnyFrame[]): Packed {
   return p;
 }
 
-function unpackInto(out: AnyFrame[], p: Packed) {
+function unpackInto(out: { push(f: AnyFrame): unknown }, p: Packed) {
   for (let i = 0; i < p.length; ) {
     const x = p[i];
     if (!(x instanceof JMethod)) {
@@ -114,10 +114,10 @@ export function frozenFrames(c: JObject): AnyFrame[] | undefined {
   return out;
 }
 
-// Index in t.frames of the innermost mounted continuation's entry frame.
+// Index in t.stack of the innermost mounted continuation's entry frame.
 function innermost(t: JThread): number {
-  for (let i = t.frames.length - 2; i >= 0; i--) {
-    const f = t.frames[i];
+  for (let i = t.depth - 2; i >= 0; i--) {
+    const f = t.stack[i];
     if (f instanceof NativeFrame && f.entry !== null) return i;
   }
   return -1;
@@ -126,14 +126,14 @@ function innermost(t: JThread): number {
 // 0, or why the frames above entry e cannot be moved.
 function pinned(t: JThread, e: number): number {
   if (t.pins > 0) return PINNED_CRITICAL_SECTION;
-  for (let i = e + 1; i < t.frames.length - 1; i++) if (!(t.frames[i] instanceof Frame)) return PINNED_NATIVE;
+  for (let i = e + 1; i < t.depth - 1; i++) if (!(t.stack[i] instanceof Frame)) return PINNED_NATIVE;
   return 0;
 }
 
 // Whether the virtual thread mounted on t can unmount from where it is.
 export function canUnmount(t: JThread): boolean {
   const e = innermost(t);
-  return e >= 0 && (t.frames[e] as NativeFrame).entry!.virtual && pinned(t, e) === 0;
+  return e >= 0 && (t.stack[e] as NativeFrame).entry!.virtual && pinned(t, e) === 0;
 }
 
 export function dropOwned(t: JThread, o: JObject) {
@@ -151,7 +151,7 @@ export function dropOwned(t: JThread, o: JObject) {
 // for it while it is unmounted.
 function freeze(t: JThread, e: number, count: number, retry: boolean) {
   const s = state(t.vm);
-  const entry = (t.frames[e] as NativeFrame).entry!;
+  const entry = (t.stack[e] as NativeFrame).entry!;
   const info: Frozen = { frames: [], flags: retry ? RETRY : 0, monitors: NO_MONITORS, owner: null };
   if (entry.virtual) {
     const monitors = [...new Set(t.owned)].filter((o) => monitorOf(o)?.owner === t);
@@ -165,7 +165,7 @@ function freeze(t: JThread, e: number, count: number, retry: boolean) {
       info.owner = owner;
     }
   }
-  const frames = t.frames.splice(e + 1, count);
+  const frames = t.take(e + 1, count);
   if (s.frozenCount >= PACK_AT) {
     info.frames = pack(frames);
     info.flags |= PACKED;
@@ -175,7 +175,7 @@ function freeze(t: JThread, e: number, count: number, retry: boolean) {
   s.busy = true;
   setChunk(t, entry.cont, true);
   // enterSpecial returns to Continuation.run as if the continuation had finished
-  (t.frames[e] as NativeFrame).input = 0;
+  (t.stack[e] as NativeFrame).input = 0;
 }
 
 function queueUnblock(vm: JVM, vt: JObject) {
@@ -199,7 +199,7 @@ export function unmountBlocked(t: JThread) {
   const o = t.unmounting!;
   t.unmounting = null;
   const e = innermost(t);
-  freeze(t, e, t.frames.length - e - 1, true);
+  freeze(t, e, t.depth - e - 1, true);
   t.vm.setField(t.mounted!, VT, "state", BLOCKING);
   unblockOnRelease(t.vm, t.mounted!, monitorOf(o)!);
   t.state = RUNNABLE;
@@ -208,7 +208,7 @@ export function unmountBlocked(t: JThread) {
 // A native on top of the stack that asked to unmount; it resumes in place.
 export function unmountNative(t: JThread) {
   const e = innermost(t);
-  freeze(t, e, t.frames.length - e - 1, false);
+  freeze(t, e, t.depth - e - 1, false);
 }
 
 // Continuation.tail: isStarted() and isEmpty() read it, so a yielded
@@ -246,8 +246,8 @@ export const natives: Natives = {
       setData(c, undefined);
       s.frozenCount--;
       setChunk(t, c, false);
-      if (info.flags & PACKED) unpackInto(t.frames, info.frames);
-      else for (const f of info.frames as AnyFrame[]) t.frames.push(f);
+      if (info.flags & PACKED) unpackInto(t, info.frames);
+      else for (const f of info.frames as AnyFrame[]) t.push(f);
       if (info.owner) {
         for (const o of info.monitors) monitorOf(o)!.owner = t;
         t.owned = info.monitors;
@@ -273,7 +273,7 @@ export const natives: Natives = {
     if (e < 0) throw new PendingThrow("java/lang/IllegalStateException", "Not in a continuation");
     const why = pinned(t, e);
     if (why) return why;
-    freeze(t, e, t.frames.length - e - 2, false);
+    freeze(t, e, t.depth - e - 2, false);
     return 0;
   },
   [`${C}.pin()V`]: (t) => void t.pins++,
