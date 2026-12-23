@@ -25,7 +25,7 @@ public class SortPrimitives {
             case 4 -> Float.POSITIVE_INFINITY;
             case 5 -> Float.NEGATIVE_INFINITY;
             case 6 -> Float.MIN_VALUE * (x % 3);
-            // quiet NaNs only: signaling ones do not survive in a float here
+            // quiet NaNs only: a JS engine may quiet a signaling one when it copies it
             default -> Float.intBitsToFloat((int) x | ((x & 0x7f800000) == 0x7f800000 ? 0x400000 : 0));
         };
     }
@@ -39,7 +39,7 @@ public class SortPrimitives {
             case 4 -> Double.POSITIVE_INFINITY;
             case 5 -> Double.NEGATIVE_INFINITY;
             case 6 -> Double.MIN_VALUE * (x % 3);
-            default -> Double.longBitsToDouble(x);
+            default -> Double.longBitsToDouble(x | ((x & 0x7ff0000000000000L) == 0x7ff0000000000000L ? 0x8000000000000L : 0));
         };
     }
 
