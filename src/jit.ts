@@ -34,6 +34,9 @@ export const SUSPEND = 1;
 export type Compiled = (t: JThread, f: Frame) => number;
 
 const THRESHOLD = 500;
+// calls after which a method that an earlier run compiled is compiled; much
+// lower deopts more, as call sites have seen less
+export const PROFILED_HOT = THRESHOLD - 150;
 const BACKEDGE_THRESHOLD = 2000;
 const MAX_CODE = 6000;
 const MAX_FALLBACKS = 5000;
@@ -134,6 +137,7 @@ function compile(t: JThread, m: JMethod) {
     if (consts.some((v) => namesUnloadable(v, m.cls))) pin(m);
     if (dump && m.toString().includes(dump)) console.error(`// ${m}\n${src}`);
     m.jit = new Function("rt", "K", src)(runtime, consts) as Compiled;
+    vm.profile?.note(m);
     for (const c of inlining ?? []) {
       let callers = inlinedInto.get(c);
       if (!callers) inlinedInto.set(c, (callers = new Set()));

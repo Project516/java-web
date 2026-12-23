@@ -492,7 +492,7 @@ function defaultSnapshotDir(): string | null {
   return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "java-web", "snapshots");
 }
 
-const KEEP_SNAPSHOTS = 16, KEEP_WARM_SNAPSHOTS = 2, KEEP_MARKERS = 256;
+const KEEP_SNAPSHOTS = 16, KEEP_WARM_SNAPSHOTS = 2, KEEP_MARKERS = 256, KEEP_PROFILES = 32;
 
 // set by the build of dist/node.js: names its code and image
 declare const JAVA_WEB_BUILD: string;
@@ -540,8 +540,31 @@ function snapshotCache(dir: string, build: string) {
       .sort((a, b) => b.t - a.t).slice(keep);
     for (const { f } of old) fs.rmSync(f, { force: true });
   };
+  const profileFile = (key: string) => name(key) + ".hot";
+  const profiles = {
+    load: (key: string): unknown => {
+      try {
+        const saved = JSON.parse(fs.readFileSync(profileFile(key), "utf8"));
+        return saved.key === key ? saved.methods : null;
+      } catch {
+        return null;
+      }
+    },
+    save: (key: string, methods: string[]) => {
+      const tmp = `${profileFile(key)}.${process.pid}.tmp`;
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(tmp, JSON.stringify({ key, methods }));
+        fs.renameSync(tmp, profileFile(key));
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+      prune(".hot", KEEP_PROFILES);
+    },
+  };
   return {
     build,
+    profiles,
     load: (key: string) => {
       try {
         const image = deserialize(fs.readFileSync(file(key)));
@@ -622,7 +645,7 @@ export function nodeVm(o: LauncherOptions): JVM {
   const build = snapDir ? buildId(vfs, packaged) : null;
   const cache = snapDir && build ? snapshotCache(snapDir, build) : null;
   const vm: JVM = new JVM({
-    ...(cache ? { snapshots: cache } : {}),
+    ...(cache ? { snapshots: cache, profiles: cache.profiles } : {}),
     ...(o.warmSnapshot && cache ? { warmSnapshot: true, warmSnapshots: {
       load: cache.loadWarm, save: cache.saveWarm, drop: cache.dropWarm,
     } } : {}),
