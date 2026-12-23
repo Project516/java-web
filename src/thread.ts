@@ -20,9 +20,9 @@ export class Frame {
   direct = false;
   // index in its thread's pool of direct-call frames, or -1
   poolSlot = -1;
-  // the method a pooled frame can be entered for again as it is: it holds no
-  // values and no monitor. Its call then returns without the run loop.
-  ready: JMethod | null = null;
+  // a pooled frame that holds no values and no monitor: a call can take it as
+  // it is, and returns without the run loop
+  ready = false;
   constructor(m: JMethod, lazy = false) {
     const code = m.code!;
     this.m = m;
@@ -249,12 +249,16 @@ export class JThread {
 
   // The pushed frame of a direct call to compiled m, or null when the call
   // goes through the run loop: the stack is too deep or the monitor is taken.
-  // It runs for every call, so a frame left ready for m is taken as it is.
+  // It runs for every call, so the frame left ready in the slot is taken first.
   enter(m: JMethod, recv: JObject | null): Frame | null {
     const d = this.depth;
     if (d < this.enterLimit) {
       const f = this.stack[d] as Frame | null;
-      if (f !== null && f.ready === m) {
+      if (f !== null && f.ready && !m.isSynchronized) {
+        if (f.m !== m) {
+          f.m = m;
+          f.code = m.code!.code;
+        }
         f.pc = 0;
         this.depth = d + 1;
         return f;
@@ -286,8 +290,7 @@ export class JThread {
       f.direct = true;
     }
     if (f.lock !== lock) f.lock = lock;
-    if (!m.isSynchronized) f.ready = m;
-    else if (f.ready !== null) f.ready = null;
+    f.ready = !m.isSynchronized;
     if (this.stack[d] === f) this.depth = d + 1;
     else this.push(f);
     if (d >= this.enterLimit) {
@@ -312,7 +315,7 @@ export class JThread {
   // A direct frame whose call suspended: the run loop finishes it like any frame.
   unpool(f: Frame) {
     f.direct = false;
-    f.ready = null;
+    f.ready = false;
     const d = f.poolSlot;
     if (this.pool[d] !== f) return;
     this.pool[d] = null;

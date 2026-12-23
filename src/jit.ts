@@ -260,7 +260,7 @@ function construct(t: JThread, f: Frame, pc: number, e: PendingThrow): JObject |
 
 // Leaves compiled code through an exit once its frame is spilled.
 function leave(t: JThread, f: Frame, x: number, xe: any): number {
-  f.ready = null;
+  f.ready = false;
   switch (x & 7) {
     case EXIT_FALLBACK: return fallback(t, f);
     case EXIT_INTERPRET: return viaInterpreter(t, f);
@@ -331,6 +331,13 @@ const runtime = {
   leave,
   // a compiled method returns v from a frame that was not ready
   done(t: JThread, f: Frame, v: any) {
+    // a synchronized method's pooled frame, which stays in its slot too
+    if (f.direct && f.locals === null) {
+      t.depth--;
+      t.vm.monitorExit(t, f.lock!);
+      t.ret = v;
+      return;
+    }
     hooks.popFrame(t, f);
     if (f.direct) t.ret = v;
     else hooks.deliver(t, v, f.m.ret, false);
@@ -1535,7 +1542,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
         emit(`${region.result !== null && op !== 0xb1 ? `${region.result}=${v};` : ""}break R${region.id};`);
         break;
       }
-      emit(m.isSynchronized ? `rt.done(t,f,${v});return 0;` : `if(f.ready!==null){t.depth--;t.ret=${v};}else rt.done(t,f,${v});return 0;`);
+      emit(m.isSynchronized ? `rt.done(t,f,${v});return 0;` : `if(f.ready){t.depth--;t.ret=${v};}else rt.done(t,f,${v});return 0;`);
       break;
     }
     case 0xb2: case 0xb3: {
