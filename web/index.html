@@ -162,15 +162,15 @@ footer { margin-top: 36px; color: var(--muted); font-size: 13px; max-width: 72ch
 
 <section class="compare" aria-labelledby="compare-title">
   <h2 id="compare-title">Compared with CheerpJ 5.1</h2>
-  <p>Both take the same page calls, so one page can run either. Medians of 10 runs in headless Chrome on a 4-core x64 Linux machine, 2026-12-23. Downloads count the runtime and JDK only. CheerpJ's WasmGC engine is a preview that a page turns on. It is faster than java-web on a warm javac run and the CPU benchmarks.</p>
+  <p>Both take the same page calls, so one page can run either. Medians of 10 runs in headless Chrome on 4-core x64 Linux machines, 2026-12-23. Downloads count the runtime and JDK only. CheerpJ's WasmGC engine is a preview that a page turns on. On javac it and java-web are about even.</p>
   <div class="table-scroll"><table>
     <thead><tr><th scope="col"></th><th scope="col">java-web</th><th scope="col">CheerpJ 5.1</th><th scope="col">CheerpJ 5.1, WasmGC</th><th scope="col">java-web vs default engine</th></tr></thead>
     <tbody>
-      <tr><th scope="row">Hello world, cold</th><td>1.08 s, 2.5 MB</td><td>4.07 s, 11.3 MB</td><td>3.44 s, 11.3 MB</td><td>3.8x faster, 4.5x smaller</td></tr>
-      <tr><th scope="row">Hello world, warm</th><td>0.47 s</td><td>2.45 s</td><td>1.53 s</td><td>5.2x faster</td></tr>
-      <tr><th scope="row">javac on 31 files, cold</th><td>13.9 s, 12.6 MB</td><td>19.9 s, 20.1 MB</td><td>13.4 s, 20.2 MB</td><td>1.4x faster, 1.6x smaller</td></tr>
-      <tr><th scope="row">javac on 31 files, warm</th><td>13.3 s</td><td>17.4 s</td><td>10.4 s</td><td>1.3x faster</td></tr>
-      <tr><th scope="row">CPU benchmarks, warm</th><td>0.58 s</td><td>0.52 s</td><td>0.44 s</td><td>1.1x slower</td></tr>
+      <tr><th scope="row">Hello world, cold</th><td>0.79 s, 2.5 MB</td><td>4.04 s, 11.3 MB</td><td>3.07 s, 11.3 MB</td><td>5.1x faster, 4.5x smaller</td></tr>
+      <tr><th scope="row">Hello world, warm</th><td>0.29 s</td><td>1.90 s</td><td>1.16 s</td><td>6.6x faster</td></tr>
+      <tr><th scope="row">javac on 31 files, cold</th><td>8.1 s, 12.6 MB</td><td>13.0 s, 20.1 MB</td><td>8.5 s, 20.2 MB</td><td>1.6x faster, 1.6x smaller</td></tr>
+      <tr><th scope="row">javac on 31 files, warm</th><td>6.2 s</td><td>10.5 s</td><td>6.0 s</td><td>1.7x faster</td></tr>
+      <tr><th scope="row">CPU benchmarks, warm</th><td>0.28 s</td><td>0.41 s</td><td>0.36 s</td><td>1.5x faster</td></tr>
       <tr><th scope="row">AWT and Swing windows</th><td>not yet</td><td>yes</td><td>yes</td><td></td></tr>
     </tbody>
   </table></div>
