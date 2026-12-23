@@ -1535,7 +1535,7 @@ function insnCode(g: Gen, b: Body, pc: number) {
         emit(`${region.result !== null && op !== 0xb1 ? `${region.result}=${v};` : ""}break R${region.id};`);
         break;
       }
-      emit(`if(f.ready!==null){t.depth--;t.ret=${v};}else rt.done(t,f,${v});return 0;`);
+      emit(m.isSynchronized ? `rt.done(t,f,${v});return 0;` : `if(f.ready!==null){t.depth--;t.ret=${v};}else rt.done(t,f,${v});return 0;`);
       break;
     }
     case 0xb2: case 0xb3: {

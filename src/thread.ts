@@ -229,7 +229,8 @@ export class JThread {
   pop(): AnyFrame | undefined {
     if (this.depth === 0) return undefined;
     const d = --this.depth, f = this.stack[d]!;
-    this.stack[d] = d < this.pool.length ? this.pool[d] : null;
+    const pooled = d < this.pool.length ? this.pool[d] : null;
+    if (f !== pooled) this.stack[d] = pooled;
     return f;
   }
 
@@ -276,17 +277,24 @@ export class JThread {
       f.code = m.code!.code;
     }
     f.pc = 0;
-    f.locals = null as any;
-    f.stack = null as any;
-    f.sp = 0;
-    f.needLock = false;
-    f.direct = true;
-    f.lock = lock;
-    f.ready = m.isSynchronized ? null : m;
-    this.push(f);
-    // enter reads the slot above without a bounds check of its own
-    if (this.depth === this.stack.length) this.stack.push(null);
-    this.enterLimit = Math.min(this.base + MAX_DIRECT, this.stackLimit, this.stack.length);
+    // only what a call or a spill left in it: this runs for every synchronized call
+    if (f.locals !== null) {
+      f.locals = null as any;
+      f.stack = null as any;
+      f.sp = 0;
+      f.needLock = false;
+      f.direct = true;
+    }
+    if (f.lock !== lock) f.lock = lock;
+    if (!m.isSynchronized) f.ready = m;
+    else if (f.ready !== null) f.ready = null;
+    if (this.stack[d] === f) this.depth = d + 1;
+    else this.push(f);
+    if (d >= this.enterLimit) {
+      // enter reads the slot above without a bounds check of its own
+      if (this.depth === this.stack.length) this.stack.push(null);
+      this.enterLimit = Math.min(this.base + MAX_DIRECT, this.stackLimit, this.stack.length);
+    }
     return f;
   }
 
@@ -296,6 +304,7 @@ export class JThread {
     while (this.pool.length < d) this.pool.push(null);
     const f = new Frame(m, true);
     f.poolSlot = d;
+    f.direct = true;
     this.pool[d] = f;
     return f;
   }
