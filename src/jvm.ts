@@ -30,7 +30,10 @@ import { hostNative, jniNames } from "./hostnatives.ts";
 import { Library } from "./library.ts";
 import { dumpVM, restoreVM, snapshotKey, SNAPSHOT_FORMAT } from "./snapshot.ts";
 import type { SnapshotImage, WarmSnapshotImage } from "./snapshot.ts";
+import { PROFILED_HOT } from "./jit.ts";
 import type { SavedJit } from "./jit.ts";
+import { Profile } from "./profile.ts";
+import type { ProfileStore } from "./profile.ts";
 import type { Debugger } from "./debug.ts";
 import { startJdwp } from "./jdwp.ts";
 import { startJavaAgents, transformClass } from "./agents.ts";
@@ -107,6 +110,8 @@ interface JvmOptions {
     drop: (key: string) => void;
   };
   warmSnapshot?: boolean;
+  // hot method profiles of earlier runs of the same program (src/profile.ts)
+  profiles?: ProfileStore;
   afterBoot?: () => void;
   // the options of -agentlib:jdwp=, to serve a debugger from the main thread on
   jdwp?: string;
@@ -190,6 +195,7 @@ export class JVM {
   // then (after a warm restore) compiled on each method's first call.
   keepJit: boolean;
   jitCode = new Map<JMethod, SavedJit>();
+  profile: Profile | null = null;
   threadsStarted = 0;
   peakThreads = 0;
   exitCode: number | null = null;
@@ -424,6 +430,8 @@ export class JVM {
       c.methods.push(m);
       c.methodMap.set(m.key, m);
     }
+    const profiled = this.profile?.methodsOf(c.name);
+    if (profiled) for (const m of c.methods) if (profiled.has(m.key)) m.hot = PROFILED_HOT;
     const fin = c.methodMap.get("finalize()V");
     // as HotSpot: only a body of one return (0xb1) is empty; a native finalize() counts
     const emptyFin = fin?.code?.code.length === 1 && fin.code.code[0] === 0xb1;
@@ -1185,6 +1193,7 @@ export class JVM {
   halt(code: number) {
     if (this.exitCode !== null) return;
     this.exitCode = code;
+    this.profile?.save();
     this.debugger?.events.vmDeath();
     if (this.reclaim) removeReclaim(this.reclaim);
     this.lib?.close();
@@ -1262,13 +1271,31 @@ export class JVM {
     // as the java launcher sets it
     if (!this.props.has("sun.java.command")) this.props.set("sun.java.command", [what, ...args].join(" "));
     const t = new JThread(this);
-    return new Promise((resolve, reject) => this.restore(t, (restored) => {
-      t.pushNative(this.mainGen(t, mode, what, args, restored), null, "V", false);
-      // mainGen halts; ending without it means a VM error killed the thread
-      t.onExit = () => this.halt(1);
-      this.startThread(t);
-      resolve(this.exited);
-    }, reject));
+    return new Promise((resolve, reject) => {
+      const start = () => this.restore(t, (restored) => {
+        t.pushNative(this.mainGen(t, mode, what, args, restored), null, "V", false);
+        // mainGen halts; ending without it means a VM error killed the thread
+        t.onExit = () => this.halt(1);
+        this.startThread(t);
+        resolve(this.exited);
+      }, reject);
+      const store = this.opts.profiles;
+      if (!store) return start();
+      // loaded before any class is defined
+      const key = JSON.stringify([mode, what, this.opts.classpath ?? []]);
+      const use = (saved: unknown) => {
+        this.profile = new Profile(store, key, saved);
+        start();
+      };
+      let saved: unknown;
+      try {
+        saved = store.load(key);
+      } catch {
+        saved = null;
+      }
+      if (saved instanceof Promise) saved.then(use, () => use(null)).catch(reject);
+      else use(saved);
+    });
   }
 
   // Starts the VM with no main class; Java can then be called through

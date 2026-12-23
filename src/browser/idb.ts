@@ -1,5 +1,5 @@
 // Keeps a MemoryBackend in IndexedDB, so /files/ survives page reloads, and
-// the boot snapshots of recent starts. The whole file store loads at startup;
+// the boot snapshots and hot method profiles of recent starts. The whole file store loads at startup;
 // changes are written back in batches.
 
 import type { MemoryBackend, MemoryEntry } from "../fs.ts";
@@ -11,7 +11,8 @@ const SNAPSHOT_DB = "java-web-snapshots";
 // snapshot keys, most recently used first
 const ORDER = "#order";
 const WARM_ORDER = "#warm-order";
-const KEEP_SNAPSHOTS = 4, KEEP_WARM_SNAPSHOTS = 2;
+const PROFILE_ORDER = "#profile-order";
+const KEEP_SNAPSHOTS = 4, KEEP_WARM_SNAPSHOTS = 2, KEEP_PROFILES = 16;
 
 function request<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -142,4 +143,31 @@ export function saveWarmSnapshot(image: WarmSnapshotImage) {
 
 export function dropWarmSnapshot(key: string) {
   useWarmSnapshot(key, null).catch(() => {});
+}
+
+// Hot method profiles (src/profile.ts), kept with the snapshots.
+export async function loadProfile(key: string): Promise<unknown> {
+  try {
+    const db = await openSnapshots();
+    if (!db) return null;
+    return await request(db.transaction(STORE, "readonly").objectStore(STORE).get(`hot:${key}`));
+  } catch {
+    return null;
+  }
+}
+
+async function useProfile(key: string, methods: string[]) {
+  const db = await openSnapshots();
+  if (!db) return;
+  const store = db.transaction(STORE, "readwrite").objectStore(STORE);
+  const id = `hot:${key}`;
+  store.put(methods, id);
+  const order = ((await request(store.get(PROFILE_ORDER))) as string[] | undefined ?? []).filter((k) => k !== id);
+  order.unshift(id);
+  for (const k of order.slice(KEEP_PROFILES)) store.delete(k);
+  store.put(order.slice(0, KEEP_PROFILES), PROFILE_ORDER);
+}
+
+export function saveProfile(key: string, methods: string[]) {
+  useProfile(key, methods).catch(() => {});
 }
