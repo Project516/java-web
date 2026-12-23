@@ -58,29 +58,33 @@ Details: [support.md](docs/user/support.md).
 
 ## Compared with CheerpJ
 
-[CheerpJ](https://cheerpj.com/) 5.0 takes the same page calls (`cheerpjInit`,
+[CheerpJ](https://cheerpj.com/) 5.1 takes the same page calls (`cheerpjInit`,
 `cheerpjRunMain`), so the two can be compared on one page. The table gives
-medians of 10 runs, measured 2026-12-15 in headless Chrome 158 on a 4-core x64
-Linux machine. java-web was built from master at `c627a05`.
-CheerpJ 5.0 loaded from its CDN with `version: 25`. Cold means an empty browser cache.
-Warm means a reload of the same page. Downloads count the runtime and JDK
-only, not the program's own jar. The javac row compiles 31 small programs
-(2,268 lines) through `javax.tools`. The npm release, 0.1.3, takes 0.85 s for
-hello world and 12.7 s for javac, both cold.
+medians of 10 runs, measured 2026-12-23 in headless Chrome 158 on a 4-core x64
+Linux machine. java-web was built from master at `cf4d236`.
+CheerpJ 5.1 loaded from its CDN with `version: 25`, once with its default engine
+and once with its WasmGC engine (`wasmGC: true`), which is a preview. Cold means
+an empty browser cache. Warm means a reload of the same page. Downloads count
+the runtime and JDK only, not the program's own jar. The javac rows compile 31
+small programs (2,268 lines) through `javax.tools`. The CPU row is the total that
+[`bench/Bench.java`](bench/Bench.java) prints for its 8 benchmarks, so it leaves
+out start-up. The npm release, 0.1.3, takes 1.28 s for hello world and 17.7 s for
+javac, both cold, and 0.94 s for the CPU benchmarks.
 
-| | java-web master | CheerpJ 5.0 |
-|---|---|---|
-| Java 25 | yes | preview |
-| Hello world, cold | 0.86 s, 2.7 MB | 4.00 s, 11.3 MB |
-| Hello world, warm | 0.44 s | 1.74 s |
-| javac, cold | 12.3 s, 14.7 MB | 16.3 s, 20.2 MB |
-| javac, warm | 11.7 s | 12.2 s |
-| AWT and Swing windows | not yet | yes |
-| License | AGPL-3.0 | free for personal, educational, hobby and evaluation use, one-person companies and non-commercial open source, with a credit and loaded from CheerpJ's CDN; business use needs a licence |
+| | java-web master | CheerpJ 5.1 | CheerpJ 5.1, WasmGC |
+|---|---|---|---|
+| Hello world, cold | 1.08 s, 2.5 MB | 4.07 s, 11.3 MB | 3.44 s, 11.3 MB |
+| Hello world, warm | 0.47 s | 2.45 s | 1.53 s |
+| javac, cold | 13.9 s, 12.6 MB | 19.9 s, 20.1 MB | 13.4 s, 20.2 MB |
+| javac, warm | 13.3 s | 17.4 s | 10.4 s |
+| CPU benchmarks, warm | 0.58 s | 0.52 s | 0.44 s |
+| AWT and Swing windows | not yet | yes | yes |
+| License | AGPL-3.0 | free for personal, educational, hobby and evaluation use, one-person companies and non-commercial open source, with a credit and loaded from CheerpJ's CDN; business use needs a licence | same |
 
-CheerpJ 5.0's experimental WasmGC engine (`wasmGC: true`) stopped with an
-"illegal cast" error before it ran any Java, on Java 25 and on Java 21, so the
-table uses its default engine.
+java-web starts faster than both CheerpJ engines. It runs javac faster than
+CheerpJ's default engine, but the WasmGC engine is faster on a warm javac run.
+Both CheerpJ engines are faster on the CPU benchmarks, mostly because of the
+sort: 0.24 s on java-web, 0.10 s on the default engine and 0.06 s on WasmGC.
 
 CheerpJ also runs Java 8, 11, 17 and 21, applets and JNLP; java-web runs only Java 25.
 
