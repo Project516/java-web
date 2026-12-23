@@ -50,8 +50,9 @@ export interface CodeCache {
   save: (key: string, image: CodeImage) => void;
 }
 
-// a constant that cannot be saved, or cannot be linked now
-const UNAVAILABLE = new Error("constant unavailable");
+// thrown for a constant that cannot be saved, or cannot be linked now; not an
+// Error, as making one while the worker loads costs Chrome about 40 ms
+const UNAVAILABLE = Object.freeze({ unavailable: true });
 
 export class CodeStore {
   private readonly vm: JVM;
