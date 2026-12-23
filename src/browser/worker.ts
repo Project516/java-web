@@ -6,7 +6,7 @@ import { MemoryBackend, VFS, normalize } from "../fs.ts";
 import { JVM, SnapshotError } from "../jvm.ts";
 import { MAX_HEAP, resetAllocationCheck, setAllocationCheck, setMaxHeap, trackArrays } from "../runtime.ts";
 import { HttpBackend, parsePack } from "./http.ts";
-import { dropSnapshot, dropWarmSnapshot, loadProfile, loadSnapshot, loadWarmSnapshot, persist, saveProfile, saveSnapshot, saveWarmSnapshot } from "./idb.ts";
+import { dropSnapshot, dropWarmSnapshot, loadCode, loadProfile, loadSnapshot, loadWarmSnapshot, persist, saveCode, saveProfile, saveSnapshot, saveWarmSnapshot } from "./idb.ts";
 import type { SnapshotImage, WarmSnapshotImage } from "../snapshot.ts";
 import type { LibraryError, LibraryReply } from "../library.ts";
 import type { NativeReply } from "../bridge.ts";
@@ -209,6 +209,7 @@ function newVm(classpath: string[], vmId: number, library = false): JVM {
     javaAgents: library ? undefined : config!.javaAgents.map((a) => parseJavaAgent(a)),
     snapshots: snapshotCache,
     profiles: { load: loadProfile, save: saveProfile },
+    codes: { load: loadCode, save: saveCode },
     ...(library && config!.warmSnapshot ? { warmSnapshot: true, warmSnapshots: warmSnapshotCache } : {}),
     fs: vfs!,
     javaHome: "/jdk",

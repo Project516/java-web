@@ -5,7 +5,7 @@
 
 import type { JMethod } from "./runtime.ts";
 
-const MAX_METHODS = 6000;
+export const MAX_METHODS = 6000;
 // how long after a compile the profile is saved, for a program or page that never exits
 const SAVE_DELAY = 5000;
 
@@ -22,8 +22,11 @@ export class Profile {
   private readonly known = new Map<string, Set<string>>();
   private readonly compiled = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly onSave: () => void;
 
-  constructor(store: ProfileStore, key: string, saved: unknown) {
+  // onSave runs whenever the profile is saved, for what is kept along with it
+  constructor(store: ProfileStore, key: string, saved: unknown, onSave: () => void) {
+    this.onSave = onSave;
     this.store = store;
     this.key = key;
     if (!Array.isArray(saved)) return;
@@ -60,5 +63,6 @@ export class Profile {
     } catch {
       // the next run starts without it
     }
+    this.onSave();
   }
 }

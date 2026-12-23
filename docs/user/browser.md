@@ -219,7 +219,9 @@ IndexedDB (the 4 most recently used). Later runs with the same class path and
 later visits.
 
 It also keeps the names of the methods each program's run compiled (16
-programs), so that the next run compiles them sooner.
+programs), so that the next run compiles them sooner, and the JavaScript
+compiled for the JDK's own methods (4 programs), which the next run uses as it
+is. Code for your classes is never kept.
 
 With `warmSnapshot: true`, `cheerpjRunLibrary` also saves its VM after a call
 returns once its calls have loaded at least 200 classes since boot (one javac

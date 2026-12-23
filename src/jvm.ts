@@ -33,6 +33,8 @@ import type { SnapshotImage, WarmSnapshotImage } from "./snapshot.ts";
 import { PROFILED_HOT } from "./jit.ts";
 import type { SavedJit } from "./jit.ts";
 import { Profile } from "./profile.ts";
+import { CodeStore } from "./savedcode.ts";
+import type { CodeCache } from "./savedcode.ts";
 import type { ProfileStore } from "./profile.ts";
 import type { Debugger } from "./debug.ts";
 import { startJdwp } from "./jdwp.ts";
@@ -112,6 +114,8 @@ interface JvmOptions {
   warmSnapshot?: boolean;
   // hot method profiles of earlier runs of the same program (src/profile.ts)
   profiles?: ProfileStore;
+  // the JIT's code for JDK methods, of earlier runs of the same program (src/savedcode.ts)
+  codes?: CodeCache;
   afterBoot?: () => void;
   // the options of -agentlib:jdwp=, to serve a debugger from the main thread on
   jdwp?: string;
@@ -133,6 +137,8 @@ export class SnapshotError extends Error {}
 
 // properties under which the VM reads application files that a snapshot key does not cover
 const BOOT_READS_APP = /^(java\.system\.class\.loader|jdk\.boot\.class\.path\.append|jdk\.module\.(path|upgrade\.path|patch\.\d+))$/;
+// with these the JDK's classes may not be the image's
+const CHANGES_JDK = /^(jdk\.boot\.class\.path\.append|jdk\.module\.(upgrade\.path|patch\.\d+))$/;
 
 const YIELD = (() => {
   if (typeof setImmediate === "function") return (fn: () => void) => setImmediate(fn);
@@ -162,7 +168,7 @@ export class JVM {
   readonly fs: VFS;
   readonly mem = new NativeMemory();
   readonly boot = new Map<string, JClass>();
-  private readonly image: JImage | null;
+  readonly image: JImage | null;
   // package -> module, for boot classes
   readonly bootPackages = new Map<string, string>();
   // packages of modules defined at run time for the boot loader, such as a Proxy's dynamic module
@@ -196,6 +202,7 @@ export class JVM {
   keepJit: boolean;
   jitCode = new Map<JMethod, SavedJit>();
   profile: Profile | null = null;
+  codes: CodeStore | null = null;
   threadsStarted = 0;
   peakThreads = 0;
   exitCode: number | null = null;
@@ -432,6 +439,7 @@ export class JVM {
     }
     const profiled = this.profile?.methodsOf(c.name);
     if (profiled) for (const m of c.methods) if (profiled.has(m.key)) m.hot = PROFILED_HOT;
+    this.codes?.defined(c);
     const fin = c.methodMap.get("finalize()V");
     // as HotSpot: only a body of one return (0xb1) is empty; a native finalize() counts
     const emptyFin = fin?.code?.code.length === 1 && fin.code.code[0] === 0xb1;
@@ -1283,19 +1291,31 @@ export class JVM {
       if (!store) return start();
       // loaded before any class is defined
       const key = JSON.stringify([mode, what, this.opts.classpath ?? []]);
-      const use = (saved: unknown) => {
-        this.profile = new Profile(store, key, saved);
+      const codeKey = this.codeKey(key);
+      const read = (load: () => unknown) => {
+        try {
+          return load();
+        } catch {
+          return null;
+        }
+      };
+      const use = ([profile, code]: unknown[]) => {
+        this.profile = new Profile(store, key, profile, () => this.codes?.save());
+        if (codeKey !== null) this.codes = new CodeStore(this, this.opts.codes!, codeKey, code);
         start();
       };
-      let saved: unknown;
-      try {
-        saved = store.load(key);
-      } catch {
-        saved = null;
-      }
-      if (saved instanceof Promise) saved.then(use, () => use(null)).catch(reject);
-      else use(saved);
+      const saved = [read(() => store.load(key)), codeKey === null ? null : read(() => this.opts.codes!.load(codeKey))];
+      if (!saved.some((v) => v instanceof Promise)) use(saved);
+      else Promise.all(saved.map((v) => Promise.resolve(v).catch(() => null))).then(use).catch(reject);
     });
+  }
+
+  // the key of this run's saved code, or null where it is neither used nor kept
+  private codeKey(program: string): string | null {
+    const o = this.opts;
+    if (!o.codes || !o.snapshots || o.jdwp !== undefined || o.javaAgents?.length) return null;
+    for (const k of this.props.keys()) if (CHANGES_JDK.test(k)) return null;
+    return JSON.stringify([o.snapshots.build, !!o.finalization, program]);
   }
 
   // Starts the VM with no main class; Java can then be called through

@@ -1,9 +1,10 @@
 // Keeps a MemoryBackend in IndexedDB, so /files/ survives page reloads, and
-// the boot snapshots and hot method profiles of recent starts. The whole file store loads at startup;
-// changes are written back in batches.
+// the boot snapshots, hot method profiles and saved code of recent starts. The whole
+// file store loads at startup; changes are written back in batches.
 
 import type { MemoryBackend, MemoryEntry } from "../fs.ts";
 import type { SnapshotImage, WarmSnapshotImage } from "../snapshot.ts";
+import type { CodeImage } from "../savedcode.ts";
 
 const DB = "java-web", STORE = "files";
 // its own database, so adding it needs no version change that open pages would block
@@ -12,7 +13,8 @@ const SNAPSHOT_DB = "java-web-snapshots";
 const ORDER = "#order";
 const WARM_ORDER = "#warm-order";
 const PROFILE_ORDER = "#profile-order";
-const KEEP_SNAPSHOTS = 4, KEEP_WARM_SNAPSHOTS = 2, KEEP_PROFILES = 16;
+const CODE_ORDER = "#code-order";
+const KEEP_SNAPSHOTS = 4, KEEP_WARM_SNAPSHOTS = 2, KEEP_PROFILES = 16, KEEP_CODE = 4;
 
 function request<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -145,29 +147,46 @@ export function dropWarmSnapshot(key: string) {
   useWarmSnapshot(key, null).catch(() => {});
 }
 
-// Hot method profiles (src/profile.ts), kept with the snapshots.
-export async function loadProfile(key: string): Promise<unknown> {
+// Hot method profiles (src/profile.ts) and saved code (src/savedcode.ts), kept
+// with the snapshots.
+async function loadValue(id: string): Promise<unknown> {
   try {
     const db = await openSnapshots();
     if (!db) return null;
-    return await request(db.transaction(STORE, "readonly").objectStore(STORE).get(`hot:${key}`));
+    return await request(db.transaction(STORE, "readonly").objectStore(STORE).get(id));
   } catch {
     return null;
   }
 }
 
-async function useProfile(key: string, methods: string[]) {
+// Moves id to the front of the use order, dropping values past the limit.
+// value, when given, is stored under id.
+async function useValue(id: string, orderKey: string, keep: number, value?: unknown) {
   const db = await openSnapshots();
   if (!db) return;
   const store = db.transaction(STORE, "readwrite").objectStore(STORE);
-  const id = `hot:${key}`;
-  store.put(methods, id);
-  const order = ((await request(store.get(PROFILE_ORDER))) as string[] | undefined ?? []).filter((k) => k !== id);
+  if (value !== undefined) store.put(value, id);
+  const order = ((await request(store.get(orderKey))) as string[] | undefined ?? []).filter((k) => k !== id);
   order.unshift(id);
-  for (const k of order.slice(KEEP_PROFILES)) store.delete(k);
-  store.put(order.slice(0, KEEP_PROFILES), PROFILE_ORDER);
+  for (const k of order.slice(keep)) store.delete(k);
+  store.put(order.slice(0, keep), orderKey);
+}
+
+export function loadProfile(key: string): Promise<unknown> {
+  return loadValue(`hot:${key}`);
 }
 
 export function saveProfile(key: string, methods: string[]) {
-  useProfile(key, methods).catch(() => {});
+  useValue(`hot:${key}`, PROFILE_ORDER, KEEP_PROFILES, methods).catch(() => {});
+}
+
+export async function loadCode(key: string): Promise<unknown> {
+  const image = await loadValue(`code:${key}`);
+  // a run that adds little saves nothing, so a load counts as a use
+  if (image) useValue(`code:${key}`, CODE_ORDER, KEEP_CODE).catch(() => {});
+  return image;
+}
+
+export function saveCode(key: string, image: CodeImage) {
+  useValue(`code:${key}`, CODE_ORDER, KEEP_CODE, image).catch(() => {});
 }
