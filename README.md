@@ -61,16 +61,15 @@ Details: [support.md](docs/user/support.md).
 [CheerpJ](https://cheerpj.com/) 5.1 takes the same page calls (`cheerpjInit`,
 `cheerpjRunMain`), so the two can be compared on one page. The table gives
 medians of 10 runs, measured 2026-12-23 in headless Chrome 158 on 4-core x64
-Linux machines, one for the javac rows and one for the others, by the page's own
-clock from loading the runtime to the result. java-web was built from master at
-`364e7f4`.
-CheerpJ 5.1 loaded from its CDN with `version: 25`, once with its default engine
+Linux machines, one for the javac rows and one for the others. java-web was built
+from master at `364e7f4`. CheerpJ 5.1 loaded from its CDN with `version: 25`, once with its default engine
 and once with its WasmGC engine (`wasmGC: true`), which is a preview. Cold means
 an empty browser cache. Warm means a reload of the same page. Downloads count
-the runtime and JDK only, not the program's own jar. The javac rows compile 31
-small programs (2,268 lines) through `javax.tools`. The CPU row is the total that
-[`bench/Bench.java`](bench/Bench.java) prints for its 8 benchmarks, so it leaves
-out start-up. The npm release, 0.1.3, takes 0.90 s for hello world and 10.5 s for
+the runtime and JDK only, not the program's own jar. The hello world and javac
+rows are timed by the page, from loading the runtime to the result. The javac
+rows compile 31 small programs (2,268 lines) through `javax.tools`. The CPU row
+is the total that [`bench/Bench.java`](bench/Bench.java) measures inside the JVM
+for its 8 benchmarks, so it leaves out start-up. The npm release, 0.1.3, takes 0.90 s for hello world and 10.5 s for
 javac, both cold, and 0.73 s for the CPU benchmarks.
 
 | | java-web master | CheerpJ 5.1 | CheerpJ 5.1, WasmGC |
