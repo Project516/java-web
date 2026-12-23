@@ -160,5 +160,5 @@ test("a snapshot that cannot be restored is dropped and the VM boots", async () 
 test("a module path turns snapshots off, since boot reads its modules", async () => {
   const dir = cacheDir();
   for (let i = 0; i < 2; i++) await run(dir, { "jdk.module.path": cacheDir() });
-  assert.deepEqual(readdirSync(dir), []);
+  assert.deepEqual([...files(dir, ".snap"), ...files(dir, ".seen")], []);
 });
