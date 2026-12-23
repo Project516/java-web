@@ -34,8 +34,8 @@ export const SUSPEND = 1;
 export type Compiled = (t: JThread, f: Frame) => number;
 
 const THRESHOLD = 500;
-// calls after which a method that an earlier run compiled is compiled; much
-// lower deopts more, as call sites have seen less
+// the count a method that an earlier run compiled starts from, so it compiles
+// after 150 calls; with far fewer it deopts more, as call sites have seen less
 export const PROFILED_HOT = THRESHOLD - 150;
 const BACKEDGE_THRESHOLD = 2000;
 const MAX_CODE = 6000;

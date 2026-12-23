@@ -1293,7 +1293,7 @@ export class JVM {
       } catch {
         saved = null;
       }
-      if (saved instanceof Promise) saved.then(use, () => use(null));
+      if (saved instanceof Promise) saved.then(use, () => use(null)).catch(reject);
       else use(saved);
     });
   }
