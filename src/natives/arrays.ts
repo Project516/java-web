@@ -1,4 +1,4 @@
-// Array loops HotSpot vectorizes: fill, and the intrinsics for mismatch, hash
+// Array loops HotSpot vectorizes (sorting is in sort.ts): fill, and the intrinsics for mismatch, hash
 // code and ASCII scanning, whose Java versions read longs through Unsafe,
 // which are BigInts here.
 
