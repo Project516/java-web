@@ -1064,7 +1064,7 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
       i = consts.push(v) - 1;
       index.set(v, i);
     }
-    return `K[${i}]`;
+    return `k${i}`;
   };
   const nl = code.maxLocals, ns = code.maxStack + 2;
   // the long locals each loop stores, for loops that carry one: that read it before they store it
@@ -1156,7 +1156,7 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
   const fname = `${m.cls.name}_${m.name}`.replace(/[^A-Za-z0-9_$]/g, "_");
   const out: string[] = [];
   // direct calls pass arguments as parameters and a frame without arrays
-  out.push(`const W=rt.w64,W32=rt.w32,C=rt.c64;return (function ${fname}(t,f${params.map((p) => "," + p).join("")}){let L=f.locals,S=f.stack;const vm=t.vm,H=rt.hooks,np=rt.npe;`);
+  out.push("", `return (function ${fname}(t,f${params.map((p) => "," + p).join("")}){let L=f.locals,S=f.stack;const vm=t.vm,H=rt.hooks,np=rt.npe;`);
   out.push(`let pc=f.pc,tm,cf,r,a,v,ic,ifs=0,dpc=0,dsp=0,rp=0,x=0,xs=0,xe=null,cz=0,${[...g.vars].join(",")};`);
   // a long the frame has not set yet is no BigInt
   const typed = (i: number, v: string) => `${L(i)}=${types[i] === "|0" ? `${v}|0` : types[i] === "+" ? `+${v}` : types[i] === "n" ? `typeof ${v}==="bigint"?${v}:0n` : v};`;
@@ -1184,6 +1184,8 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
   // the shared exit: spill into the frame's arrays, then leave as x says
   const stack = Array.from({ length: ns }, (_, i) => `case ${ns - i}:S[${ns - i - 1}]=${S(ns - i - 1)};`).join("");
   out.push(`${back}f.pc=x>>>13;xs=x>>>3&1023;${spillLocals()}switch(xs){${stack}}f.sp=xs;return rt.leave(t,f,x,xe);})`);
+  // constants are read from the closure: K[i] would go through an inline cache until the engine optimizes the code
+  out[0] = `const W=rt.w64,W32=rt.w32,C=rt.c64${consts.map((_, i) => `,k${i}=K[${i}]`).join("")};`;
   return { src: out.join("\n"), consts };
 }
 
