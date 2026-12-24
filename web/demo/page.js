@@ -129,6 +129,8 @@ let pending = {}, version = "", good = { version: "", fields: {} };
 let uncompiled = {};
 // what the last exception showed, to take away once a picture works again
 let stopped = "";
+// set when there is no VM to draw with and none is coming
+let dead = false;
 
 // One picture at a time, always of the latest state. While something moves,
 // pictures shrink on machines too slow for full size.
@@ -166,7 +168,7 @@ async function draw() {
     } catch (e) {
       if (e.name === "Timeout") {
         err.textContent = `This version drew nothing for ${STUCK_MS / 1000} seconds, so it was stopped. Look for a loop that never ends.`;
-        try { await restart(); } catch { err.textContent += " Java did not start again. Reload the page."; }
+        try { await restart(); } catch { dead = true; err.textContent += " Java did not start again. Reload the page."; }
       } else {
         err.textContent = stopped = "The program stopped: " + e.message;
         pending = { ...changes, ...pending };
@@ -265,7 +267,12 @@ async function compile() {
     uncompiled = {};
     const from = performance.now(), result = await javac.compile(ed.value), ms = Math.round(performance.now() - from);
     clearTimeout(slow);
-    while (drawing || !studio) await wait(10);
+    while (!dead && (drawing || !studio)) await wait(10);
+    if (dead) {
+      cap.textContent = "Java is not running";
+      err.textContent = "Reload the page to try again.";
+      return;
+    }
     if (edit !== edits) return;
     const problem = result.startsWith("ok") ? await studio.java.load(result) : result;
     err.textContent = problem;
@@ -305,7 +312,7 @@ const ready = openStudio().then(async (s) => {
 ready.then(() => {
   // javac takes memory and 9 MB of downloads, so phones and saved data wait for a tap in the editor
   if (matchMedia("(pointer: fine)").matches && !navigator.connection?.saveData) openCompiler().catch(() => {});
-}, (e) => { cap.textContent = `Java did not start: ${e.message}. Reload to try again.`; });
+}, (e) => { dead = true; cap.textContent = `Java did not start: ${e.message}. Reload to try again.`; });
 
 // ---- the race ----
 
