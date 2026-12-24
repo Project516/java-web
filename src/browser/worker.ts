@@ -14,6 +14,8 @@ import { LoopbackHub, LoopbackNet, ipv4Literal } from "../sockets.ts";
 import { parseJavaAgent } from "../agents.ts";
 import { syncOpenFiles } from "../natives/io.ts";
 import type { LoopbackPeers } from "../sockets.ts";
+import { BOOT_SNAPSHOT, BROWSER_CWD, BROWSER_PROPS } from "./defaults.ts";
+import { decodeImage } from "../snapshot-codec.ts";
 import type { FromWorker, InitMessage, ToWorker } from "./protocol.ts";
 
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as any).postMessage(m, transfer);
@@ -90,6 +92,8 @@ async function init(m: InitMessage) {
   const res = await fetch(new URL("boot.pack", m.runtime));
   if (!res.ok) throw new Error(`cannot load ${res.url}: ${res.status}`);
   const [pack] = await Promise.all([readBody(res, m.progress).then(parsePack), persist(userFiles)]);
+  shipped = pack.files.get(BOOT_SNAPSHOT);
+  pack.files.delete(BOOT_SNAPSHOT);
   userFiles.putDir("/downloads");
   userFiles.putDir("/uploads");
   vfs = new VFS();
@@ -141,13 +145,20 @@ const keep = (image: SnapshotImage) => {
   snapshots.set(image.key, image);
   for (const k of [...snapshots.keys()].slice(0, -4)) snapshots.delete(k);
 };
+// the snapshot boot.pack brings, decoded when a VM first asks for one
+let shipped: Uint8Array | SnapshotImage | undefined;
+function shippedSnapshot(key: string): SnapshotImage | null {
+  if (shipped instanceof Uint8Array) shipped = decodeImage(shipped);
+  return shipped?.key === key ? shipped : null;
+}
+
 // the IndexedDB delete is async, so a retry could still read a dropped one
 const dropped = new Set<string>();
 const snapshotCache = {
   build: JAVA_WEB_BUILD,
   load: async (key: string) => {
     if (dropped.has(key)) return null;
-    const image = snapshots.get(key) ?? await loadSnapshot(key);
+    const image = snapshots.get(key) ?? shippedSnapshot(key) ?? await loadSnapshot(key);
     if (!image) return null;
     keep(image);
     return image;
@@ -215,10 +226,9 @@ function newVm(classpath: string[], vmId: number, library = false): JVM {
     javaHome: "/jdk",
     classpath,
     // javaProperties can set user.dir, which is then the working directory
-    cwd: config!.props["user.dir"] ?? "/files",
-    // System.loadLibrary would warn about native access, but its libraries are the page's JS modules
+    cwd: config!.props["user.dir"] ?? BROWSER_CWD,
     localeData: config!.localeData,
-    props: { "java.io.tmpdir": "/tmp", "user.home": "/files", "jdk.module.enable.native.access.0": "ALL-UNNAMED", ...config!.props },
+    props: { ...BROWSER_PROPS, ...config!.props },
     stdout: (data) => post({ type: "out", fd: 1, data }, [data.buffer as ArrayBuffer]),
     stderr: (data) => post({ type: "out", fd: 2, data }, [data.buffer as ArrayBuffer]),
     stdin: readStdin,

@@ -27,6 +27,9 @@ export interface SnapshotImage {
   classes: ClassRec[];
   vm: VmRec;
   threads: ThreadRec[];
+  // in an image from snapshot-codec.ts, what its markers refer to
+  blobs?: unknown[];
+  shared?: unknown[];
 }
 
 export interface WarmSnapshotImage extends SnapshotImage {
@@ -297,8 +300,11 @@ class Decoder {
   private threads: JThread[];
   private table: any[];
 
-  constructor(table: any[], classes: JClass[], threads: JThread[]) {
-    this.table = table;
+  private image: SnapshotImage;
+
+  constructor(image: SnapshotImage, classes: JClass[], threads: JThread[]) {
+    this.image = image;
+    this.table = image.table as any[];
     this.classes = classes;
     this.threads = threads;
   }
@@ -309,15 +315,21 @@ class Decoder {
     if (x === null || typeof x !== "object") return x;
     if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return this.copy(x);
     const v = x.$ === "R" ? this.table[x.i] : x;
+    // the record a Q stands for may itself be an R
+    if (v.$ === "Q") return this.dec(this.image.shared![v.i]);
     const memo = this.made.get(v);
     if (memo !== undefined) return memo;
     let o: any;
     switch (v.$) {
+      case "B": return this.copy(this.image.blobs![v.i]);
+      case "I": return BigInt(v.v);
+      case "D": return Number(v.v);
+      case "U": return undefined;
       case "O": case "A": {
         const cls = this.classes[v.c];
         if (!cls) throw new Error(`snapshot: object of class #${v.c} before its class`);
         // a list is copied here and filled in by fill
-        o = v.$ === "A" ? new JArray(cls, Array.isArray(v.a) ? v.a.slice() : v.a && this.copy(v.a)) : new cls.ctor(cls);
+        o = v.$ === "A" ? new JArray(cls, Array.isArray(v.a) ? v.a.slice() : this.dec(v.a)) : new cls.ctor(cls);
         if (v.h) setHash(o, v.h);
         break;
       }
@@ -542,7 +554,7 @@ export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
   const others = image.threads.slice(1).map(() => new JThread(vm));
   const threads = [main, ...others];
   const classes: JClass[] = [];
-  const d = new Decoder(image.table as any[], classes, threads);
+  const d = new Decoder(image, classes, threads);
   for (const r of image.classes) {
     let c: JClass | null;
     if (r.kind === "prim") c = vm.primClass(r.desc!);
@@ -618,7 +630,7 @@ export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
     t.daemon = r.daemon;
     t.parkPermit = r.parkPermit;
     t.pins = r.pins;
-    t.stackLimit = r.stackLimit;
+    t.stackLimit = d.dec(r.stackLimit);
     t.mounted = d.dec(r.mounted);
     t.scopedValueCache = d.dec(r.scopedValueCache);
     for (const f of r.frames as any[]) {

@@ -11,6 +11,9 @@ import { build } from "esbuild";
 import { MemoryBackend, VFS } from "../src/fs.ts";
 import type { Backend } from "../src/fs.ts";
 import { JVM, LM_CLASS, LM_JAR } from "../src/jvm.ts";
+import { BOOT_SNAPSHOT, BROWSER_CWD, BROWSER_PROPS } from "../src/browser/defaults.ts";
+import { encodeImage } from "../src/snapshot-codec.ts";
+import { LoopbackNet } from "../src/sockets.ts";
 import { hotspot } from "./hotspot.ts";
 import { NodeBackend } from "../src/node.ts";
 
@@ -171,6 +174,29 @@ for (const f of ["Broken", "Wrong"]) await record(javacRecorder, fixtures, [], J
   if (r !== "true ") throw new Error(`javac in the VM failed: ${r}`);
   vm.halt(0);
 }
+
+// The snapshot after boot of a page's VM with no options, built from the VM in
+// dist/ and its image, so a first visit restores instead of booting.
+async function bootSnapshot(): Promise<Uint8Array> {
+  const vfs = new VFS();
+  vfs.mount("/", new MemoryBackend());
+  vfs.mount("/jdk", recorder);
+  vfs.mount("/tmp", new MemoryBackend());
+  vfs.mount("/files", new MemoryBackend());
+  vfs.mount("/app", new NodeBackend(dist));
+  let snapshot: Uint8Array | undefined;
+  const vm = new JVM({
+    fs: vfs, javaHome: "/jdk", classpath: ["/app/samples"], cwd: BROWSER_CWD, props: { ...BROWSER_PROPS },
+    // a page's loopback can fetch, which sets the proxy properties
+    net: new LoopbackNet(undefined, fetch),
+    snapshots: { build: JSON.parse(define.JAVA_WEB_BUILD), load: () => null, wants: () => true, save: (image) => { snapshot = encodeImage(image); }, drop: () => {} },
+    stdout: () => {}, stderr: (b) => process.stderr.write(b),
+  });
+  const code = await vm.run(LM_CLASS, "Hello", []);
+  if (code !== 0 || !snapshot) throw new Error(`no boot snapshot: Hello exited with ${code}`);
+  return snapshot;
+}
+const snapshot = await bootSnapshot();
 
 // Sorted [start, end) spans covering the given ones. Spans less than GAP apart
 // join, since a pack entry costs more than a few bytes of filler.
@@ -370,6 +396,7 @@ const boot = writePack(join(dist, "boot.pack"), [
   ...lazySpans("app", appRanges),
   ...lazySpans("javac", javacRanges),
   ["/index.prefix", prefixCode(lines)],
+  [BOOT_SNAPSHOT, snapshot],
   ...[...recorder.seen].sort().map((p): [string, Uint8Array] => [p, recorder.read(p)!]),
 ]);
 const appPack = writePack(join(dist, "jdk", "app.pack"), [
@@ -379,4 +406,4 @@ const appPack = writePack(join(dist, "jdk", "app.pack"), [
 const javacPack = writePack(join(dist, "jdk", "javac.pack"), rangeEntries(javacRanges));
 const mb = (n: number) => `${(n / 2 ** 20).toFixed(0)} MB`;
 const others = [...imageSizes].filter(([n]) => n !== "image").reduce((n, [, size]) => n + size, 0);
-console.log(`dist/ ready: boot.pack ${boot}, jdk/app.pack ${appPack}, jdk/javac.pack ${javacPack}, jdk/image.jar ${mb(imageSizes.get("image")!)}, ${imageSizes.size - 1} more images ${mb(others)}`);
+console.log(`dist/ ready: boot snapshot ${(snapshot.length / 1024).toFixed(0)} KB, boot.pack ${boot}, jdk/app.pack ${appPack}, jdk/javac.pack ${javacPack}, jdk/image.jar ${mb(imageSizes.get("image")!)}, ${imageSizes.size - 1} more images ${mb(others)}`);
