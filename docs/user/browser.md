@@ -6,28 +6,28 @@ Serve `node_modules/@project516/java-web/dist/` as static files
 and load `java-web.js` with a classic `<script>` tag. It finds the other files
 next to itself, or where `cheerpjInit({ runtime: "/path/to/dist/" })` says.
 
-- The server should answer range requests for the `jdk/*.jar` files, the JDK
-  image, so a page reads only the classes it needs. `jdk/image.jar` holds
-  `java.base` and the files around the classes. Each other module is in
-  `jdk/<module>.jar`. `jdk/ct.sym.jar` holds what `javac --release` reads.
+- The JDK image is cut into files of 256 KB, so a page reads only the parts it
+  needs. `jdk/image/` holds `java.base` and the files around the classes. Each
+  other module is in `jdk/<module>/`. `jdk/ct.sym/` holds what
+  `javac --release` reads.
   `boot.pack` holds what a bare start reads, from a class folder or a jar.
   `jdk/app.pack` holds what a typical program reads beyond that.
   `jdk/javac.pack` holds what javac adds.
   A page fetches each pack the first time it reads a class in it.
   `jdk/javac.code.json` holds JDK methods the build already compiled, which a
-  page fetches when javac starts. A host should compress it, as GitHub Pages
-  does, and may leave it out, which only makes the first javac run slower.
-  A host that compresses ranged responses still works, at the cost of one
-  full download of each image file a page reads.
-- A host can leave out the `jdk/<module>.jar` of a module its pages never
-  load, and `jdk/ct.sym.jar` when nothing compiles with `--release`. A class of
+  page fetches when javac starts. A host may leave it out, which only makes the
+  first javac run slower.
+- The host should compress `.pack` and `.json` files, as GitHub Pages does. A
+  page then downloads less than half of their size.
+- A host can leave out the `jdk/<module>/` folder of a module its pages never
+  load, and `jdk/ct.sym/` when nothing compiles with `--release`. A class of
   a left-out module does not load (`NoClassDefFoundError`), and the console
-  names the missing file. The `jrt:/` file system lists a left-out module in
+  names the missing folder. The `jrt:/` file system lists a left-out module in
   neither `/modules` nor `/packages`, as an image linked without it would.
   Programs that walk the JDK, such as IDE indexers, read the rest. To learn
-  which module files are there, the runtime sends a `HEAD` request for each,
-  all at once, as soon as `boot.pack` has loaded. Without `localeData` nothing reads
-  `jdk/jdk.localedata.jar` (26 MB). javac reads `jdk.compiler`,
+  which modules are there, the runtime sends a `HEAD` request for the first
+  file of each, a few at a time, soon after `boot.pack` has loaded. Without `localeData` nothing reads
+  `jdk/jdk.localedata/` (26 MB). javac reads `jdk.compiler`,
   `java.compiler` and `jdk.zipfs`.
 - The JIT compiles hot Java methods with `new Function`, so a page with a
   Content Security Policy needs `'unsafe-eval'` in `script-src`. Without it,

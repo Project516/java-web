@@ -31,17 +31,17 @@ const utf8 = new TextDecoder();
 // Pack layout: repeated [u16 path length][path][u32 size][bytes]. In the boot
 // pack, "/index.prefix" holds prefix-coded "d path" and "f path size
 // [image:offset] [pack]" lines. A file with an offset is read in ranges from
-// <image>.jar, and a "p path start image:offset" line after it says the
-// file's bytes from start on are in another image. A "t path start end"
+// an image, and a "p path start image:offset" line after it says the
+// file's bytes from start on are in another one. A "t path start end"
 // line says bytes [start, end) of a jimage are its directory resources
 // (ModuleDirs). A named pack is
 // <name>.pack next to it and is fetched whole the first time one of its files
 // is read. An entry named
 // "@<offset>:<path>" holds part of a file read in ranges, and one named
 // "@lazy:<pack>:<path>" lists, as u32 start and end pairs, the parts of it
-// that pack holds. Images are .jar
-// files because static hosts such as GitHub Pages compress other types and
-// then apply Range to the compressed bytes; they leave .jar alone.
+// that pack holds. An image is a folder of files of IMAGE_PART bytes,
+// <image>/<n>.pack, each fetched whole: a static host can compress those, but
+// not a range of a larger file.
 export function parsePack(buf: ArrayBuffer): Pack {
   const dv = new DataView(buf);
   const u8 = new Uint8Array(buf);
@@ -175,7 +175,7 @@ export function addIndex(pack: Pack, text: string, prefix = false) {
       if (colon > b) {
         const module = line.slice(b + 1, colon);
         let image = images.get(module);
-        if (image === undefined) images.set(module, (image = `/${module}.jar`));
+        if (image === undefined) images.set(module, (image = `/${module}`));
         pack.offsets.set(path, { image, at: +line.slice(colon + 1, c) });
         if (c === line.length) continue;
         b = c;
@@ -188,7 +188,7 @@ export function addIndex(pack: Pack, text: string, prefix = false) {
       const b = line.indexOf(" ", a + 1), colon = line.lastIndexOf(":");
       const name = line.slice(b + 1, colon);
       let image = images.get(name);
-      if (image === undefined) images.set(name, (image = `/${name}.jar`));
+      if (image === undefined) images.set(name, (image = `/${name}`));
       let parts = pack.parts.get(path);
       if (!parts) pack.parts.set(path, (parts = []));
       parts.push({ start: +line.slice(a + 1, b), image, at: +line.slice(colon + 1) });
@@ -196,7 +196,7 @@ export function addIndex(pack: Pack, text: string, prefix = false) {
   }
 }
 
-// Where byte off of a file read in ranges is: the image file, the offset
+// Where byte off of a file read in ranges is: the image, the offset
 // there, and how many bytes from off on that part of the file holds.
 export function imagePart(pack: Pack, path: string, off: number): { image: string; at: number; len: number } | undefined {
   const first = pack.offsets.get(path);
@@ -211,6 +211,11 @@ export function imagePart(pack: Pack, path: string, off: number): { image: strin
   }
   return { image, at: at + off - start, len: end - off };
 }
+
+// The size of the files an image is cut into. Smaller ones cost a page more
+// round trips, and larger ones more bytes it does not need.
+export const IMAGE_PART = 256 << 10;
+export const imageFile = (image: string, part: number) => `${image}/${part}.pack`;
 
 const BLOCK = 64 << 10;
 // small files fetched ahead that may wait unread
@@ -248,14 +253,16 @@ export class HttpBackend implements Backend {
   private fetchedPacks = new Set<string>();
   // 64 KB blocks of files read in parts, by path
   private blocks = new Map<string, Map<number, Uint8Array>>();
-  // files read in ranges that the server does not have
+  // the files of each image fetched so far, by number
+  private images = new Map<string, Map<number, Uint8Array>>();
+  // images and files read in ranges that the server does not have
   private missing = new Set<string>();
   // directory listings by path, null where the server has none
   private listings = new Map<string, string[] | null>();
   // the directory whose listing turns on listings for it and the directories below it
   private readonly listingRoot: string;
   private moduleDirs: ModuleDirs | undefined;
-  // image files the server answered a HEAD request for
+  // images the server answered a HEAD request for
   private served = new Set<string>();
   // small files fetched ahead that nothing has read yet, those still to ask for, and the requests under way
   private ahead = new Set<string>();
@@ -403,10 +410,10 @@ export class HttpBackend implements Backend {
     const dirs = this.pack.dirs.get(path);
     if (!data || !dirs || off + data.length <= dirs[0] || off >= dirs[1]) return data;
     this.moduleDirs ??= ModuleDirs.read((o, n) => this.range(path, o, n));
-    return this.moduleDirs.hide(off, data, (m) => this.imageMissing(path, `/${m}.jar`));
+    return this.moduleDirs.hide(off, data, (m) => this.imageMissing(path, `/${m}`));
   }
 
-  // Asks for every module image file, without blocking, so the first listing
+  // Asks for the first file of every module image, without blocking, so the first listing
   // of the module folders does not wait on one request per module in turn.
   // imageMissing asks for any still unanswered. Only a few at a time: over
   // HTTP/1.1 a synchronous request would otherwise wait for all of them.
@@ -416,20 +423,20 @@ export class HttpBackend implements Backend {
     const rest = images.values();
     const ask = async () => {
       for (const image of rest) {
-        await fetch(this.base + encodePath(image), { method: "HEAD" }).then((r) => this.answered(image, r.status), () => {});
+        await fetch(this.base + encodePath(imageFile(image, 0)), { method: "HEAD" }).then((r) => this.answered(image, r.status), () => {});
       }
     };
     return Promise.all([ask(), ask(), ask(), ask()]).then(() => {});
   }
 
-  // Whether the server lacks the image file of a module of the image at path,
+  // Whether the server lacks the image of a module of the image at path,
   // asked once.
   private imageMissing(path: string, image: string): boolean {
     if (!this.pack.parts.get(path)?.some((p) => p.image === image)) return false;
     if (this.missing.has(image)) return true;
-    if (this.cache.get(image) || this.blocks.get(image)?.size || this.served.has(image)) return false;
+    if (this.images.has(image) || this.served.has(image)) return false;
     const xhr = new XMLHttpRequest();
-    xhr.open("HEAD", this.base + encodePath(image), false);
+    xhr.open("HEAD", this.base + encodePath(imageFile(image, 0)), false);
     try {
       xhr.send();
     } catch {
@@ -462,11 +469,10 @@ export class HttpBackend implements Backend {
       if (xhr) addPack(this.pack, parsePack(xhr.response as ArrayBuffer));
       return this.range(path, off, len);
     }
-    // has() parses the path's module first; image files themselves are not indexed
-    const at = this.pack.index?.has(path) ? imagePart(this.pack, path, off) : undefined;
+    const at = this.pack.index ? imagePart(this.pack, path, off) : undefined;
     if (at !== undefined) {
-      if (len <= at.len || at.len <= 0) return this.range(at.image, at.at, len);
-      const head = this.range(at.image, at.at, at.len);
+      if (len <= at.len || at.len <= 0) return this.imageRange(at.image, at.at, len);
+      const head = this.imageRange(at.image, at.at, at.len);
       const rest = head && this.range(path, off + at.len, len - at.len);
       if (!head || !rest) return null;
       const out = new Uint8Array(len);
@@ -516,6 +522,40 @@ export class HttpBackend implements Backend {
       at += part.length;
     }
     return out;
+  }
+
+  private imageRange(image: string, off: number, len: number): Uint8Array | null {
+    const out = new Uint8Array(len);
+    for (let at = 0; at < len;) {
+      const n = Math.floor((off + at) / IMAGE_PART);
+      const from = off + at - n * IMAGE_PART;
+      const bytes = this.fetchPart(image, n)?.subarray(from, from + len - at);
+      if (!bytes?.length) return null;
+      out.set(bytes, at);
+      at += bytes.length;
+    }
+    return out;
+  }
+
+  private fetchPart(image: string, n: number): Uint8Array | null {
+    const known = this.images.get(image)?.get(n);
+    if (known) return known;
+    if (this.missing.has(image)) return null;
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", this.base + encodePath(imageFile(image, n)), false);
+    xhr.responseType = "arraybuffer";
+    try {
+      xhr.send();
+    } catch {
+      return null;
+    }
+    if (xhr.status === 404) this.answered(image, 404);
+    if (xhr.status !== 200) return null;
+    const data = new Uint8Array(xhr.response as ArrayBuffer);
+    let parts = this.images.get(image);
+    if (!parts) this.images.set(image, (parts = new Map()));
+    parts.set(n, data);
+    return data;
   }
 
   // When ranges of a file come back wrong, reads all of it once: a whole

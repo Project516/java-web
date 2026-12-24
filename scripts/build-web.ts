@@ -13,6 +13,7 @@ import { MemoryBackend, VFS } from "../src/fs.ts";
 import type { Backend } from "../src/fs.ts";
 import { JVM, LM_CLASS, LM_JAR } from "../src/jvm.ts";
 import { BOOT_SNAPSHOT, BROWSER_CWD, BROWSER_PROPS } from "../src/browser/defaults.ts";
+import { IMAGE_PART, imageFile } from "../src/browser/http.ts";
 import { encodeImage } from "../src/snapshot-codec.ts";
 import { LoopbackNet } from "../src/sockets.ts";
 import { hotspot } from "./hotspot.ts";
@@ -356,17 +357,22 @@ function directories(image: Uint8Array): [number, number] {
   return [start, end];
 }
 
-// The java.home files go in jdk/image.jar, read in ranges, with the index
-// saying where each is, so the worker can stat and list offline. Parts a page
-// may never read go in their own files, which a host can leave out: each
-// module of lib/modules but java.base in jdk/<module>.jar, and lib/ct.sym
-// (javac --release) in jdk/ct.sym.jar.
+// The java.home files go in an image, the files jdk/image/<n>.pack, with the
+// index saying where each is, so the worker can stat and list offline. Parts a
+// page may never read go in their own images, which a host can leave out: each
+// module of lib/modules but java.base in jdk/<module>/, and lib/ct.sym
+// (javac --release) in jdk/ct.sym/.
 const imageSizes = new Map<string, number>();
-// appends data to jdk/<name>.jar, returning where it starts there
+// appends data to an image, returning where it starts there
 const put = (name: string, data: Uint8Array) => {
-  const at = imageSizes.get(name) ?? 0;
-  (at ? appendFileSync : writeFileSync)(join(dist, "jdk", `${name}.jar`), data);
-  imageSizes.set(name, at + data.length);
+  const at = imageSizes.get(name) ?? 0, end = at + data.length;
+  mkdirSync(join(dist, "jdk", name), { recursive: true });
+  for (let pos = at; pos < end;) {
+    const n = Math.floor(pos / IMAGE_PART), next = Math.min(end, (n + 1) * IMAGE_PART);
+    appendFileSync(join(dist, "jdk", imageFile(name, n)), data.subarray(pos - at, next - at));
+    pos = next;
+  }
+  imageSizes.set(name, end);
   return at;
 };
 const lines: string[] = [];
@@ -460,4 +466,4 @@ const appPack = writePack(join(dist, "jdk", "app.pack"), [
 const javacPack = writePack(join(dist, "jdk", "javac.pack"), rangeEntries(javacRanges));
 const mb = (n: number) => `${(n / 2 ** 20).toFixed(0)} MB`;
 const others = [...imageSizes].filter(([n]) => n !== "image").reduce((n, [, size]) => n + size, 0);
-console.log(`dist/ ready: boot snapshot ${(snapshot.length / 1024).toFixed(0)} KB, boot.pack ${boot}, jdk/app.pack ${appPack}, jdk/javac.pack ${javacPack}, jdk/image.jar ${mb(imageSizes.get("image")!)}, ${imageSizes.size - 1} more images ${mb(others)}`);
+console.log(`dist/ ready: boot snapshot ${(snapshot.length / 1024).toFixed(0)} KB, boot.pack ${boot}, jdk/app.pack ${appPack}, jdk/javac.pack ${javacPack}, jdk/image/ ${mb(imageSizes.get("image")!)}, ${imageSizes.size - 1} more images ${mb(others)}`);
