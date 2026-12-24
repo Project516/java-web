@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { addIndex, HttpBackend, PackIndex } from "../src/browser/http.ts";
 import type { Pack } from "../src/browser/http.ts";
 
+// files fetched ahead: none, unless a test serves them
+globalThis.fetch = () => Promise.reject(new Error("offline"));
+
 test("HTTP file reads preserve reserved characters in filenames", (t) => {
   const files = new Map([
     ["/app/a#b.txt", new Uint8Array([1, 2, 3])],
@@ -212,4 +215,61 @@ test("a file split across image files reads each part by range, and a missing on
   assert.equal(left.readRange("/lib/modules", 5, 1), null);
   assert.deepEqual(calls, ["/jdk/jdk.other.jar"]);
   assert.deepEqual(warnings, ["java-web: https://example.test/jdk/jdk.other.jar is missing, so the classes in it do not load"]);
+});
+
+test("small files are fetched while others are sized, up to a number that nothing reads", async (t) => {
+  const calls: string[] = [];
+  class XHR {
+    status = 0;
+    response = new ArrayBuffer(0);
+    private call = "";
+    private size = 0;
+    open(method: string, url: string) {
+      this.call = `${method} ${new URL(url).pathname}`;
+      this.size = url.endsWith("big.bin") ? 1 << 20 : 3;
+      this.status = url.endsWith("/java-web.list") ? 404 : 200;
+    }
+    getResponseHeader(name: string) { return name === "Content-Length" ? String(this.size) : null; }
+    send() {
+      calls.push(this.call);
+      this.response = Uint8Array.of(7, 7, 7).buffer;
+    }
+  }
+  let inFlight = 0, most = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    most = Math.max(most, ++inFlight);
+    await new Promise((r) => setTimeout(r, 1));
+    inFlight--;
+    calls.push(`ahead ${new URL(url).pathname}`);
+    return new Response(Uint8Array.of(1, 2, 3));
+  });
+  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
+    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+  });
+  // no request under way, and none started since the last look
+  const settled = async () => {
+    for (let seen = -1; inFlight > 0 || seen !== calls.length;) {
+      seen = calls.length;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  const backend = new HttpBackend("https://example.test/app");
+  for (const f of ["/a.txt", "/b.txt", "/big.bin"]) backend.stat(f);
+  // not there yet: read as before
+  assert.deepEqual(backend.read("/a.txt"), Uint8Array.of(7, 7, 7));
+  await settled();
+  const before = calls.length;
+  assert.deepEqual(backend.read("/a.txt"), Uint8Array.of(7, 7, 7));
+  assert.deepEqual(backend.read("/b.txt"), Uint8Array.of(1, 2, 3));
+  assert.equal(calls.length, before);
+  assert.ok(!calls.includes("ahead /app/big.bin"));
+
+  for (let i = 0; i < 200; i++) backend.stat(`/${i}.txt`);
+  await settled();
+  const ahead = calls.filter((c) => /^ahead .*\d\.txt/.test(c)).length;
+  assert.ok(ahead > 0 && ahead < 100, `${ahead} files fetched for no reader`);
+  assert.ok(most > 1 && most <= 4);
 });
