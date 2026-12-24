@@ -1872,14 +1872,15 @@ function insnCode(g: Gen, b: Body, pc: number) {
     case 0x84: increment(c[pc + 1], (c[pc + 2] << 24) >> 24); break;
     case 0x85: {
       const then = g.loop === null || b.a.targets.has(next) ? 0 : c[next];
-      // BigInt(int) allocates unless the next operation takes it as 64 bits
+      // in a loop V8 optimizes BigInt(int) well, and a long read back from the
+      // shared cell is one more boxed value for the loop to carry
       if (then === 0x94) {
         // an int compares with a long as a double does: rounding keeps the order, and an int is exact
         const x = ops.get(d - 3), y = ops.get(d - 1), wide = l2d(x.x);
         ops.truncate(d - 3);
         ops.set(d - 3, { ...derived(`rt.lcmp(${wide},${y.x})`, x, y), cmp: [wide, y.x, 0] });
         b.skip = next + 1;
-      } else if (then === 0x61 || then === 0x65 || then === 0x69 || then === 0x7f || then === 0x81 || then === 0x83) unary(d - 1, (x) => `BigInt(${x})`);
+      } else if (g.loop !== null) unary(d - 1, (x) => `BigInt(${x})`);
       else unary(d - 1, i2l);
       break;
     }

@@ -132,6 +132,33 @@ public class LongLoops {
         return s;
     }
 
+    // ints of every sign and source, widened into each kind of use, in a loop without calls
+    static long widened(int n) {
+        long r = 0, x = 0;
+        int[] edges = {0, 1, -1, Integer.MIN_VALUE, Integer.MAX_VALUE, -12345};
+        byte b = -128; short h = -32768; char c = 65535;
+        for (int i = 0; i < n; i++) {
+            int k = edges[i % edges.length] + (i >> 3);
+            x = k;
+            shared = k;
+            data[i & 63] = k;
+            r = r * 31 + (long) k * 0x9E3779B97F4A7C15L + (x >>> 7) + shared + data[i & 63];
+            r ^= (long) k << (i & 70);
+            r += Math.max((long) k, r >> 9) + -(long) k / 7;
+            r += (long) b * r + (long) h + (long) c + (k < r ? 1 : 0);
+        }
+        return r ^ x;
+    }
+
+    static long widenedForCalls(int n) {
+        long r = 0;
+        for (int i = 0; i < n; i++) {
+            int k = i % 3 == 0 ? Integer.MIN_VALUE + i : 7 - i;
+            r = r * 31 + step(k, 0) + Long.valueOf(k).hashCode() + Long.toString(k).length();
+        }
+        return r;
+    }
+
     static long all(int n) {
         long r = count(n) + 31 * fib(n);
         r = r * 31 + mix(n);
@@ -143,6 +170,8 @@ public class LongLoops {
         r = r * 31 + slots(n);
         r = r * 31 + params(n, n, 1234567890123L);
         r = r * 31 + arrays(n);
+        r = r * 31 + widened(n);
+        r = r * 31 + widenedForCalls(n);
         return r * 31 + casts(n);
     }
 
@@ -153,7 +182,7 @@ public class LongLoops {
         System.out.println(h);
         int n = 200_000;
         System.out.println(count(n) + " " + fib(n) + " " + mix(n) + " " + labels(n) + " " + calls(n / 10));
-        System.out.println(caught(n / 10) + " " + around(n) + " " + slots(n) + " " + params(-5, n, 77) + " " + arrays(n) + " " + casts(n));
+        System.out.println(caught(n / 10) + " " + around(n) + " " + slots(n) + " " + params(-5, n, 77) + " " + arrays(n) + " " + casts(n) + " " + widened(n) + " " + widenedForCalls(n / 10));
         // threads that take turns inside these loops
         AtomicLong sum = new AtomicLong();
         Thread[] ts = new Thread[8];
