@@ -20,7 +20,6 @@ export interface InitMessage {
   maxHeap: number;
   // JNI names of natives the page implements
   natives: string[];
-  // report the download of the runtime
   // tell the page about listening ports and connect through it to other pages' VMs
   sharedLoopback: boolean;
   // -agentlib:jdwp= options for runs
