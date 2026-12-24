@@ -109,23 +109,19 @@ test("locale data uses a separate snapshot", async () => {
   assert.ok(!loaded(snap, ino));
 });
 
-test("library mode restores its own snapshot", async () => {
+test("library mode restores the snapshot a run took", async () => {
   const dir = cacheDir();
   for (let i = 0; i < 2; i++) await run(dir);
-  const where = async () => {
-    const vm = await startLibrary({ classpath: [out], snapshotDir: dir });
-    try {
-      return await vm.callStatic("Boot", "where", []);
-    } finally {
-      vm.halt(0);
-    }
-  };
-  assert.equal(await where(), "null on main");
-  assert.equal(await where(), "null on main");
-  assert.equal(files(dir, ".snap").length, 2);
-  const inos = new Map(files(dir, ".snap").map((f) => [f, age(f)]));
-  assert.equal(await where(), "null on main");
-  assert.equal([...inos].filter(([f, ino]) => loaded(f, ino)).length, 1);
+  const [snap] = files(dir, ".snap");
+  const ino = age(snap);
+  const vm = await startLibrary({ classpath: [out], snapshotDir: dir });
+  try {
+    assert.equal(await vm.callStatic("Boot", "where", []), "null on main");
+  } finally {
+    vm.halt(0);
+  }
+  assert.ok(loaded(snap, ino));
+  assert.equal(files(dir, ".snap").length, 1);
 });
 
 test("a snapshot that cannot be saved leaves the run as it was", async () => {

@@ -131,8 +131,8 @@ function fileClosed(path: string) {
 declare const JAVA_WEB_BUILD: string;
 
 // Boot snapshots of this page's VMs, the most recently used last, also kept
-// in IndexedDB for later loads. A VM changes the image it restores, so each
-// gets a copy.
+// in IndexedDB for later loads. A dumped image holds arrays the VM goes on
+// writing to, so save copies it.
 const snapshots = new Map<string, SnapshotImage>();
 const warmSnapshots = new Map<string, WarmSnapshotImage>();
 const droppedWarmSnapshots = new Set<string>();
@@ -150,7 +150,7 @@ const snapshotCache = {
     const image = snapshots.get(key) ?? await loadSnapshot(key);
     if (!image) return null;
     keep(image);
-    return structuredClone(image);
+    return image;
   },
   wants: () => true,
   save: (image: SnapshotImage) => {
@@ -173,7 +173,7 @@ const warmSnapshotCache = {
     if (!image) return null;
     warmSnapshots.delete(key);
     warmSnapshots.set(key, image);
-    return structuredClone(image);
+    return image;
   },
   save: (image: WarmSnapshotImage) => {
     droppedWarmSnapshots.delete(image.warmKey);

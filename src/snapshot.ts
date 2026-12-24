@@ -87,13 +87,14 @@ interface ThreadRec {
 
 // What boot depends on: the properties the VM gives Java and the options that
 // change how boot classes run. A snapshot serves only a VM whose key is the
-// same. sun.java.command names the main class, which boot does not use; it is
-// set after boot.
+// same. What names the program, sun.java.command and java.class.path, is left
+// out of boot and set after it, so programs share a snapshot.
+export const APP_PROPERTIES = ["sun.java.command", "java.class.path"];
+
 export function snapshotKey(vm: JVM, build: string): string {
   // only whether there is one changes the boot
   const vmProps = vmProperties(vm);
-  const i = vmProps.indexOf("sun.java.command");
-  if (i >= 0 && i % 2 === 0) vmProps[i + 1] = "";
+  for (let i = vmProps.length - 2; i >= 0; i -= 2) if (APP_PROPERTIES.includes(vmProps[i])) vmProps.splice(i, 2);
   const o = vm.opts;
   const modules = [...new Set(vm.bootPackages.values())].sort();
   return JSON.stringify([build, modules, platformProperties(vm), vmProps, o.assertions ?? null, !!o.enablePreview, o.finalization !== false, MAX_HEAP]);
@@ -303,9 +304,10 @@ class Decoder {
   }
 
   // The value for x, a field of a record. Objects are made at once and filled
-  // by flush. The image is changed in place, so a VM needs its own copy.
+  // by flush. The image is left as it is, so every VM can restore the same one.
   dec(x: any): any {
-    if (x === null || typeof x !== "object" || ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return x;
+    if (x === null || typeof x !== "object") return x;
+    if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return this.copy(x);
     const v = x.$ === "R" ? this.table[x.i] : x;
     const memo = this.made.get(v);
     if (memo !== undefined) return memo;
@@ -314,7 +316,8 @@ class Decoder {
       case "O": case "A": {
         const cls = this.classes[v.c];
         if (!cls) throw new Error(`snapshot: object of class #${v.c} before its class`);
-        o = v.$ === "A" ? new JArray(cls, v.a) : new cls.ctor(cls);
+        // a list is copied here and filled in by fill
+        o = v.$ === "A" ? new JArray(cls, Array.isArray(v.a) ? v.a.slice() : v.a && this.copy(v.a)) : new cls.ctor(cls);
         if (v.h) setHash(o, v.h);
         break;
       }
@@ -326,7 +329,7 @@ class Decoder {
         o = new Monitor();
         o.count = v.n;
         break;
-      case "L": o = v.v; break;
+      case "L": o = v.v.slice(); break;
       case "m": o = new Map(); break;
       case "s": o = new Set(); break;
       case "P": o = {}; break;
@@ -335,6 +338,13 @@ class Decoder {
     this.made.set(v, o);
     this.fills.push(v);
     return o;
+  }
+
+  // a typed array or buffer the VM may write to, once per one in the image
+  private copy(x: any): any {
+    let c = this.made.get(x);
+    if (c === undefined) this.made.set(x, (c = x instanceof DataView ? new DataView(x.buffer.slice(x.byteOffset, x.byteOffset + x.byteLength)) : x instanceof ArrayBuffer ? x.slice(0) : new x.constructor(x)));
+    return c;
   }
 
   private fill(v: any) {
@@ -348,11 +358,11 @@ class Decoder {
       if (v.r) for (let k = 0; k < v.r.length; k += 2) o[v.r[k]] = this.dec(this.table[v.r[k + 1]]);
       return;
     }
-    const list: unknown[] | undefined = v.$ === "O" ? v.f : v.$ === "A" ? (Array.isArray(v.a) ? v.a : undefined) : v.v;
+    const list: unknown[] | undefined = v.$ === "O" ? v.f?.slice() : v.$ === "A" ? (Array.isArray(v.a) ? o.a : undefined) : v.$ === "L" ? o : v.v?.slice();
     if (list) {
       for (let i = 0; i < list.length; i++) {
         const x: any = list[i];
-        if (x !== null && typeof x === "object" && !ArrayBuffer.isView(x) && !(x instanceof ArrayBuffer)) list[i] = this.dec(x);
+        if (x !== null && typeof x === "object") list[i] = this.dec(x);
       }
       if (v.r) for (let k = 0; k < v.r.length; k += 2) list[v.r[k]] = this.dec(this.table[v.r[k + 1]]);
     }
