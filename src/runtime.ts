@@ -202,13 +202,15 @@ export function fieldKey(slot: number): FieldKey {
 }
 
 export class JObject {
-  cls: JClass;
+  // declared, not defined: assigning in the constructor is much faster than class fields
+  declare cls: JClass;
   // what most objects never need: null, the identity hash once taken, or a
   // Monitor (which also holds the hash and the VM-side data)
-  s: number | Monitor | null = null;
+  declare s: number | Monitor | null;
   [field: FieldKey]: any;
   constructor(cls: JClass) {
     this.cls = cls;
+    this.s = null;
     if (alloc.check?.enabled) allocated(32);
   }
 }
@@ -476,7 +478,7 @@ export function trackArrays(): () => number {
 }
 
 export class JArray extends JObject {
-  a: ArrayData;
+  declare a: ArrayData;
   constructor(cls: JClass, a: ArrayData) {
     super(cls);
     this.a = a;
