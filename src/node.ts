@@ -788,7 +788,8 @@ const MODULE_PROPS: Record<string, [string, boolean]> = {
   "--add-exports": ["jdk.module.addexports", true], "--add-opens": ["jdk.module.addopens", true],
   "--add-reads": ["jdk.module.addreads", true], "--add-modules": ["jdk.module.addmods", true],
   "--patch-module": ["jdk.module.patch", true], "--enable-native-access": ["jdk.module.enable.native.access", true],
-  "--limit-modules": ["jdk.module.limitmods", false], "--module-path": ["jdk.module.path", false], "-p": ["jdk.module.path", false],
+  "--limit-modules": ["jdk.module.limitmods", false], "--upgrade-module-path": ["jdk.module.upgrade.path", false],
+  "--module-path": ["jdk.module.path", false], "-p": ["jdk.module.path", false],
 };
 
 export function moduleFlag(o: NodeRunOptions, arg: string, next: string | undefined): boolean {
