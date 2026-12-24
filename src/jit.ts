@@ -517,9 +517,10 @@ const runtime = {
     if (n < 0) throw at(new PendingThrow("java/lang/NegativeArraySizeException", String(n)), pc);
     return new JArray(c, newArrayData(elem, n));
   },
-  cast(t: JThread, from: JClass, to: JClass, cell: any[], pc: number) {
+  // cell: the last class that passed, for interface and array targets
+  cast(t: JThread, from: JClass, to: JClass, cell: any[] | null, pc: number) {
     if (!from.isAssignableTo(to)) throw at(new PendingThrow("java/lang/ClassCastException", t.vm.castMessage(from, to)), pc);
-    cell[0] = from;
+    if (cell) cell[0] = from;
   },
   instance(from: JClass, of: JClass, cell: any[]): boolean {
     const is = from.isAssignableTo(of);
@@ -1654,8 +1655,16 @@ function insnCode(g: Gen, b: Body, pc: number) {
         emit(`if(${top()}===null){${op === 0xc1 ? `${top()}=0;` : ""}}else{${slow(pc, d)}}`);
         break;
       }
+      const kc = K(k);
+      // a class is found in the superclass chain of its subclasses
+      if (!k.isInterface && !k.component) {
+        const test = `(v=${top()}.cls)${op === 0xc0 ? "!" : "="}==${kc}${op === 0xc0 ? "&&" : "||"}v.display[${k.display.length - 1}]${op === 0xc0 ? "!" : "="}==${kc}`;
+        if (op === 0xc0) emit(`if(${top()}!==null&&${test})rt.cast(t,v,${kc},null,${pc});`);
+        else emit(`${top()}=${top()}!==null&&(${test})?1:0;`);
+        break;
+      }
       // the subclass that passed last here, and for instanceof the class that did not
-      const kc = K(k), cell = K([null, null]);
+      const cell = K([null, null]);
       if (op === 0xc0) emit(`if(${top()}!==null&&(v=${top()}.cls)!==${kc}&&v!==${cell}[0])rt.cast(t,v,${kc},${cell},${pc});`);
       else emit(`${top()}=${top()}!==null&&((v=${top()}.cls)===${kc}||v===${cell}[0]||v!==${cell}[1]&&rt.instance(v,${kc},${cell}))?1:0;`);
       break;

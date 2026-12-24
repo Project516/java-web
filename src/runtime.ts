@@ -564,6 +564,9 @@ export class JClass {
   readonly cf: ClassFile | null;
   superclass: JClass | null = null;
   interfaces: JClass[] = [];
+  // the superclass chain from Object to this class: a class is a subclass of a
+  // class c when the chain holds c at c's own depth
+  display: JClass[] = [this];
   access: number;
   fields: JField[] = [];
   methods: JMethod[] = [];
@@ -646,14 +649,19 @@ export class JClass {
     return s;
   }
 
+  setSuperclass(s: JClass | null) {
+    this.superclass = s;
+    if (s) this.display = [...s.display, this];
+  }
+
   isSubclassOf(other: JClass): boolean {
-    for (let c: JClass | null = this; c; c = c.superclass) if (c === other) return true;
-    return false;
+    return this.display[other.display.length - 1] === other;
   }
 
   // JVMS checkcast / instanceof semantics
   isAssignableTo(t: JClass): boolean {
     if (this === t) return true;
+    if (t.component === null && !t.isInterface) return this.isSubclassOf(t);
     if (this.prim || t.prim) return false;
     if (this.component) {
       if (t.component) {
@@ -661,10 +669,8 @@ export class JClass {
         if (a.prim || b.prim) return a === b;
         return a.isAssignableTo(b);
       }
-      return t.name === "java/lang/Object" || t.name === "java/lang/Cloneable" || t.name === "java/io/Serializable";
+      return t.name === "java/lang/Cloneable" || t.name === "java/io/Serializable";
     }
-    // Object, the one class without a superclass, as for stores into Object[]
-    if (t.superclass === null && !t.isInterface) return true;
     return this.allSupers().has(t);
   }
 
