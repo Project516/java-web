@@ -342,13 +342,16 @@ export class HttpBackend implements Backend {
     this.aheadBusy++;
     for (let path; (path = this.aheadQueue.shift()) !== undefined;) {
       if (this.cache.has(path)) continue;
+      let data: Uint8Array | null = null;
       try {
         const res = await fetch(this.base + encodePath(path));
-        const data = res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
-        if (data && !this.cache.has(path)) this.cache.set(path, data);
+        if (res.ok) data = new Uint8Array(await res.arrayBuffer());
       } catch {
         // the read reports it
       }
+      // nothing waits for a reader when it failed, or is not the small file the server announced
+      if (!data || data.length > BLOCK) this.ahead.delete(path);
+      else if (!this.cache.has(path)) this.cache.set(path, data);
     }
     this.aheadBusy--;
   }

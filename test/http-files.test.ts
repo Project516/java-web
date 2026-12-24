@@ -236,12 +236,13 @@ test("small files are fetched while others are sized, up to a number that nothin
     }
   }
   let inFlight = 0, most = 0;
+  let serve = () => new Response(Uint8Array.of(1, 2, 3));
   t.mock.method(globalThis, "fetch", async (url: string) => {
     most = Math.max(most, ++inFlight);
     await new Promise((r) => setTimeout(r, 1));
     inFlight--;
     calls.push(`ahead ${new URL(url).pathname}`);
-    return new Response(Uint8Array.of(1, 2, 3));
+    return serve();
   });
   const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
   Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
@@ -267,9 +268,24 @@ test("small files are fetched while others are sized, up to a number that nothin
   assert.equal(calls.length, before);
   assert.ok(!calls.includes("ahead /app/big.bin"));
 
-  for (let i = 0; i < 200; i++) backend.stat(`/${i}.txt`);
-  await settled();
-  const ahead = calls.filter((c) => /^ahead .*\d\.txt/.test(c)).length;
-  assert.ok(ahead > 0 && ahead < 100, `${ahead} files fetched for no reader`);
+  // sizes n files and returns how many of them were fetched
+  let sized = 0;
+  const size = async (n: number) => {
+    const from = calls.length;
+    for (let i = 0; i < n; i++) backend.stat(`/${sized++}.txt`);
+    await settled();
+    return calls.slice(from).filter((c) => c.startsWith("ahead ")).length;
+  };
+  // failed fetches and files larger than announced leave room for others
+  serve = () => new Response(null, { status: 503 });
+  assert.equal(await size(70), 64);
+  serve = () => new Response(new Uint8Array(1 << 17));
+  assert.equal(await size(70), 64);
+  serve = () => new Response(Uint8Array.of(1, 2, 3));
+  assert.equal(await size(200), 64);
+  assert.equal(await size(5), 0);
+  // a read makes room for one more
+  backend.read("/140.txt");
+  assert.equal(await size(5), 1);
   assert.ok(most > 1 && most <= 4);
 });
