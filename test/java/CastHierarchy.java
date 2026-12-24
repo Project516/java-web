@@ -61,10 +61,11 @@ public class CastHierarchy {
 
     public static void main(String[] args) {
         Object[] values = {null, new Object(), new Animal(), new Dog(), new Puppy(), new Cat(), new Stone(), "s", 7,
-            new Object[0], new Dog[0], new Puppy[1][1], new int[0]};
+            new Object[0], new Dog[0], new Named[0], new Puppy[1][1], new int[0]};
         int[] expect = new int[values.length];
         for (int i = 0; i < values.length; i++) expect[i] = test(values[i]);
         System.out.println(Arrays.toString(expect));
+        System.out.println(Object.class.isAssignableFrom(Named.class) + " " + Named.class.isAssignableFrom(Object.class));
         for (int round = 0; round < 3000; round++) {
             for (int i = 0; i < values.length; i++) {
                 if (test(values[i]) != expect[i]) throw new AssertionError("value " + i);
