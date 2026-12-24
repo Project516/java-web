@@ -62,7 +62,7 @@ Details: [support.md](docs/user/support.md).
 `cheerpjRunMain`), so the two can be compared on one page. The table gives
 medians of 8 to 12 runs, measured 2026-12-24 in headless Chrome 158 on 4-core
 x64 Linux machines, one each for hello world, javac and the CPU benchmarks.
-java-web was built from master at `a50369f` and came from a server on the same
+java-web was built from master at `d482706` and came from a server on the same
 machine. CheerpJ came from its CDN with `version: 25`, once with its default
 engine and once with its WasmGC engine (`wasmGC: true`), which is a preview. So
 the cold rows leave out most of the network time for java-web and not for
@@ -77,20 +77,22 @@ slower than this.
 
 | | java-web master | CheerpJ 5.1 | CheerpJ 5.1, WasmGC |
 |---|---|---|---|
-| Hello world, cold | 0.32 s, 2.8 MB | 2.82 s, 11.3 MB | 2.11 s, 11.3 MB |
-| Hello world, warm | 0.26 s | 1.90 s | 1.15 s |
-| javac, cold | 6.2 s, 14.7 MB | 13.0 s, 20.1 MB | 8.7 s, 20.2 MB |
-| javac, warm | 5.6 s | 11.6 s | 6.6 s |
-| CPU benchmarks, cold | 0.31 s | 0.47 s | 0.43 s |
-| CPU benchmarks, warm | 0.32 s | 0.49 s | 0.44 s |
+| Hello world, cold | 0.31 s, 2.8 MB | 2.74 s, 11.3 MB | 2.00 s, 11.3 MB |
+| Hello world, warm | 0.25 s | 1.84 s | 1.11 s |
+| javac, cold | 6.6 s, 12.0 MB | 15.0 s, 20.1 MB | 9.5 s, 20.2 MB |
+| javac, warm | 6.2 s | 13.4 s | 7.9 s |
+| CPU benchmarks, cold | 0.28 s | 0.38 s | 0.36 s |
+| CPU benchmarks, warm | 0.26 s | 0.39 s | 0.36 s |
 | AWT and Swing windows | not yet | yes | yes |
 | License | AGPL-3.0 | free for personal, educational, hobby and evaluation use, one-person companies and non-commercial open source, with a credit and loaded from CheerpJ's CDN; business use needs a licence | same |
 
-java-web has the lowest median in every timed row, and its range overlaps
-neither engine's. Single CPU benchmarks differ: of the warm ones, the default
-engine is faster on the one that allocates objects (49 ms against 66), WasmGC
-on `int`, `long` and `double` arithmetic (6, 4 and 10 ms against 13, 18 and
-21), and both on recursive calls (1 and 2 ms against 4).
+java-web has the lowest median in every timed row. Its range overlaps theirs
+only on the CPU benchmarks, cold, where its slowest run took 0.40 s and their
+fastest 0.35 s. Single CPU benchmarks differ: of the warm ones, the default
+engine is faster on the one that allocates objects (36 ms against 50), WasmGC on
+sorting (55 against 71) and on `int` and `double` arithmetic (6 and 9 against 11
+and 17), and both on `long` arithmetic (12 and 2 against 14) and recursive calls
+(1 and 2 against 3).
 
 CheerpJ also runs Java 8, 11, 17 and 21, applets and JNLP; java-web runs only Java 25.
 
