@@ -30,6 +30,13 @@ public class Strings {
             end""";
         System.out.println(block);
         System.out.println("compare " + "apple".compareTo("banana") + " " + "a".equalsIgnoreCase("A") + " " + "hash".hashCode());
+        // twice each, the second from the cached hash; "f5a5a608" hashes to zero
+        for (String h : new String[] {"", "hash", "h\u00e4sh", "\u4e16\u754c", "a\u00ff\u0100", "f5a5a608"}) {
+            String copy = new String(h.toCharArray());
+            Object other = h.length();
+            System.out.println(h.hashCode() + " " + h.hashCode() + " " + copy.hashCode() + " " + h.equals(copy) + " " + h.equals(h + "\u0100")
+                + " " + h.equals("hasH") + " " + h.equals(other) + " " + h.equals(null));
+        }
         char[] cs = "dcba".toCharArray();
         Arrays.sort(cs);
         System.out.println(new String(cs) + " " + "x".isEmpty() + " " + " ".isBlank());

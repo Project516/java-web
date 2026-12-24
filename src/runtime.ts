@@ -202,13 +202,15 @@ export function fieldKey(slot: number): FieldKey {
 }
 
 export class JObject {
-  cls: JClass;
+  // declared, not defined: assigning in the constructor is much faster than class fields
+  declare cls: JClass;
   // what most objects never need: null, the identity hash once taken, or a
   // Monitor (which also holds the hash and the VM-side data)
-  s: number | Monitor | null = null;
+  declare s: number | Monitor | null;
   [field: FieldKey]: any;
   constructor(cls: JClass) {
     this.cls = cls;
+    this.s = null;
     if (alloc.check?.enabled) allocated(32);
   }
 }
@@ -476,7 +478,7 @@ export function trackArrays(): () => number {
 }
 
 export class JArray extends JObject {
-  a: ArrayData;
+  declare a: ArrayData;
   constructor(cls: JClass, a: ArrayData) {
     super(cls);
     this.a = a;
@@ -912,6 +914,23 @@ function store(bytes: number): [ArrayBuffer, number] | null {
   return [slab, off];
 }
 
+// A literal takes a fifth of the time of new Array(n).fill(null), and unlike an
+// array grown by push it has no spare room.
+function nulls(n: number): null[] {
+  switch (n) {
+    case 0: return [];
+    case 1: return [null];
+    case 2: return [null, null];
+    case 3: return [null, null, null];
+    case 4: return [null, null, null, null];
+    case 5: return [null, null, null, null, null];
+    case 6: return [null, null, null, null, null, null];
+    case 7: return [null, null, null, null, null, null, null];
+    case 8: return [null, null, null, null, null, null, null, null];
+    default: return new Array(n).fill(null);
+  }
+}
+
 export function newArrayData(elem: string, n: number): ArrayData {
   if (n > 0x7ffffffd) throw new PendingThrow("java/lang/OutOfMemoryError", "Requested array size exceeds VM limit");
   const bytes = n * ELEM_SIZE[elem];
@@ -929,7 +948,7 @@ export function newArrayData(elem: string, n: number): ArrayData {
       case "J": return at ? new BigInt64Array(at[0], at[1], n) : new BigInt64Array(n);
       case "F": return at ? new Float32Array(at[0], at[1], n) : new Float32Array(n);
       case "D": return at ? new Float64Array(at[0], at[1], n) : new Float64Array(n);
-      default: return new Array(n).fill(null);
+      default: return nulls(n);
     }
   } catch (e) {
     // the JS engine's own size limits, below MAX_HEAP for object arrays

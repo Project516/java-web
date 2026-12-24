@@ -19,7 +19,7 @@ const SOFT_MAX = 0x7fffffff - 8;
 
 let slotVm: JVM | null = null;
 let strClass: JClass, bytesClass: JClass;
-let sbValue: FieldKey = "f0", sbCoder: FieldKey = "f0", sbCount: FieldKey = "f0", sbMaybeLatin1: FieldKey = "f0", strValue: FieldKey = "f0", strCoder: FieldKey = "f0";
+let sbValue: FieldKey = "f0", sbCoder: FieldKey = "f0", sbCount: FieldKey = "f0", sbMaybeLatin1: FieldKey = "f0", strValue: FieldKey = "f0", strCoder: FieldKey = "f0", strHash: FieldKey = "f0", strHashIsZero: FieldKey = "f0";
 
 function slots(vm: JVM) {
   if (slotVm === vm) return;
@@ -29,6 +29,8 @@ function slots(vm: JVM) {
   sbMaybeLatin1 = vm.keyOf(ASB, "maybeLatin1");
   strValue = vm.keyOf(STR, "value");
   strCoder = vm.keyOf(STR, "coder");
+  strHash = vm.keyOf(STR, "hash");
+  strHashIsZero = vm.keyOf(STR, "hashIsZero");
   strClass = vm.loadBootOrFail(STR);
   bytesClass = vm.primArrayClass("B");
   slotVm = vm;
@@ -129,6 +131,30 @@ function appendInteger(t: JThread, args: any[]): JObject {
   }
   self[sbCount] = count + text.length;
   return self;
+}
+
+// String.hashCode, with its two cache fields
+function stringHashCode(t: JThread, args: any[]): number {
+  const self: JObject = args[0];
+  slots(t.vm);
+  let h = self[strHash] as number;
+  if (h !== 0 || self[strHashIsZero]) return h;
+  const bytes = (self[strValue] as JArray).a as Int8Array;
+  if (self[strCoder] === 0) for (let i = 0; i < bytes.length; i++) h = (Math.imul(31, h) + (bytes[i] & 0xff)) | 0;
+  else for (let i = 0; i < bytes.length; i += 2) h = (Math.imul(31, h) + ((bytes[i] & 0xff) | ((bytes[i + 1] & 0xff) << 8))) | 0;
+  if (h === 0) self[strHashIsZero] = 1;
+  else self[strHash] = h;
+  return h;
+}
+
+// String is final: its class alone decides instanceof
+function stringEquals(t: JThread, args: any[]): number {
+  const self: JObject = args[0], other: JObject | null = args[1];
+  if (self === other) return 1;
+  slots(t.vm);
+  if (other === null || other.cls !== strClass || other[strCoder] !== self[strCoder]) return 0;
+  const x = (self[strValue] as JArray).a as Int8Array, y = (other[strValue] as JArray).a as Int8Array;
+  return x.length === y.length && firstDiff(x, 0, y, 0, x.length) < 0 ? 1 : 0;
 }
 
 // The String of chars [from, to) of bytes, as StringLatin1.newString and
@@ -635,6 +661,8 @@ export const intrinsics: Natives = {
   ...appends("I", appendInteger),
   ...appends("J", appendInteger),
   [SUBSTRING]: substring,
+  [`${STR}.hashCode()I`]: stringHashCode,
+  [`${STR}.equals(Ljava/lang/Object;)Z`]: stringEquals,
   [`${STR}.split(CIZ)[L${STR};`]: splitChar,
   "java/lang/String.<init>(Ljava/lang/AbstractStringBuilder;Ljava/lang/Void;)V": stringFromBuilder,
 };

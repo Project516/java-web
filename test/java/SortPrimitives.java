@@ -109,6 +109,15 @@ public class SortPrimitives {
                 sorts(n, shape, false);
                 sorts(n, shape, true);
             }
+        for (boolean wide : new boolean[] {true, false}) {
+            Random r = new Random(7);
+            int[] big = new int[600_000];
+            for (int i = 0; i < big.length; i++) big[i] = wide ? r.nextInt() : r.nextInt(5) - 2;
+            Arrays.sort(big, 3, big.length - 2);
+            long h = 0;
+            for (int x : big) h = mix(h, x);
+            System.out.println("big " + wide + " " + h);
+        }
         float[] f = {Float.NaN, 0.0f, -0.0f, 1, -1};
         Arrays.sort(f);
         System.out.println(Arrays.toString(f));

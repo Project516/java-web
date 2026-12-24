@@ -2,16 +2,24 @@
 // without the loop, as Java threads share one JS thread. It updates the same
 // AtomicLong, so sharing, serialization and reflection see the seed.
 
-import type { JObject } from "../runtime.ts";
+import type { FieldKey, JObject } from "../runtime.ts";
+import type { JVM } from "../jvm.ts";
 import type { Natives } from "./util.ts";
 import { nonNull } from "./util.ts";
 
+let keysVm: JVM | null = null;
+let seedKey: FieldKey = "f0", valueKey: FieldKey = "f0";
+
 export const intrinsics: Natives = {
   "java/util/Random.next(I)I": (t, [random, bits]) => {
-    const seed = nonNull<JObject>(t.vm.getField(random, "java/util/Random", "seed"));
-    const value: bigint = t.vm.getField(seed, "java/util/concurrent/atomic/AtomicLong", "value");
-    const next = BigInt.asUintN(48, value * 0x5DEECE66Dn + 0xBn);
-    t.vm.setField(seed, "java/util/concurrent/atomic/AtomicLong", "value", next);
+    if (keysVm !== t.vm) {
+      seedKey = t.vm.keyOf("java/util/Random", "seed");
+      valueKey = t.vm.keyOf("java/util/concurrent/atomic/AtomicLong", "value");
+      keysVm = t.vm;
+    }
+    const seed = nonNull<JObject>(random[seedKey]);
+    const next = BigInt.asUintN(48, (seed[valueKey] as bigint) * 0x5DEECE66Dn + 0xBn);
+    seed[valueKey] = next;
     // a long shift count is taken mod 64
     return Number(BigInt.asIntN(32, next >> BigInt((48 - bits) & 63)));
   },
