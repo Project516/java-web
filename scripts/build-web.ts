@@ -74,7 +74,14 @@ mkdirSync(join(dist, "jdk"), { recursive: true });
 
 const samples = join(root, "web", "samples");
 execFileSync(hotspot("javac"), ["-d", join(dist, "samples"), ...readdirSync(samples).map((f) => join(samples, f))]);
-cpSync(join(root, "web", "index.html"), join(dist, "index.html"));
+// the demo page, with the source of its drawing in the editor
+const demo = join(root, "web", "demo"), demoClasses = join(root, "build", "demo");
+const drawing = readFileSync(join(demo, "Drawing.java"), "utf8").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+writeFileSync(join(dist, "index.html"), readFileSync(join(root, "web", "index.html"), "utf8").replace("<!-- demo/Drawing.java -->", () => drawing));
+cpSync(demo, join(dist, "demo"), { recursive: true, filter: (f) => !f.endsWith(".java") });
+rmSync(demoClasses, { recursive: true, force: true });
+execFileSync(hotspot("javac"), ["-d", demoClasses, ...["Drawing", "Race", "Studio"].map((c) => join(demo, `${c}.java`))]);
+execFileSync(hotspot("jar"), ["cf", join(dist, "demo", "demo.jar"), "-C", demoClasses, "."]);
 cpSync(samples, join(dist, "samples"), { recursive: true });
 
 // browser smoke test of library mode, page natives, native libraries, a Web Worker, javac and cjFileBlob

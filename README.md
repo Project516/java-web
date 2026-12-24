@@ -4,9 +4,10 @@ A JVM written in TypeScript that runs Java 25 class files and JARs in the
 browser and under Node. It runs the real OpenJDK 25 class library unmodified,
 and its page API matches CheerpJ's. Existing pages can switch.
 
-![The demo compiles and runs Hello World with javac, then runs it again after an edit, in real time.](docs/demo.gif)
+![The demo: a Java program redraws a line drawing as it is dragged, recolored and edited, then java-web and CheerpJ race to draw 60 pictures, in real time.](docs/demo.gif)
 
-[Live demo](https://java-web.project516.dev/): edit Java, compile it with javac and run it, all in your browser.
+[Live demo](https://java-web.project516.dev/): change a Java program that draws a picture, compile it with javac as you
+type, and race java-web against CheerpJ, all in your browser.
 
 ## Use it in a page
 
