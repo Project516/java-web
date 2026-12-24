@@ -57,31 +57,9 @@ function pageNative(vm: number, name: string) {
   });
 }
 
-// Reads a response, reporting progress to the page. The length of a
-// compressed body is the compressed size, so the count stops at it. With no
-// length, total is 0 until the last report.
-async function readBody(res: Response, report: boolean): Promise<ArrayBuffer> {
-  if (!report || !res.body) return res.arrayBuffer();
-  const total = Number(res.headers.get("content-length")) || 0;
-  const chunks: Uint8Array[] = [];
-  let done = 0;
-  const reader = res.body.getReader();
-  for (;;) {
-    const r = await reader.read();
-    if (r.done) break;
-    chunks.push(r.value);
-    done += r.value.length;
-    post({ type: "progress", done: total ? Math.min(done, total) : done, total });
-  }
-  post({ type: "progress", done: total || done, total: total || done });
-  const all = new Uint8Array(done);
-  let at = 0;
-  for (const c of chunks) {
-    all.set(c, at);
-    at += c.length;
-  }
-  return all.buffer;
-}
+// the boot pack, which the page fetches while this script loads
+let bootPack!: (data: ArrayBuffer) => void;
+const bootPackData = new Promise<ArrayBuffer>((resolve) => (bootPack = resolve));
 
 async function init(m: InitMessage) {
   config = m;
@@ -89,9 +67,7 @@ async function init(m: InitMessage) {
     setMaxHeap(m.maxHeap);
     if (typeof FinalizationRegistry !== "undefined") setAllocationCheck(MAX_HEAP, trackArrays(), { lazy: true });
   }
-  const res = await fetch(new URL("boot.pack", m.runtime));
-  if (!res.ok) throw new Error(`cannot load ${res.url}: ${res.status}`);
-  const [pack] = await Promise.all([readBody(res, m.progress).then(parsePack), persist(userFiles)]);
+  const [pack] = await Promise.all([bootPackData.then(parsePack), persist(userFiles)]);
   shipped = pack.files.get(BOOT_SNAPSHOT);
   pack.files.delete(BOOT_SNAPSHOT);
   userFiles.putDir("/downloads");
@@ -262,6 +238,9 @@ function run(id: number, mode: number, what: string, classpath: string[], args: 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.type) {
+    case "bootPack":
+      bootPack(m.data);
+      break;
     case "init":
       init(m).catch((err) => post({ type: "error", message: String(err?.message ?? err) }));
       break;

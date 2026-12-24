@@ -157,6 +157,39 @@ async function loadLibrary(id: number, path: string, bytes?: Uint8Array<ArrayBuf
   }
 }
 
+// Reads a response, reporting progress. The length of a compressed body is
+// the compressed size, so the count stops at it. With no length, total is 0
+// until the last report.
+async function readBody(res: Response, progress: InitOptions["preloadProgress"]): Promise<ArrayBuffer> {
+  if (!progress || !res.body) return res.arrayBuffer();
+  const total = Number(res.headers.get("content-length")) || 0;
+  const chunks: Uint8Array[] = [];
+  let done = 0;
+  const reader = res.body.getReader();
+  for (;;) {
+    const r = await reader.read();
+    if (r.done) break;
+    chunks.push(r.value);
+    done += r.value.length;
+    progress(total ? Math.min(done, total) : done, total);
+  }
+  progress(total || done, total || done);
+  const all = new Uint8Array(done);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.length;
+  }
+  return all.buffer;
+}
+
+async function fetchBootPack(url: URL, progress: InitOptions["preloadProgress"]) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`cannot load ${res.url}: ${res.status}`);
+  const data = await readBody(res, progress);
+  send({ type: "bootPack", data }, [data]);
+}
+
 export function cheerpjInit(options: InitOptions = {}): Promise<void> {
   if (ready) return ready;
   const runtime = new URL(options.runtime ?? ".", scriptUrl).href;
@@ -187,7 +220,6 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
           runs.get(m.id)?.(m.code);
           runs.delete(m.id);
           break;
-        case "progress": options.preloadProgress?.(m.done, m.total); break;
         case "loadLibrary": loadLibrary(m.id, m.path, m.bytes as Uint8Array<ArrayBuffer> | undefined); break;
         case "download": download(m.name, m.data as Uint8Array<ArrayBuffer>); break;
         case "listening": shared?.listening(m.port, m.on); break;
@@ -203,10 +235,14 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
         }
       }
     };
+    fetchBootPack(new URL("boot.pack", runtime), options.preloadProgress).catch((e) => {
+      console.error("java-web:", e.message);
+      reject(e);
+    });
   });
   natives = options.natives ?? {};
   if (options.sharedLoopback) shared = new SharedLoopback();
-  send({ type: "init", runtime, app: appBase, listingRoot, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), progress: !!options.preloadProgress, sharedLoopback: !!options.sharedLoopback, jdwp: options.jdwp, javaAgents: options.javaAgents ?? [] });
+  send({ type: "init", runtime, app: appBase, listingRoot, props, hostName: options.hostName, env, localeData: !!options.localeData, warmSnapshot: !!options.warmSnapshot, debug: !!options.debug, maxHeap, natives: Object.keys(natives), sharedLoopback: !!options.sharedLoopback, jdwp: options.jdwp, javaAgents: options.javaAgents ?? [] });
   initStarted(ready);
   return ready;
 }

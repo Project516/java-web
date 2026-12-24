@@ -21,7 +21,6 @@ export interface InitMessage {
   // JNI names of natives the page implements
   natives: string[];
   // report the download of the runtime
-  progress: boolean;
   // tell the page about listening ports and connect through it to other pages' VMs
   sharedLoopback: boolean;
   // -agentlib:jdwp= options for runs
@@ -114,7 +113,9 @@ export interface AcceptMessage {
   link: MessagePort;
 }
 
-export type ToWorker = InitMessage | RunMessage | FileMessage | RemoveFileMessage | LibraryLoadedMessage | StdinMessage | NativeResultMessage | LibraryMessage | CallMessage | ReleaseMessage | ReadFileMessage | AcceptMessage;
+export type ToWorker = InitMessage | RunMessage | FileMessage | RemoveFileMessage | LibraryLoadedMessage | StdinMessage | NativeResultMessage | LibraryMessage | CallMessage | ReleaseMessage | ReadFileMessage | AcceptMessage
+  // boot.pack, which the page fetches
+  | { type: "bootPack"; data: ArrayBuffer };
 
 export type FromWorker =
   | { type: "ready" }
@@ -124,8 +125,6 @@ export type FromWorker =
   | { type: "native"; id: number; vm: number; name: string; args: unknown[] }
   // System.loadLibrary: the page imports the module at path, from the bytes when it is not under /app/
   | { type: "loadLibrary"; id: number; path: string; bytes?: Uint8Array }
-  // bytes of the runtime downloaded so far
-  | { type: "progress"; done: number; total: number }
   // Java closed a file under /files/downloads/
   | { type: "download"; name: string; data: Uint8Array }
   // with sharedLoopback: a VM opened or closed a listening socket on port
