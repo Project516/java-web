@@ -20,7 +20,7 @@ const RUNTIMES = {
   // CheerpJ's license asks pages to load it from its CDN
   cj: { src: "https://cjrtnc.leaningtech.com/5.1/loader.js", options: { version: 25, status: "none" } },
 };
-async function openRuntime(id, natives = {}) {
+async function openRuntime(id, natives = {}, signal) {
   const frame = document.createElement("iframe");
   frame.className = "runtime";
   frame.title = "Java runtime";
@@ -30,6 +30,7 @@ async function openRuntime(id, natives = {}) {
   const page = frame.contentWindow, doc = frame.contentDocument;
   doc.body.innerHTML = '<pre id="console"></pre>';
   const close = () => frame.remove();
+  signal?.addEventListener("abort", close);
   try {
     await new Promise((resolve, reject) => {
       const script = doc.createElement("script");
@@ -39,6 +40,7 @@ async function openRuntime(id, natives = {}) {
       doc.head.append(script);
     });
     await page.cheerpjInit({ ...RUNTIMES[id].options, natives });
+    signal?.throwIfAborted();
   } catch (e) {
     close();
     throw e;
@@ -123,6 +125,10 @@ const FULL = 800, SMALLEST = 440, STUCK_MS = 4000;
 let studio = null, warm = false, turn = 0, wanted = false, drawing = false, movedAt = -1e9, movingSize = FULL, settle = 0;
 // the fields changed since the last picture, and the version and fields of the last one that worked
 let pending = {}, version = "", good = { version: "", fields: {} };
+// the fields changed since javac was last given the source, which it does not have
+let uncompiled = {};
+// what the last exception showed, to take away once a picture works again
+let stopped = "";
 
 // One picture at a time, always of the latest state. While something moves,
 // pictures shrink on machines too slow for full size.
@@ -135,15 +141,19 @@ async function draw() {
     const changes = pending, moving = performance.now() - movedAt < 200;
     pending = {};
     try {
-      for (const [name, value] of Object.entries(changes)) await studio.java.set(name, value);
       const from = performance.now();
-      const work = studio.java.draw(moving ? movingSize : FULL, turn);
+      // the first write to a new class runs its static initializer, which may never end either
+      const work = (async () => {
+        for (const [name, value] of Object.entries(changes)) await studio.java.set(name, value);
+        return studio.java.draw(moving ? movingSize : FULL, turn);
+      })();
       // the first pictures also download and compile, so only later ones have a limit
       const pixels = await (warm ? within(STUCK_MS, work, "no picture") : work);
       const ms = performance.now() - from;
       put(art, pixels);
       art.style.background = "none";
       colorPage(pixels[0]);
+      if (err.textContent === stopped) err.textContent = "";
       good = { version, fields: { ...(version === good.version ? good.fields : {}), ...changes } };
       cap.textContent = (warm ? `Drawn by Java in ${Math.round(ms)} ms.` : "Drawn by Java.") + " Drag to turn it.";
       if (moving) {
@@ -158,7 +168,8 @@ async function draw() {
         err.textContent = `This version drew nothing for ${STUCK_MS / 1000} seconds, so it was stopped. Look for a loop that never ends.`;
         try { await restart(); } catch { err.textContent += " Java did not start again. Reload the page."; }
       } else {
-        err.textContent = "The program stopped: " + e.message;
+        err.textContent = stopped = "The program stopped: " + e.message;
+        pending = { ...changes, ...pending };
       }
       cap.textContent = "The picture is from the last version that worked";
     }
@@ -191,22 +202,28 @@ art.addEventListener("keydown", (e) => {
   if (step) { e.preventDefault(); turn += step; move(); }
 });
 
+// Finds a field's number in the source: what is before it, and the number.
+const literal = (name) => new RegExp(`(\\b${name}\\s*=\\s*)(-?(?:0x[\\da-f_]+|[\\d_]*\\.?[\\d_]+\\.?(?:e[-+]?\\d+)?[df]?))(?=\\s*[,;])`, "i");
 // A dial changes the running program's field and the number in its source.
 function setField(name, value, text) {
-  const next = ed.value.replace(new RegExp(`\\b${name} = (?:0x[\\da-fA-F]+|[\\d.]+)`), `${name} = ${text}`);
+  const next = ed.value.replace(literal(name), (all, before) => before + text);
   if (next !== ed.value) {
     const at = area.scrollTop;
     ed.value = next;
     area.scrollTop = at;
   }
-  pending[name] = value;
+  pending[name] = uncompiled[name] = value;
 }
-function setDial(name, text) {
+function showDial(name, text) {
   $(name).value = text;
   $("o-" + name).textContent = text;
+}
+function setDial(name, text) {
+  showDial(name, text);
   setField(name, Number(text), text);
 }
-for (const name of ["across", "down", "fade"]) {
+const DIALS = ["across", "down", "fade"];
+for (const name of DIALS) {
   $(name).addEventListener("input", (e) => { setDial(name, e.target.value); move(); });
 }
 for (const button of document.querySelectorAll(".pick")) {
@@ -245,6 +262,7 @@ async function compile() {
   try {
     const javac = await openCompiler();
     if (edit !== edits) return;
+    uncompiled = {};
     const from = performance.now(), result = await javac.compile(ed.value), ms = Math.round(performance.now() - from);
     clearTimeout(slow);
     while (drawing || !studio) await wait(10);
@@ -256,7 +274,11 @@ async function compile() {
       return;
     }
     version = result;
-    pending = {};
+    pending = { ...uncompiled };
+    for (const name of DIALS) {
+      const typed = parseFloat(literal(name).exec(ed.value)?.[2].replaceAll("_", ""));
+      if (!Number.isNaN(typed)) showDial(name, String(typed));
+    }
     await draw();
     if (!err.textContent) cap.textContent = `Compiled by javac in ${ms} ms`;
   } catch (e) {
@@ -298,14 +320,15 @@ for (const lane of lanes) showTime(lane.clock, 0);
 
 // Starts a runtime and has it draw, from nothing to the last picture.
 async function runLane(lane, pictures, show) {
-  const from = performance.now();
-  let runtime;
+  const from = performance.now(), stop = new AbortController();
   const work = (async () => {
-    runtime = await openRuntime(lane.id, { async Java_Race_show(lib, pixels, i) { show(pixels, i, performance.now() - from); } });
+    const runtime = await openRuntime(lane.id, {
+      async Java_Race_show(lib, pixels, i) { if (!stop.signal.aborted) show(pixels, i, performance.now() - from); },
+    }, stop.signal);
     const code = await runtime.page.cheerpjRunMain("Race", JAR, String(RACE_SIZE), String(pictures));
     if (code !== 0) throw new Error(runtime.output().trim() || `exit code ${code}`);
   })();
-  try { await within(RACE_LIMIT_MS, work, "it took too long"); } finally { runtime?.close(); }
+  try { await within(RACE_LIMIT_MS, work, "it took too long"); } finally { stop.abort(); }
 }
 
 const go = $("go"), verdict = $("verdict");
@@ -348,6 +371,7 @@ async function raceAll() {
       });
     } catch (e) {
       lane.failed = true;
+      lane.time = 0;
       lane.note.textContent = "Stopped: " + e.message;
     }
   }));
