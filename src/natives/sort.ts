@@ -27,7 +27,15 @@ const RADIX_MIN = 1 << 19;
 
 // Four passes over bytes, least significant first; the sign bit is flipped in the last.
 function radixSort(a: Int32Array): void {
-  const n = a.length, at = new Int32Array(1024);
+  const n = a.length;
+  let buffer: Int32Array;
+  try {
+    buffer = new Int32Array(n);
+  } catch {
+    a.sort(); // in place, for want of memory
+    return;
+  }
+  const at = new Int32Array(1024);
   for (let i = 0; i < n; i++) {
     const v = a[i];
     at[v & 255]++;
@@ -42,7 +50,7 @@ function radixSort(a: Int32Array): void {
       sum += count;
     }
   }
-  let from = a, to: Int32Array = new Int32Array(n);
+  let from = a, to = buffer;
   for (let pass = 0; pass < 4; pass++) {
     const base = pass << 8, shift = pass << 3, flip = pass === 3 ? 128 : 0;
     for (let i = 0; i < n; i++) {

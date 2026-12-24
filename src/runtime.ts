@@ -914,11 +914,21 @@ function store(bytes: number): [ArrayBuffer, number] | null {
   return [slab, off];
 }
 
-// twice as fast as new Array(n).fill(null) for a few elements
+// A literal takes a fifth of the time of new Array(n).fill(null), and unlike an
+// array grown by push it has no spare room.
 function nulls(n: number): null[] {
-  const a: null[] = [];
-  for (let i = 0; i < n; i++) a.push(null);
-  return a;
+  switch (n) {
+    case 0: return [];
+    case 1: return [null];
+    case 2: return [null, null];
+    case 3: return [null, null, null];
+    case 4: return [null, null, null, null];
+    case 5: return [null, null, null, null, null];
+    case 6: return [null, null, null, null, null, null];
+    case 7: return [null, null, null, null, null, null, null];
+    case 8: return [null, null, null, null, null, null, null, null];
+    default: return new Array(n).fill(null);
+  }
 }
 
 export function newArrayData(elem: string, n: number): ArrayData {
@@ -938,7 +948,7 @@ export function newArrayData(elem: string, n: number): ArrayData {
       case "J": return at ? new BigInt64Array(at[0], at[1], n) : new BigInt64Array(n);
       case "F": return at ? new Float32Array(at[0], at[1], n) : new Float32Array(n);
       case "D": return at ? new Float64Array(at[0], at[1], n) : new Float64Array(n);
-      default: return n <= 16 ? nulls(n) : new Array(n).fill(null);
+      default: return nulls(n);
     }
   } catch (e) {
     // the JS engine's own size limits, below MAX_HEAP for object arrays
