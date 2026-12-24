@@ -798,7 +798,12 @@ function callNested(t: JThread, m: JMethod, args: any[]): any {
   t.push(f);
   const depth = t.depth;
   for (;;) {
-    if (t.depth < depth) return t.ret;
+    if (t.depth < depth) {
+      const v = t.ret;
+      // compiled calls do not use it, so it would keep the object for long
+      t.ret = undefined;
+      return v;
+    }
     const top = t.top;
     if (!f.direct || t.slice <= 0 || t.state !== RUNNABLE || top instanceof NativeFrame || top.needLock) {
       f.direct = false;
