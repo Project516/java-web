@@ -14,6 +14,9 @@ next to itself, or where `cheerpjInit({ runtime: "/path/to/dist/" })` says.
   `jdk/app.pack` holds what a typical program reads beyond that.
   `jdk/javac.pack` holds what javac adds.
   A page fetches each pack the first time it reads a class in it.
+  `jdk/javac.code.json` holds JDK methods the build already compiled, which a
+  page fetches when javac starts. A host should compress it, as GitHub Pages
+  does, and may leave it out, which only makes the first javac run slower.
   A host that compresses ranged responses still works, at the cost of one
   full download of each image file a page reads.
 - A host can leave out the `jdk/<module>.jar` of a module its pages never

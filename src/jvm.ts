@@ -34,7 +34,7 @@ import { PROFILED_HOT } from "./jit.ts";
 import type { SavedJit } from "./jit.ts";
 import { Profile } from "./profile.ts";
 import { CodeStore } from "./savedcode.ts";
-import type { CodeCache } from "./savedcode.ts";
+import type { CodeCache, ShippedCode } from "./savedcode.ts";
 import type { ProfileStore } from "./profile.ts";
 import type { Debugger } from "./debug.ts";
 import { startJdwp } from "./jdwp.ts";
@@ -116,6 +116,8 @@ interface JvmOptions {
   profiles?: ProfileStore;
   // the JIT's code for JDK methods, of earlier runs of the same program (src/savedcode.ts)
   codes?: CodeCache;
+  // the JIT's code for JDK methods that the build ships
+  shipped?: ShippedCode;
   afterBoot?: () => void;
   // the options of -agentlib:jdwp=, to serve a debugger from the main thread on
   jdwp?: string;
@@ -247,6 +249,7 @@ export class JVM {
       if (extra && !this.props.has("http.nonProxyHosts")) this.props.set("http.nonProxyHosts", `localhost|127.*|[::1]|0.0.0.0|[::0]|${addrKey(extra)}`);
     }
     this.exited = new Promise((r) => (this.exitResolve = r));
+    if (opts.shipped && opts.finalization !== false && !this.changesJdk()) this.codes = new CodeStore(this, opts.shipped);
     for (const [k, fn] of Object.entries(builtinNatives)) this.natives.set(k, fn);
     const imagePath = `${opts.javaHome}/lib/modules`;
     this.image = this.fs.stat(imagePath) ? new JImage(this.fs, imagePath) : null;
@@ -1301,7 +1304,7 @@ export class JVM {
       };
       const use = ([profile, code]: unknown[]) => {
         this.profile = new Profile(store, key, profile, () => this.codes?.save());
-        if (codeKey !== null) this.codes = new CodeStore(this, this.opts.codes!, codeKey, code);
+        if (codeKey !== null) (this.codes ??= new CodeStore(this, null)).open(this.opts.codes!, codeKey, code);
         start();
       };
       const saved = [read(() => store.load(key)), codeKey === null ? null : read(() => this.opts.codes!.load(codeKey))];
@@ -1313,9 +1316,15 @@ export class JVM {
   // the key of this run's saved code, or null where it is neither used nor kept
   private codeKey(program: string): string | null {
     const o = this.opts;
-    if (!o.codes || !o.snapshots || o.jdwp !== undefined || o.javaAgents?.length) return null;
-    for (const k of this.props.keys()) if (CHANGES_JDK.test(k)) return null;
+    if (!o.codes || !o.snapshots || this.changesJdk()) return null;
     return JSON.stringify([o.snapshots.build, !!o.finalization, program]);
+  }
+
+  // whether this run may run JDK code other than the image's own
+  private changesJdk() {
+    if (this.opts.jdwp !== undefined || this.opts.javaAgents?.length) return true;
+    for (const k of this.props.keys()) if (CHANGES_JDK.test(k)) return true;
+    return false;
   }
 
   // Starts the VM with no main class; Java can then be called through

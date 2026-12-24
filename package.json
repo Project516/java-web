@@ -38,6 +38,7 @@
     "dist/jdk/*.jar",
     "dist/jdk/app.pack",
     "dist/jdk/javac.pack",
+    "dist/jdk/javac.code.json",
     "dist/jdk/legal/"
   ],
   "publishConfig": {

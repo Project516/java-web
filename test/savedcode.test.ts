@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { nodeVm } from "../src/node.ts";
-import { LM_CLASS } from "../src/jvm.ts";
+import { NodeBackend, nodeVm } from "../src/node.ts";
+import { JVM, LM_CLASS } from "../src/jvm.ts";
+import { MemoryBackend, VFS } from "../src/fs.ts";
+import type { ShippedCode } from "../src/savedcode.ts";
 import { hotspot } from "../scripts/hotspot.ts";
 
 const dirs: string[] = [];
@@ -18,10 +20,11 @@ function tempDir() {
   return d;
 }
 
-function javac(dir: string, body: string) {
+function javac(dir: string, body: string, first = "") {
   writeFileSync(join(dir, "Main.java"), `public class Main {
     static int step(int x) { ${body} }
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+      ${first}
       var map = new java.util.TreeMap<String, Integer>();
       for (int i = 0; i < 4000; i++) map.merge("k" + (i * 31 % 101), 1, Integer::sum);
       var out = new StringBuilder();
@@ -158,4 +161,56 @@ test("a program's own class in a JDK package is not saved", async () => {
   assert.ok(names.some((n) => n.startsWith("java/util/TreeMap.")));
   assert.ok(!names.some((n) => n.startsWith("java/util/Extra.")));
   assert.equal((await run(dir, props)).out, expected);
+});
+
+// runs Main in a VM that keeps nothing of its own, with code a build ships
+async function runShipped(dir: string, shipped: ShippedCode, props: Record<string, string> = {}) {
+  let out = "";
+  const vfs = new VFS();
+  vfs.mount("/", new MemoryBackend());
+  vfs.mount("/jdk", new NodeBackend(join(import.meta.dirname, "..", "build", "jdk")));
+  vfs.mount("/app", new NodeBackend(dir));
+  let loads = 0;
+  const linked: string[] = [];
+  const vm = new JVM({
+    fs: vfs, javaHome: "/jdk", classpath: ["/app"], cwd: "/", props,
+    shipped: { build: shipped.build, load: () => (loads++, shipped.load()) },
+    stdout: (b) => (out += new TextDecoder().decode(b)), stderr: (b) => process.stderr.write(b),
+  });
+  const codes = vm.codes;
+  if (codes) {
+    const take = codes.take.bind(codes);
+    codes.take = (m) => {
+      const code = take(m);
+      if (code) linked.push(`${m.cls.name}.${m.key}`);
+      return code;
+    };
+  }
+  assert.equal(await vm.run(LM_CLASS, "Main", []), 0);
+  return { out, linked, loads, vm };
+}
+
+test("a first run links the code its build ships once it loads a class of javac", async () => {
+  const dir = tempDir();
+  javac(dir, "return x + 1;", 'Class.forName("com.sun.tools.javac.Main");');
+  const expected = java(dir);
+  const training = await runShipped(dir, { build: "a", load: () => null });
+  const image = training.vm.codes!.image("a");
+  assert.ok(image.methods.some((m) => m.name.startsWith("java/util/TreeMap.")));
+  const load = () => image;
+
+  const first = await runShipped(dir, { build: "a", load });
+  assert.deepEqual([first.out, first.loads], [expected, 1]);
+  assert.ok(first.linked.some((n) => n.startsWith("java/util/TreeMap.")));
+  const own = first.vm.codes!.image("a").methods.filter((m) => first.linked.includes(m.name));
+  assert.ok(own.length < first.linked.length / 2, "shipped code is not kept as the run's own");
+
+  const other = await runShipped(dir, { build: "b", load });
+  assert.deepEqual([other.out, other.linked], [expected, []]);
+  const patched = await runShipped(dir, { build: "a", load }, { "jdk.module.patch.0": "java.base=/app/none" });
+  assert.deepEqual([patched.out, patched.loads, patched.vm.codes], [expected, 0, null]);
+
+  const plain = tempDir();
+  javac(plain, "return x + 1;");
+  assert.equal((await runShipped(plain, { build: "a", load })).loads, 0);
 });

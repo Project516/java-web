@@ -176,6 +176,15 @@ const warmSnapshotCache = {
   },
 };
 
+// synchronous, as the VM asks for it while it runs
+function loadShippedCode(): unknown {
+  const xhr = new XMLHttpRequest();
+  xhr.open("GET", new URL("jdk/javac.code.json", config!.runtime).href, false);
+  xhr.responseType = "json";
+  xhr.send();
+  return xhr.status === 200 ? xhr.response : null;
+}
+
 // A snapshot that cannot be restored is dropped, and a second VM boots.
 function retried<T>(start: () => Promise<T>): Promise<T> {
   return start().catch((e) => {
@@ -197,6 +206,7 @@ function newVm(classpath: string[], vmId: number, library = false): JVM {
     snapshots: snapshotCache,
     profiles: { load: loadProfile, save: saveProfile },
     codes: { load: loadCode, save: saveCode },
+    shipped: { build: JAVA_WEB_BUILD, load: loadShippedCode },
     ...(library && config!.warmSnapshot ? { warmSnapshot: true, warmSnapshots: warmSnapshotCache } : {}),
     fs: vfs!,
     javaHome: "/jdk",
