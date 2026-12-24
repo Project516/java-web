@@ -368,14 +368,20 @@ export class HttpBackend implements Backend {
     return this.moduleDirs.hide(off, data, (m) => this.imageMissing(path, `/${m}.jar`));
   }
 
-  // Asks for every module image file at once, without blocking, so the first
-  // listing of the module folders does not wait on one request per module in
-  // turn. imageMissing asks for any still unanswered.
+  // Asks for every module image file, without blocking, so the first listing
+  // of the module folders does not wait on one request per module in turn.
+  // imageMissing asks for any still unanswered. Only a few at a time: over
+  // HTTP/1.1 a synchronous request would otherwise wait for all of them.
   checkImages(): Promise<void> {
     const images = new Set<string>();
     for (const path of this.pack.dirs.keys()) for (const p of this.pack.parts.get(path) ?? []) images.add(p.image);
-    return Promise.all([...images].map((image) =>
-      fetch(this.base + encodePath(image), { method: "HEAD" }).then((r) => this.answered(image, r.status), () => {}))).then(() => {});
+    const rest = images.values();
+    const ask = async () => {
+      for (const image of rest) {
+        await fetch(this.base + encodePath(image), { method: "HEAD" }).then((r) => this.answered(image, r.status), () => {});
+      }
+    };
+    return Promise.all([ask(), ask(), ask(), ask()]).then(() => {});
   }
 
   // Whether the server lacks the image file of a module of the image at path,
