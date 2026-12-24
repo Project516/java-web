@@ -914,6 +914,13 @@ function store(bytes: number): [ArrayBuffer, number] | null {
   return [slab, off];
 }
 
+// twice as fast as new Array(n).fill(null) for a few elements
+function nulls(n: number): null[] {
+  const a: null[] = [];
+  for (let i = 0; i < n; i++) a.push(null);
+  return a;
+}
+
 export function newArrayData(elem: string, n: number): ArrayData {
   if (n > 0x7ffffffd) throw new PendingThrow("java/lang/OutOfMemoryError", "Requested array size exceeds VM limit");
   const bytes = n * ELEM_SIZE[elem];
@@ -931,7 +938,7 @@ export function newArrayData(elem: string, n: number): ArrayData {
       case "J": return at ? new BigInt64Array(at[0], at[1], n) : new BigInt64Array(n);
       case "F": return at ? new Float32Array(at[0], at[1], n) : new Float32Array(n);
       case "D": return at ? new Float64Array(at[0], at[1], n) : new Float64Array(n);
-      default: return new Array(n).fill(null);
+      default: return n <= 16 ? nulls(n) : new Array(n).fill(null);
     }
   } catch (e) {
     // the JS engine's own size limits, below MAX_HEAP for object arrays
