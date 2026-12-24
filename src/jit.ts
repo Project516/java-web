@@ -106,6 +106,8 @@ function namesUnloadable(v: unknown, caller: JClass): boolean {
 // compiled, and compiled methods by the methods inlined into them, so a
 // breakpoint can drop the code that skips it.
 let inlining: Set<JMethod> | null = null;
+// the methods inlined into the code being generated, for saved code to depend on
+let inlined: JMethod[] | null = null;
 const inlinedInto = new WeakMap<JMethod, Set<JMethod>>();
 
 export function dropInlined(m: JMethod) {
@@ -125,6 +127,7 @@ export function forgetCode(m: JMethod) {
 }
 
 function inlinable(callee: JMethod): boolean {
+  inlined?.push(callee);
   if (inlining === null) return true;
   if ((callee.code?.breakpoints ?? 0) > 0) return false;
   inlining.add(callee);
@@ -165,6 +168,7 @@ function compile(t: JThread, m: JMethod) {
         if (jit === null) vm.codes!.drop(m);
       }
       generated = reusable && jit === null;
+      inlined = generated && vm.codes !== null ? [] : null;
       code = jit === null ? generate(t, m) : saved!;
       if (vm.keepJit && reusable) vm.jitCode.set(m, code);
     }
@@ -172,7 +176,8 @@ function compile(t: JThread, m: JMethod) {
     if (consts.some((v) => namesUnloadable(v, m.cls))) pin(m);
     if (dump && m.toString().includes(dump)) console.error(`// ${m}\n${src}`);
     m.jit = jit ?? build(code);
-    if (generated) vm.codes?.keep(m, code);
+    if (generated) vm.codes?.keep(m, code, inlined!);
+    inlined = null;
     vm.profile?.note(m);
     for (const c of inlining ?? []) {
       let callers = inlinedInto.get(c);
@@ -182,6 +187,7 @@ function compile(t: JThread, m: JMethod) {
     if (stats) stats.set(`compiled ${m}`, src.length);
     m.fallbacks = 0;
   } catch (e) {
+    inlined = null;
     if (evalBlocked(e)) disabled = true;
     if (!(e instanceof Unsupported)) t.vm.debug("jit failed for", m.toString(), e);
     if (stats) stats.set(`nojit ${m}: ${e instanceof Error ? e.message : e}`, 1e9);
@@ -1231,6 +1237,9 @@ interface Gen {
 // the method being compiled
 let generating: JMethod | null = null;
 
+// Runs use the code of earlier ones (src/savedcode.ts). What the code assumes of
+// a class of the program must come from a constant, an inlined method or a class
+// that the instructions name, which are what CodeStore.keep looks at.
 function generate(t: JThread, m: JMethod): { src: string; consts: any[] } {
   generating = m;
   try {

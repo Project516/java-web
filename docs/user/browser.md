@@ -225,8 +225,9 @@ different class paths share it.
 
 It also keeps the names of the methods each program's run compiled (16
 programs), so that the next run compiles them sooner, and the JavaScript
-compiled for the JDK's own methods (4 programs), which the next run uses as it
-is. Code for your classes is never kept.
+compiled for them (4 programs), which the next run uses as it is. Code made
+from your classes is used only while each class it was made from is unchanged,
+and code for classes of your own class loaders is never kept.
 
 With `warmSnapshot: true`, `cheerpjRunLibrary` also saves its VM after a call
 returns once its calls have loaded at least 200 classes since boot (one javac
