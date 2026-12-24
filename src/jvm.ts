@@ -385,7 +385,7 @@ export class JVM {
     const name = "[" + c.desc;
     const a = new JClass(name, c.loader, null, (c.access & (ACC_PUBLIC | ACC_PRIVATE | ACC_PROTECTED)) | ACC_FINAL | ACC_ABSTRACT);
     a.component = c;
-    a.superclass = this.loadBoot("java/lang/Object");
+    a.setSuperclass(this.loadBoot("java/lang/Object"));
     a.interfaces = [this.loadBoot("java/lang/Cloneable")!, this.loadBoot("java/io/Serializable")!];
     a.state = INITIALIZED;
     a.unloadable = c.unloadable;
@@ -406,7 +406,7 @@ export class JVM {
     this.classCount++;
     c.hidden = hidden;
     if (hidden) c.unloadable = true;
-    c.superclass = superclass;
+    c.setSuperclass(superclass);
     c.interfaces = interfaces;
     let slot = superclass ? superclass.instanceSlots : 0;
     for (const [i, fm] of cf.fields.entries()) {

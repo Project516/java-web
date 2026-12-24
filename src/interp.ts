@@ -109,7 +109,7 @@ export function interpret(t: JThread, f: Frame, budget: number): number {
   let pc = f.pc;
   let sp = f.sp;
   let ipc = pc;
-  let v: any, w: any, x: any, idx: number, o: any;
+  let v: any, w: any, idx: number, o: any;
   try {
     while (budget-- > 0) {
       ipc = pc;
@@ -180,88 +180,31 @@ export function interpret(t: JThread, f: Frame, budget: number): number {
         case 0x57: sp--; pc++; break;
         case 0x58: sp -= 2; pc++; break;
         case 0x59: stack[sp] = stack[sp - 1]; sp++; pc++; break;
-        case 0x5a: v = stack[sp - 1]; w = stack[sp - 2];
-          stack[sp - 2] = v; stack[sp - 1] = w; stack[sp] = v; sp++; pc++; break;
-        case 0x5b: v = stack[sp - 1]; w = stack[sp - 2]; x = stack[sp - 3];
-          stack[sp - 3] = v; stack[sp - 2] = x; stack[sp - 1] = w; stack[sp] = v; sp++; pc++; break;
-        case 0x5c: stack[sp] = stack[sp - 2]; stack[sp + 1] = stack[sp - 1]; sp += 2; pc++; break;
-        case 0x5d: { // dup2_x1: c b a -> b a c b a
-          const a1 = stack[sp - 1], b1 = stack[sp - 2], c1 = stack[sp - 3];
-          stack[sp - 3] = b1; stack[sp - 2] = a1; stack[sp - 1] = c1; stack[sp] = b1; stack[sp + 1] = a1;
-          sp += 2; pc++; break;
-        }
-        case 0x5e: { // dup2_x2: d c b a -> b a d c b a
-          const a1 = stack[sp - 1], b1 = stack[sp - 2], c1 = stack[sp - 3], d1 = stack[sp - 4];
-          stack[sp - 4] = b1; stack[sp - 3] = a1; stack[sp - 2] = d1; stack[sp - 1] = c1;
-          stack[sp] = b1; stack[sp + 1] = a1; sp += 2; pc++; break;
-        }
-        case 0x5f: v = stack[sp - 1]; stack[sp - 1] = stack[sp - 2]; stack[sp - 2] = v; pc++; break;
-        // arithmetic
         case 0x60: v = stack[--sp]; stack[sp - 1] = (stack[sp - 1] + v) | 0; pc++; break;
-        case 0x61: sp -= 2; stack[sp - 2] = wrap64(stack[sp - 2] + stack[sp]); pc++; break;
-        case 0x62: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] + v); pc++; break;
-        case 0x63: sp -= 2; stack[sp - 2] += stack[sp]; pc++; break;
         case 0x64: v = stack[--sp]; stack[sp - 1] = (stack[sp - 1] - v) | 0; pc++; break;
-        case 0x65: sp -= 2; stack[sp - 2] = wrap64(stack[sp - 2] - stack[sp]); pc++; break;
-        case 0x66: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] - v); pc++; break;
-        case 0x67: sp -= 2; stack[sp - 2] -= stack[sp]; pc++; break;
         case 0x68: v = stack[--sp]; stack[sp - 1] = Math.imul(stack[sp - 1], v); pc++; break;
-        case 0x69: sp -= 2; stack[sp - 2] = wrap64(stack[sp - 2] * stack[sp]); pc++; break;
-        case 0x6a: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] * v); pc++; break;
-        case 0x6b: sp -= 2; stack[sp - 2] *= stack[sp]; pc++; break;
         case 0x6c: v = stack[sp - 1]; if (v === 0) divZero();
           sp--; stack[sp - 1] = (stack[sp - 1] / v) | 0; pc++; break;
-        case 0x6d: v = stack[sp - 2]; if (v === 0n) divZero();
-          sp -= 2; stack[sp - 2] = wrap64(stack[sp - 2] / v); pc++; break;
-        case 0x6e: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] / v); pc++; break;
-        case 0x6f: sp -= 2; stack[sp - 2] /= stack[sp]; pc++; break;
         case 0x70: v = stack[sp - 1]; if (v === 0) divZero();
           sp--; stack[sp - 1] = (stack[sp - 1] % v) | 0; pc++; break;
-        case 0x71: v = stack[sp - 2]; if (v === 0n) divZero();
-          sp -= 2; stack[sp - 2] = stack[sp - 2] % v; pc++; break;
-        case 0x72: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] % v); pc++; break;
-        case 0x73: sp -= 2; stack[sp - 2] %= stack[sp]; pc++; break;
         case 0x74: stack[sp - 1] = (-stack[sp - 1]) | 0; pc++; break;
-        case 0x75: stack[sp - 2] = wrap64(-stack[sp - 2]); pc++; break;
-        case 0x76: stack[sp - 1] = -stack[sp - 1]; pc++; break;
-        case 0x77: stack[sp - 2] = -stack[sp - 2]; pc++; break;
         case 0x78: v = stack[--sp]; stack[sp - 1] = stack[sp - 1] << v; pc++; break;
-        case 0x79: v = stack[--sp]; stack[sp - 2] = wrap64(stack[sp - 2] << BigInt(v & 63)); pc++; break;
         case 0x7a: v = stack[--sp]; stack[sp - 1] = stack[sp - 1] >> v; pc++; break;
-        case 0x7b: v = stack[--sp]; stack[sp - 2] = stack[sp - 2] >> BigInt(v & 63); pc++; break;
         case 0x7c: v = stack[--sp]; stack[sp - 1] = (stack[sp - 1] >>> v) | 0; pc++; break;
-        case 0x7d: v = stack[--sp];
-          stack[sp - 2] = wrap64(BigInt.asUintN(64, stack[sp - 2]) >> BigInt(v & 63)); pc++; break;
         case 0x7e: v = stack[--sp]; stack[sp - 1] &= v; pc++; break;
-        case 0x7f: sp -= 2; stack[sp - 2] &= stack[sp]; pc++; break;
         case 0x80: v = stack[--sp]; stack[sp - 1] |= v; pc++; break;
-        case 0x81: sp -= 2; stack[sp - 2] |= stack[sp]; pc++; break;
         case 0x82: v = stack[--sp]; stack[sp - 1] ^= v; pc++; break;
-        case 0x83: sp -= 2; stack[sp - 2] ^= stack[sp]; pc++; break;
         case 0x84: locals[code[pc + 1]] = (locals[code[pc + 1]] + ((code[pc + 2] << 24) >> 24)) | 0; pc += 3; break;
-        // conversions
-        case 0x85: stack[sp - 1] = BigInt(stack[sp - 1]); stack[sp++] = undefined; pc++; break;
-        case 0x86: stack[sp - 1] = Math.fround(stack[sp - 1]); pc++; break;
-        case 0x87: stack[sp++] = undefined; pc++; break;
-        case 0x88: sp--; stack[sp - 1] = Number(BigInt.asIntN(32, stack[sp - 1])); pc++; break;
-        case 0x89: sp--; stack[sp - 1] = longToFloat(stack[sp - 1]); pc++; break;
-        case 0x8a: stack[sp - 2] = Number(stack[sp - 2]); pc++; break;
-        case 0x8b: stack[sp - 1] = f2i(stack[sp - 1]); pc++; break;
-        case 0x8c: stack[sp - 1] = f2l(stack[sp - 1]); stack[sp++] = undefined; pc++; break;
-        case 0x8d: stack[sp++] = undefined; pc++; break;
-        case 0x8e: sp--; stack[sp - 1] = f2i(stack[sp - 1]); pc++; break;
-        case 0x8f: stack[sp - 2] = f2l(stack[sp - 2]); pc++; break;
-        case 0x90: sp--; stack[sp - 1] = Math.fround(stack[sp - 1]); pc++; break;
         case 0x91: stack[sp - 1] = (stack[sp - 1] << 24) >> 24; pc++; break;
         case 0x92: stack[sp - 1] &= 0xffff; pc++; break;
         case 0x93: stack[sp - 1] = (stack[sp - 1] << 16) >> 16; pc++; break;
-        // comparisons
-        case 0x94: sp -= 3; v = stack[sp - 1]; w = stack[sp + 1];
-          stack[sp - 1] = v > w ? 1 : v < w ? -1 : 0; pc++; break;
-        case 0x95: case 0x96: v = stack[--sp];
-          stack[sp - 1] = fcmp(stack[sp - 1], v, code[pc] === 0x95 ? -1 : 1); pc++; break;
-        case 0x97: case 0x98: sp -= 3; v = stack[sp + 1];
-          stack[sp - 1] = fcmp(stack[sp - 1], v, code[pc] === 0x97 ? -1 : 1); pc++; break;
+        case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f:
+        case 0x61: case 0x62: case 0x63: case 0x65: case 0x66: case 0x67: case 0x69: case 0x6a: case 0x6b:
+        case 0x6d: case 0x6e: case 0x6f: case 0x71: case 0x72: case 0x73: case 0x75: case 0x76: case 0x77:
+        case 0x79: case 0x7b: case 0x7d: case 0x7f: case 0x81: case 0x83: case 0x85: case 0x86: case 0x87:
+        case 0x88: case 0x89: case 0x8a: case 0x8b: case 0x8c: case 0x8d: case 0x8e: case 0x8f: case 0x90:
+        case 0x94: case 0x95: case 0x96: case 0x97: case 0x98:
+          sp = rareOp(code[pc], stack, sp); pc++; break;
         case 0x99: if (stack[--sp] === 0) { v = s16(code, pc); pc += v; if (v < 0 && backedge(t, f, pc, sp)) return budget; } else pc += 3; break;
         case 0x9a: if (stack[--sp] !== 0) { v = s16(code, pc); pc += v; if (v < 0 && backedge(t, f, pc, sp)) return budget; } else pc += 3; break;
         case 0x9b: if (stack[--sp] < 0) { v = s16(code, pc); pc += v; if (v < 0 && backedge(t, f, pc, sp)) return budget; } else pc += 3; break;
@@ -559,6 +502,78 @@ export function interpret(t: JThread, f: Frame, budget: number): number {
     handleError(t, e);
     return budget;
   }
+}
+
+// The one-byte instructions that are rare in most programs: long, float and
+// double arithmetic, conversions, comparisons and the wider dups. V8 throws away
+// a function's optimized code when an instruction of it first runs, so they are
+// kept out of the interpreter loop. Returns the new stack depth.
+function rareOp(op: number, stack: any[], sp: number): number {
+  let v: any, w: any, x: any;
+  switch (op) {
+    case 0x5a: v = stack[sp - 1]; w = stack[sp - 2];
+      stack[sp - 2] = v; stack[sp - 1] = w; stack[sp] = v; sp++; break;
+    case 0x5b: v = stack[sp - 1]; w = stack[sp - 2]; x = stack[sp - 3];
+      stack[sp - 3] = v; stack[sp - 2] = x; stack[sp - 1] = w; stack[sp] = v; sp++; break;
+    case 0x5c: stack[sp] = stack[sp - 2]; stack[sp + 1] = stack[sp - 1]; sp += 2; break;
+    case 0x5d: { // dup2_x1: c b a -> b a c b a
+      const a1 = stack[sp - 1], b1 = stack[sp - 2], c1 = stack[sp - 3];
+      stack[sp - 3] = b1; stack[sp - 2] = a1; stack[sp - 1] = c1; stack[sp] = b1; stack[sp + 1] = a1;
+      sp += 2; break;
+    }
+    case 0x5e: { // dup2_x2: d c b a -> b a d c b a
+      const a1 = stack[sp - 1], b1 = stack[sp - 2], c1 = stack[sp - 3], d1 = stack[sp - 4];
+      stack[sp - 4] = b1; stack[sp - 3] = a1; stack[sp - 2] = d1; stack[sp - 1] = c1;
+      stack[sp] = b1; stack[sp + 1] = a1; sp += 2; break;
+    }
+    case 0x5f: v = stack[sp - 1]; stack[sp - 1] = stack[sp - 2]; stack[sp - 2] = v; break;
+    case 0x61: sp -= 2; stack[sp - 2] = wrap64(stack[sp - 2] + stack[sp]); break;
+    case 0x62: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] + v); break;
+    case 0x63: sp -= 2; stack[sp - 2] += stack[sp]; break;
+    case 0x65: sp -= 2; stack[sp - 2] = wrap64(stack[sp - 2] - stack[sp]); break;
+    case 0x66: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] - v); break;
+    case 0x67: sp -= 2; stack[sp - 2] -= stack[sp]; break;
+    case 0x69: sp -= 2; stack[sp - 2] = wrap64(stack[sp - 2] * stack[sp]); break;
+    case 0x6a: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] * v); break;
+    case 0x6b: sp -= 2; stack[sp - 2] *= stack[sp]; break;
+    case 0x6d: v = stack[sp - 2]; if (v === 0n) divZero();
+      sp -= 2; stack[sp - 2] = wrap64(stack[sp - 2] / v); break;
+    case 0x6e: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] / v); break;
+    case 0x6f: sp -= 2; stack[sp - 2] /= stack[sp]; break;
+    case 0x71: v = stack[sp - 2]; if (v === 0n) divZero();
+      sp -= 2; stack[sp - 2] = stack[sp - 2] % v; break;
+    case 0x72: v = stack[--sp]; stack[sp - 1] = Math.fround(stack[sp - 1] % v); break;
+    case 0x73: sp -= 2; stack[sp - 2] %= stack[sp]; break;
+    case 0x75: stack[sp - 2] = wrap64(-stack[sp - 2]); break;
+    case 0x76: stack[sp - 1] = -stack[sp - 1]; break;
+    case 0x77: stack[sp - 2] = -stack[sp - 2]; break;
+    case 0x79: v = stack[--sp]; stack[sp - 2] = wrap64(stack[sp - 2] << BigInt(v & 63)); break;
+    case 0x7b: v = stack[--sp]; stack[sp - 2] = stack[sp - 2] >> BigInt(v & 63); break;
+    case 0x7d: v = stack[--sp];
+      stack[sp - 2] = wrap64(BigInt.asUintN(64, stack[sp - 2]) >> BigInt(v & 63)); break;
+    case 0x7f: sp -= 2; stack[sp - 2] &= stack[sp]; break;
+    case 0x81: sp -= 2; stack[sp - 2] |= stack[sp]; break;
+    case 0x83: sp -= 2; stack[sp - 2] ^= stack[sp]; break;
+    case 0x85: stack[sp - 1] = BigInt(stack[sp - 1]); stack[sp++] = undefined; break;
+    case 0x86: stack[sp - 1] = Math.fround(stack[sp - 1]); break;
+    case 0x87: stack[sp++] = undefined; break;
+    case 0x88: sp--; stack[sp - 1] = Number(BigInt.asIntN(32, stack[sp - 1])); break;
+    case 0x89: sp--; stack[sp - 1] = longToFloat(stack[sp - 1]); break;
+    case 0x8a: stack[sp - 2] = Number(stack[sp - 2]); break;
+    case 0x8b: stack[sp - 1] = f2i(stack[sp - 1]); break;
+    case 0x8c: stack[sp - 1] = f2l(stack[sp - 1]); stack[sp++] = undefined; break;
+    case 0x8d: stack[sp++] = undefined; break;
+    case 0x8e: sp--; stack[sp - 1] = f2i(stack[sp - 1]); break;
+    case 0x8f: stack[sp - 2] = f2l(stack[sp - 2]); break;
+    case 0x90: sp--; stack[sp - 1] = Math.fround(stack[sp - 1]); break;
+    case 0x94: sp -= 3; v = stack[sp - 1]; w = stack[sp + 1];
+      stack[sp - 1] = v > w ? 1 : v < w ? -1 : 0; break;
+    case 0x95: case 0x96: v = stack[--sp];
+      stack[sp - 1] = fcmp(stack[sp - 1], v, op === 0x95 ? -1 : 1); break;
+    case 0x97: case 0x98: sp -= 3; v = stack[sp + 1];
+      stack[sp - 1] = fcmp(stack[sp - 1], v, op === 0x97 ? -1 : 1); break;
+  }
+  return sp;
 }
 
 // Counts a taken backward branch; true when the method got compiled and the

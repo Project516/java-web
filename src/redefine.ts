@@ -148,6 +148,8 @@ function viewOf(c: JClass): JClass {
     rcp: { value: c.rcp, writable: true },
     ldc: { value: c.ldc, writable: true },
     viewOf: { value: c },
+    // the view stands where c does, so it is not a subclass of c
+    display: { value: [...c.display.slice(0, -1), view] },
   });
   return view;
 }
