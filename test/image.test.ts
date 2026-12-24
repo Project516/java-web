@@ -1,4 +1,4 @@
-// The Node backend over the packaged image (boot.pack and the jdk/*.jar images),
+// The Node backend over the packaged image (boot.pack and the images in jdk/),
 // and dist/node.js, the Node entry `pnpm build` makes; those tests skip until
 // dist/ is built.
 
@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ImageBackend } from "../src/image.ts";
-import { HttpBackend, imagePart, listIndex, packedRange, parsePack } from "../src/browser/http.ts";
+import { HttpBackend, IMAGE_PART, imageFile, imagePart, listIndex, packedRange, parsePack } from "../src/browser/http.ts";
 import { hotspot } from "../scripts/hotspot.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -26,15 +26,20 @@ function pack(entries: [string, string | Uint8Array][]): Uint8Array {
   return Uint8Array.from(parts);
 }
 
+// writes an image, cut into the files the build makes
+function writeImage(dir: string, name: string, data: string | Uint8Array) {
+  const bytes = typeof data === "string" ? enc.encode(data) : data;
+  mkdirSync(join(dir, "jdk", name), { recursive: true });
+  for (let n = 0; n * IMAGE_PART < bytes.length; n++) writeFileSync(join(dir, "jdk", imageFile(name, n)), bytes.subarray(n * IMAGE_PART, (n + 1) * IMAGE_PART));
+}
+
 test("ImageBackend reads the index, packed files and module images", (t) => {
   const warnings: string[] = [];
   t.mock.method(console, "warn", (m: string) => warnings.push(m));
   const dir = mkdtempSync(join(tmpdir(), "jw-image-"));
   try {
-    mkdirSync(join(dir, "jdk"));
-    // image.jar holds "BOOTabcdef", the other image "XYZ"
-    writeFileSync(join(dir, "jdk", "image.jar"), "BOOTabcdef");
-    writeFileSync(join(dir, "jdk", "jdk.other.jar"), "XYZ");
+    writeImage(dir, "image", "BOOTabcdef");
+    writeImage(dir, "jdk.other", "XYZ");
     writeFileSync(join(dir, "boot.pack"), pack([
       ["/index.txt", "d /lib\nf /lib/boot 4 image:0\nf /lib/rest 6 image:4\nf /lib/cut 6 jdk.other:1\nd /modules\nd /modules/jdk.other\nf /modules/jdk.other/x 3 jdk.other:0"],
       ["/lib/boot", "BOOT"],
@@ -60,8 +65,8 @@ test("ImageBackend reads the index, packed files and module images", (t) => {
     assert.equal(b.read("/lib"), null);
     // past the end of a damaged image
     assert.equal(b.read("/lib/cut"), null);
-    assert.deepEqual(warnings, [`java-web: cannot read ${join(dir, "jdk", "jdk.other.jar")}, so the classes in it do not load`]);
-    rmSync(join(dir, "jdk", "image.jar"));
+    assert.deepEqual(warnings, [`java-web: cannot read ${join(dir, "jdk", "jdk.other")}, so the classes in it do not load`]);
+    rmSync(join(dir, "jdk", "image"), { recursive: true });
     assert.throws(() => new ImageBackend(dir), /no packaged JDK image/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -73,10 +78,9 @@ test("a file split across images reads from each part, and a left-out part reads
   t.mock.method(console, "warn", (m: string) => warnings.push(m));
   const dir = mkdtempSync(join(tmpdir(), "jw-image-"));
   try {
-    mkdirSync(join(dir, "jdk"));
     // /lib/modules is "HEAD" "MOD" "TAIL": the middle in its own image
-    writeFileSync(join(dir, "jdk", "image.jar"), "xHEADTAIL");
-    writeFileSync(join(dir, "jdk", "jdk.other.jar"), "MOD");
+    writeImage(dir, "image", "xHEADTAIL");
+    writeImage(dir, "jdk.other", "MOD");
     const boot = pack([["/index.prefix", "0 d /lib\n0 f /lib/modules 11 image:1\n0 p /lib/modules 4 jdk.other:0\n15 7 image:5"]]);
     writeFileSync(join(dir, "boot.pack"), boot);
     const text = (d: Uint8Array | null) => d && new TextDecoder().decode(d);
@@ -84,16 +88,16 @@ test("a file split across images reads from each part, and a left-out part reads
     assert.equal(text(b.read("/lib/modules")), "HEADMODTAIL");
     assert.equal(text(b.readRange("/lib/modules", 2, 4)), "ADMO");
     assert.equal(text(b.readRange("/lib/modules", 5, 20)), "ODTAIL");
-    rmSync(join(dir, "jdk", "jdk.other.jar"));
+    rmSync(join(dir, "jdk", "jdk.other"), { recursive: true });
     const left = new ImageBackend(dir);
     assert.equal(text(left.readRange("/lib/modules", 7, 4)), "TAIL");
     assert.equal(left.readRange("/lib/modules", 4, 3), null);
     assert.equal(left.readRange("/lib/modules", 5, 1), null);
-    assert.deepEqual(warnings, [`java-web: cannot read ${join(dir, "jdk", "jdk.other.jar")}, so the classes in it do not load`]);
+    assert.deepEqual(warnings, [`java-web: cannot read ${join(dir, "jdk", "jdk.other")}, so the classes in it do not load`]);
     const image = parsePack(boot.buffer as ArrayBuffer);
-    assert.deepEqual(imagePart(image, "/lib/modules", 0), { image: "/image.jar", at: 1, len: 4 });
-    assert.deepEqual(imagePart(image, "/lib/modules", 5), { image: "/jdk.other.jar", at: 1, len: 2 });
-    assert.deepEqual(imagePart(image, "/lib/modules", 8), { image: "/image.jar", at: 6, len: 3 });
+    assert.deepEqual(imagePart(image, "/lib/modules", 0), { image: "/image", at: 1, len: 4 });
+    assert.deepEqual(imagePart(image, "/lib/modules", 5), { image: "/jdk.other", at: 1, len: 2 });
+    assert.deepEqual(imagePart(image, "/lib/modules", 8), { image: "/image", at: 6, len: 3 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -102,17 +106,19 @@ test("a file split across images reads from each part, and a left-out part reads
 test("a VM keeps reading the image it started with when an upgrade replaces it", () => {
   const dir = mkdtempSync(join(tmpdir(), "jw-image-"));
   try {
-    mkdirSync(join(dir, "jdk"));
-    writeFileSync(join(dir, "jdk", "image.jar"), "OLD!");
-    writeFileSync(join(dir, "boot.pack"), pack([["/index.txt", "d /lib\nf /lib/x 4 image:0"]]));
+    // long enough for two files, read only once both are replaced
+    const image = (s: string) => s.padEnd(IMAGE_PART, "-") + s;
+    writeImage(dir, "image", image("OLD!"));
+    writeFileSync(join(dir, "boot.pack"), pack([["/index.txt", `d /lib\nf /lib/x 4 image:0\nf /lib/y 4 image:${IMAGE_PART}\nf /lib/both 6 image:${IMAGE_PART - 2}`]]));
     const text = (d: Uint8Array | null) => d && new TextDecoder().decode(d);
     const before = new ImageBackend(dir);
     assert.equal(text(before.read("/lib/x")), "OLD!");
     // as a package manager replaces a file: a new one renamed over it
-    writeFileSync(join(dir, "jdk", "image.new"), "NEW!");
-    renameSync(join(dir, "jdk", "image.new"), join(dir, "jdk", "image.jar"));
-    assert.equal(text(new ImageBackend(dir).read("/lib/x")), "NEW!");
-    assert.equal(text(before.readRange("/lib/x", 0, 4)), "OLD!");
+    writeImage(dir, "new", image("NEW!"));
+    for (const n of [0, 1]) renameSync(join(dir, "jdk", imageFile("new", n)), join(dir, "jdk", imageFile("image", n)));
+    const after = new ImageBackend(dir);
+    assert.deepEqual([after.read("/lib/x"), after.read("/lib/y"), after.read("/lib/both")].map(text), ["NEW!", "NEW!", "--NEW!"]);
+    assert.deepEqual([before.readRange("/lib/x", 0, 4), before.read("/lib/y"), before.read("/lib/both")].map(text), ["OLD!", "OLD!", "--OLD!"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -123,7 +129,7 @@ test("compact index keeps paths, sizes, offsets, and directory order", () => {
   const image = parsePack(buf.buffer as ArrayBuffer);
   assert.deepEqual([...image.index!], [["/", -1], ["/lib", -1], ["/lib/one", 3], ["/lib/two", 4], ["/modules", -1]]);
   assert.deepEqual(listIndex(image.index!, "/lib"), ["one", "two"]);
-  assert.deepEqual(image.offsets.get("/lib/two"), { image: "/image.jar", at: 3 });
+  assert.deepEqual(image.offsets.get("/lib/two"), { image: "/image", at: 3 });
   assert.equal(image.lazy.get("/lib/two"), "javac");
 });
 
@@ -201,7 +207,7 @@ test("dist/node.js loads the code its build shipped only for javac", { skip }, (
   assert.doesNotMatch(hello.stderr, /shipped code loaded/);
 });
 
-// A copy of dist/ without jdk/jdk.localedata.jar, as a host may serve it.
+// A copy of dist/ without jdk/jdk.localedata/, as a host may serve it.
 function leftOut(): string {
   const dir = join(root, "build", "test-left-out");
   rmSync(dir, { recursive: true, force: true });
@@ -209,7 +215,7 @@ function leftOut(): string {
   // copied, so its own directory is this one
   for (const f of ["node.js", "boot.pack"]) copyFileSync(join(root, "dist", f), join(dir, f));
   for (const f of readdirSync(join(root, "dist", "jdk"))) {
-    if (f.endsWith(".jar") && f !== "jdk.localedata.jar" || f.endsWith(".pack")) symlinkSync(join(root, "dist", "jdk", f), join(dir, "jdk", f));
+    if (f !== "jdk.localedata") symlinkSync(join(root, "dist", "jdk", f), join(dir, "jdk", f));
   }
   return dir;
 }
@@ -235,26 +241,23 @@ test("a module whose image file is left out is in no jrt:/ directory, and the re
   assert.deepEqual({ stdout: all.stdout, stderr: all.stderr, code: all.status }, { stdout: expect(true), stderr: "", code: 0 });
 });
 
-// A synchronous XMLHttpRequest that serves dir/jdk/ with Range requests and logs each request to calls
-function rangeXhr(dir: string, calls: string[]) {
+// A synchronous XMLHttpRequest that serves dir/jdk/ and logs each request to calls
+function jdkXhr(dir: string, calls: string[]) {
   return class {
     status = 404;
     response = new ArrayBuffer(0);
     private method = "";
     private path = "";
-    private range: [number, number] | null = null;
     open(method: string, url: string) { this.method = method; this.path = new URL(url).pathname.slice("/jdk".length); }
-    setRequestHeader(_: string, value: string) { const m = /bytes=(\d+)-(\d+)/.exec(value)!; this.range = [+m[1], +m[2] + 1]; }
     getResponseHeader() { return null; }
     send() {
       calls.push(`${this.method} ${this.path}`);
       const file = join(dir, "jdk", this.path);
       if (!existsSync(file)) return;
       const data = readFileSync(file);
-      this.status = this.range ? 206 : 200;
+      this.status = 200;
       if (this.method === "HEAD") return;
-      const part = this.range ? data.subarray(this.range[0], this.range[1]) : data;
-      this.response = part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength);
+      this.response = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
     }
   };
 }
@@ -263,7 +266,7 @@ test("the browser backend hides a module the server lacks as the Node one does",
   t.mock.method(console, "warn", () => {});
   const dir = leftOut();
   const calls: string[] = [];
-  const XHR = rangeXhr(dir, calls);
+  const XHR = jdkXhr(dir, calls);
   const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
   Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
   t.after(() => {
@@ -281,9 +284,9 @@ test("the browser backend hides a module the server lacks as the Node one does",
   assert.ok(http && local && full);
   assert.notDeepEqual(local, full);
   assert.deepEqual(http, local);
-  // each module's image file is asked for once
+  // each module's image is asked for once
   const heads = calls.filter((c) => c.startsWith("HEAD"));
-  assert.ok(heads.includes("HEAD /jdk.localedata.jar"));
+  assert.ok(heads.includes("HEAD /jdk.localedata/0.pack"));
   assert.equal(new Set(heads).size, heads.length);
   const before = calls.length;
   assert.deepEqual(backend.readRange("/lib/modules", start, end - start), local);
@@ -294,7 +297,7 @@ test("the browser backend learns which module files the server has in parallel, 
   t.mock.method(console, "warn", () => {});
   const dir = leftOut();
   const sync: string[] = [];
-  const XHR = rangeXhr(dir, sync);
+  const XHR = jdkXhr(dir, sync);
   let inFlight = 0, most = 0;
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     assert.equal(init?.method, "HEAD");

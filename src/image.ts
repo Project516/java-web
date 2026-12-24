@@ -1,10 +1,10 @@
 // The JDK image as `pnpm build` packages it in dist/, read from disk under
 // Node: boot.pack holds the index and the files and image ranges a typical
-// start reads, and the rest is read at its offset in the jdk/*.jar images.
+// start reads, and the rest is read at its offset in the images, jdk/<image>/<n>.pack.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { imagePart, listIndex, packedRange, parsePack } from "./browser/http.ts";
+import { IMAGE_PART, imageFile, imagePart, listIndex, packedRange, parsePack } from "./browser/http.ts";
 import type { Pack } from "./browser/http.ts";
 import type { Backend, Stat } from "./fs.ts";
 import { ModuleDirs } from "./jimage.ts";
@@ -26,18 +26,18 @@ const unreadable = new Set<string>();
 
 export class ImageBackend implements Backend {
   readonly writable = false;
-  // this VM's descriptor of each image file
-  private readonly fds = new Map<string, number>();
+  // this VM's descriptors of each image's files
+  private readonly fds = new Map<string, number[]>();
   private readonly dir: string;
   private readonly pack: Pack;
-  // modules of the image whose image file is not there
+  // modules of the JDK whose image is not there
   private leftOut: Set<string> | undefined;
   private moduleDirs: ModuleDirs | undefined;
 
   // dir holds boot.pack and jdk/
   constructor(dir: string) {
     this.dir = path.resolve(dir);
-    if (!fs.existsSync(path.join(this.dir, "jdk", "image.jar"))) {
+    if (!fs.existsSync(path.join(this.dir, "jdk", imageFile("image", 0)))) {
       throw new Error(`no packaged JDK image in ${this.dir}: boot.pack needs jdk/ next to it`);
     }
     const buf = fs.readFileSync(path.join(this.dir, "boot.pack"));
@@ -59,8 +59,8 @@ export class ImageBackend implements Backend {
     const dirs = this.pack.dirs.get(p);
     if (!data || !dirs || off + data.length <= dirs[0] || off >= dirs[1]) return data;
     if (this.leftOut === undefined) {
-      const images = (this.pack.parts.get(p) ?? []).map((part) => part.image.slice(1, -".jar".length));
-      this.leftOut = new Set(images.filter((m) => !fs.existsSync(path.join(this.dir, "jdk", `${m}.jar`))));
+      const images = (this.pack.parts.get(p) ?? []).map((part) => part.image.slice(1));
+      this.leftOut = new Set(images.filter((m) => !fs.existsSync(path.join(this.dir, "jdk", imageFile(m, 0)))));
     }
     if (!this.leftOut.size) return data;
     this.moduleDirs ??= ModuleDirs.read((o, n) => this.range(p, o, n));
@@ -82,9 +82,10 @@ export class ImageBackend implements Backend {
       while (n < len) {
         const at = imagePart(this.pack, p, off + n)!;
         image = at.image;
-        let fd = this.fds.get(image);
-        if (fd === undefined) this.fds.set(image, (fd = imageFd(path.join(this.dir, "jdk", image))));
-        const got = fs.readSync(fd, out, n, Math.min(len - n, at.len), at.at);
+        let fds = this.fds.get(image);
+        if (!fds) this.fds.set(image, (fds = this.open(image)));
+        const from = at.at % IMAGE_PART;
+        const got = fs.readSync(fds[Math.floor(at.at / IMAGE_PART)], out, n, Math.min(len - n, at.len, IMAGE_PART - from), from);
         if (got === 0) break;
         n += got;
       }
@@ -97,6 +98,12 @@ export class ImageBackend implements Backend {
       console.warn(`java-web: cannot read ${file}, so the classes in it do not load`);
     }
     return null;
+  }
+
+  // All files of an image at once, so that an upgrade replaces none of them between two reads.
+  private open(image: string): number[] {
+    const files = fs.readdirSync(path.join(this.dir, "jdk", image)).filter((f) => f.endsWith(".pack"));
+    return files.map((_, n) => imageFd(path.join(this.dir, "jdk", imageFile(image, n))));
   }
 
   list(p: string): string[] | null {
