@@ -1145,6 +1145,15 @@ class Operands {
     for (let j = 0; j < this.vals.length; j++) if (this.vals[j]?.mem) this.materialize(j);
   }
 
+  // A frame can resume at a label with every slot in its variable, where a
+  // value that reads one would be computed again from its own result.
+  beforeResume() {
+    for (let i = 0; i < this.vals.length; i++) {
+      const v = this.vals[i];
+      if (v?.vars && !ATOM.test(v.x)) this.materialize(i);
+    }
+  }
+
   // drops the slots from depth on
   truncate(depth: number) {
     if (this.vals.length > depth) this.vals.length = depth;
@@ -1308,6 +1317,7 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
     if (pc < top.skip) continue;
     if (a.leaders.has(pc)) {
       top.ops.label(null);
+      top.ops.beforeResume();
       // other paths reach a jump target with their values in the variables
       if (a.targets.has(pc) && a.depth.has(pc)) top.ops.flush(a.depth.get(pc)!);
       const before: string[] = [];
@@ -1650,7 +1660,8 @@ function compare(v: Val, rel: string): string {
     if (rel[0] === ">" && nan > 0) return `!(${a}${rel === ">" ? "<=" : "<"}${b})`;
     return `${a}${rel}${b}`;
   }
-  if (v.bool !== undefined) return rel === "===" ? `!(${v.bool})` : v.bool;
+  if (v.bool !== undefined && rel === "===") return `!(${v.bool})`;
+  if (v.bool !== undefined && rel === "!==") return v.bool;
   return `${v.x}${rel}0`;
 }
 
@@ -1681,6 +1692,8 @@ function insnCode(g: Gen, b: Body, pc: number) {
   const slow = (pc: number, sp: number) => {
     if (region) return `${ops.spill(sp)}dpc=${pc};dsp=${sp};throw rt.DEOPT;`;
     ops.flush(sp);
+    // the interpreter's result can be null in a slot that held a checked value
+    ops.nn.clear();
     return g.slow(pc, sp);
   };
   // the value k slots below the top, to read once, and its name to read twice
@@ -1767,7 +1780,8 @@ function insnCode(g: Gen, b: Body, pc: number) {
         if (v === undefined) { emit(slow(pc, d)); break; }
         const k = K(v);
         push(k);
-        checked(g, b, k);
+        // a dynamic constant can be null
+        if (v !== null) checked(g, b, k);
       }
       break;
     }
@@ -2040,7 +2054,8 @@ function insnCode(g: Gen, b: Body, pc: number) {
       const k = cls.rcp[idx2] as JClass | undefined;
       // unresolved: the interpreter resolves it only for a non-null value
       if (!k) {
-        const leave = slow(pc, d), x = atom();
+        // first, as it may move the value slow writes out
+        const x = atom(), leave = slow(pc, d);
         if (op === 0xc1) ops.write(d - 1);
         emit(`if(${x}===null){${op === 0xc1 ? `${S(d - 1)}=0;` : ""}}else{${leave}}`);
         break;
