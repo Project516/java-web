@@ -42,7 +42,7 @@ function radixSort(a: Int32Array): void {
       sum += count;
     }
   }
-  let from = a, to = new Int32Array(n);
+  let from = a, to: Int32Array = new Int32Array(n);
   for (let pass = 0; pass < 4; pass++) {
     const base = pass << 8, shift = pass << 3, flip = pass === 3 ? 128 : 0;
     for (let i = 0; i < n; i++) {
