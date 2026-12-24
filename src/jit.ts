@@ -545,6 +545,9 @@ const runtime = {
     }
     return a;
   },
+  aioobe(i: number, length: number, pc: number): never {
+    throw at(new PendingThrow("java/lang/ArrayIndexOutOfBoundsException", `Index ${i} out of bounds for length ${length}`), pc);
+  },
   div0(pc?: number): never { throw at(new PendingThrow("java/lang/ArithmeticException", "/ by zero"), pc); },
   storable(o: JArray, v: JObject, cell: any[], pc: number) {
     if (!v.cls.isAssignableTo(o.cls.component!)) throw at(new PendingThrow("java/lang/ArrayStoreException", v.cls.javaName), pc);
@@ -1013,6 +1016,150 @@ function basicBlocks(m: JMethod, a: Analysis): RegionInfo | null {
 
 // ---- code generation ---------------------------------------------------------
 
+// A value of the operand stack that no statement has put in its variable yet:
+// a JS expression without side effects that cannot throw, parenthesized unless
+// it binds as tight as a name.
+interface Val {
+  x: string;
+  // the locals and stack variables it reads, and whether it reads the heap
+  locals?: number[];
+  vars?: number[];
+  mem?: boolean;
+  // for a comparison's -1, 0 or 1: its operands and the result for NaN
+  cmp?: [string, string, number];
+  // for a 0 or 1: the JS condition that says which
+  bool?: string;
+}
+
+// a name or literal, which costs nothing to read twice
+const ATOM = /^(?:[A-Za-z_]\w*|\d[\d.]*(?:e[+-]?\d+)?n?|\(-[\w.+-]+\))$/;
+// the engine's parser recurses for each level of an expression
+const MAX_EXPRESSION = 120;
+
+// x computed from the values of
+function derived(x: string, ...of: Val[]): Val {
+  let locals: number[] | undefined, vars: number[] | undefined, mem = false;
+  for (const v of of) {
+    if (v.locals) locals = locals ? locals.concat(v.locals) : v.locals;
+    if (v.vars) vars = vars ? vars.concat(v.vars) : v.vars;
+    mem ||= v.mem === true;
+  }
+  return { x, locals, vars, mem };
+}
+
+// The operand stack of a body while its code is generated. A slot without a
+// pending value has it in its variable.
+class Operands {
+  private vals: (Val | undefined)[] = [];
+  // the values pending at a label that a frame can resume at go into their
+  // variables ahead of it, as a resumed frame has them there already
+  private held: Set<Val | undefined> | null = null;
+  private before: string[] = [];
+  // names and constants known not to hold null
+  nn = new Set<string>();
+
+  private S: (i: number) => string;
+  // where a value's assignment to its variable goes
+  out: string[];
+
+  constructor(S: (i: number) => string, out: string[]) {
+    this.S = S;
+    this.out = out;
+  }
+
+  get(i: number): Val {
+    return this.vals[i] ?? { x: this.S(i), vars: [i] };
+  }
+
+  x(i: number): string {
+    return this.vals[i]?.x ?? this.S(i);
+  }
+
+  set(i: number, v: Val) {
+    this.vals[i] = v;
+    if (v.x.length > MAX_EXPRESSION) this.materialize(i);
+  }
+
+  // a statement is about to assign the variable of slot i
+  write(i: number) {
+    this.vals[i] = undefined;
+    for (let j = 0; j < this.vals.length; j++) if (this.vals[j]?.vars?.includes(i)) this.materialize(j);
+    this.nn.delete(this.S(i));
+  }
+
+  label(before: string[] | null) {
+    this.held = before && new Set(this.vals);
+    if (before) this.before = before;
+  }
+
+  materialize(i: number) {
+    const v = this.vals[i];
+    if (!v) return;
+    this.write(i);
+    (this.held?.has(v) ? this.before : this.out).push(`${this.S(i)}=${v.x};`);
+    if (this.nn.has(v.x)) this.nn.add(this.S(i));
+  }
+
+  // slot i as a name or literal
+  atom(i: number): Val {
+    const v = this.vals[i];
+    if (v && !ATOM.test(v.x)) this.materialize(i);
+    return this.get(i);
+  }
+
+  // every slot below depth goes into its variable
+  flush(depth: number) {
+    for (let i = 0; i < depth; i++) this.materialize(i);
+  }
+
+  // the assignments that flush would make, for a path that leaves the code
+  spill(depth: number): string {
+    const vals = this.vals.slice(), nn = new Set(this.nn), out = this.out, held = this.held;
+    this.out = [];
+    this.held = null;
+    this.flush(depth);
+    const text = this.out.join("");
+    this.vals = vals;
+    this.nn = nn;
+    this.out = out;
+    this.held = held;
+    return text;
+  }
+
+  // Before a call with its arguments from base on. What is still pending then,
+  // below them or as an argument of an inlined callee, reads only locals,
+  // constants and lower slots, so any path can spill it and compute it again.
+  beforeCall(base: number, depth: number) {
+    for (let i = 0; i < depth; i++) {
+      const v = this.vals[i];
+      if (v && (v.mem || (i < base ? v.vars : !ATOM.test(v.x) || v.vars?.some((j) => j >= base)))) this.materialize(i);
+    }
+  }
+
+  // the values that read local i, or the heap, are taken before it changes
+  beforeStore(i: number) {
+    for (let j = 0; j < this.vals.length; j++) if (this.vals[j]?.locals?.includes(i)) this.materialize(j);
+  }
+
+  beforeHeapWrite() {
+    for (let j = 0; j < this.vals.length; j++) if (this.vals[j]?.mem) this.materialize(j);
+  }
+
+  // A frame can resume at a label with every slot in its variable, where a
+  // value that reads one would be computed again from its own result.
+  beforeResume() {
+    for (let i = 0; i < this.vals.length; i++) {
+      const v = this.vals[i];
+      if (v?.vars && !ATOM.test(v.x)) this.materialize(i);
+    }
+  }
+
+  // drops the slots from depth on
+  truncate(depth: number) {
+    if (this.vals.length > depth) this.vals.length = depth;
+  }
+}
+
 // A method body being emitted: the compiled method, or a callee inlined into
 // it as a region.
 interface Body {
@@ -1021,15 +1168,12 @@ interface Body {
   L: (i: number) => string;
   S: (i: number) => string;
   out: string[];
+  ops: Operands;
+  // parameters of an inlined callee that are its caller's names and literals
+  sub: (string | undefined)[];
   region: Region | null;
   // instructions before this pc were emitted already, as part of a fused sequence
   skip: number;
-  // operand stack slots known to hold a non-null value: `this` loaded since the last jump target
-  nn: Set<number>;
-  // operand stack slots holding an int constant pushed since the last jump target
-  ic: Map<number, number>;
-  // int locals that hold a constant argument for the whole body
-  lc: Map<number, number>;
 }
 
 interface Region {
@@ -1042,6 +1186,10 @@ interface Region {
   // the invoke in parent, and parent's operand stack below its arguments
   callPc: number;
   base: number;
+  // puts parent's pending values below the arguments in their variables
+  below: string;
+  // whether its code can throw or deoptimize, and so needs a frame rebuilt then
+  throws: boolean;
 }
 
 // How the shared exit leaves compiled code.
@@ -1061,7 +1209,6 @@ interface Gen {
   leave: (target: number) => string;
   t: JThread;
   K: (v: any) => string;
-  vars: Set<string>;
   regions: Body[];
   inlined: number;
   top: Body;
@@ -1137,7 +1284,8 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
   const calling = new Set<Loop>();
   const S = (i: number) => `s${i}`;
   const spillLocals = () => Array.from({ length: nl }, (_, i) => `L[${i}]=l${i};`).join("");
-  const top: Body = { m, a, L, S, out: [], region: null, skip: 0, nn: new Set(), ic: new Map(), lc: new Map() };
+  const code0: string[] = [];
+  const top: Body = { m, a, L, S, out: code0, ops: new Operands(S, code0), sub: [], region: null, skip: 0 };
   const resume = new Set<number>();
   const xcode = (pc: number, sp: number, kind: number) => {
     resume.add(pc);
@@ -1158,18 +1306,25 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
     : "f=rt.own(t,d,T,f);";
   const g: Gen = {
     site, own: () => own,
-    loop: null, leave, t, K, vars: new Set(), regions: [], inlined: 0, top, plan, resume, exit, xcode,
+    loop: null, leave, t, K, regions: [], inlined: 0, top, plan, resume, exit, xcode,
     slow: (pc, sp) => exit(pc, sp, EXIT_FALLBACK),
     call: (pc, sp) => exit(pc, sp, EXIT_INTERPRET),
   };
-  for (let i = 0; i < nl; i++) g.vars.add(L(i));
-  for (let i = 0; i < ns; i++) g.vars.add(S(i));
 
   // where each leader's code starts in top.out; its label is known once all exits are
-  const marks: [number, number][] = [];
+  const marks: { pc: number; at: number; before: string[] }[] = [];
   for (const pc of a.pcs) {
     if (pc < top.skip) continue;
-    if (a.leaders.has(pc)) marks.push([pc, top.out.push("") - 1]);
+    if (a.leaders.has(pc)) {
+      top.ops.label(null);
+      top.ops.beforeResume();
+      // other paths reach a jump target with their values in the variables
+      if (a.targets.has(pc) && a.depth.has(pc)) top.ops.flush(a.depth.get(pc)!);
+      const before: string[] = [];
+      marks.push({ pc, at: top.out.push("") - 1, before });
+      // an instruction that may leave the code is one a frame can resume at
+      top.ops.label(MAY_LEAVE.has(code.code[pc]) ? before : null);
+    }
     if (stored.size) {
       // a header's owner is the loop around its own
       const l = plan.byHeader.get(pc) ?? plan.owner(pc);
@@ -1185,6 +1340,7 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
   // A frame resumes at an exit's pc or, once the call there returns, the next
   // one. Other leaders only keep pc right for handlers and line numbers.
   for (const r of g.regions) {
+    if (!r.region!.throws) continue;
     let q: Body = r;
     while (q.region!.parent.region) q = q.region!.parent;
     resume.add(q.region!.callPc);
@@ -1199,26 +1355,38 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
   // The exits read every stack slot, so a value left in one would live, boxed,
   // through each turn of a loop. A loop that starts on an empty stack drops them.
   // So does one in a variable of an inlined callee.
-  const held = [...g.vars].filter((v) => v[0] === "s" || (stored.size > 0 && v[0] === "i"));
-  const drop = `${held.map((v) => `${v}=`).join("")}0;`;
+  const deopt = g.regions.length ? deoptCatch(g) : "";
+  // the variables of the operand stack and of inlined callees that the code
+  // names; the catch of an exception names s0
+  const named = new Set((S(0) + " " + top.out.join(" ") + marks.map((x) => x.before.join("")).join(" ") + deopt).match(/\b(?:i\d+_[ls]|s)\d+\b/g));
+  const slots = Array.from({ length: ns }, (_, i) => i).filter((i) => named.has(S(i)));
+  const held = [...named].filter((v) => v[0] === "s" || stored.size > 0);
+  const drop = held.length ? `${held.map((v) => `${v}=`).join("")}0;` : "";
   const dropAt = (pc: number) => (a.depth.get(pc) === 0 ? drop : "");
   const enterAt = (pc: number) => (stored.size ? `§O${pc}§` : "");
   const landAt = (pc: number) => (stored.size ? `§R${pc}§` : "");
-  const { mark, start } = markWriter(plan, marks.map(([pc]) => pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)), dropAt, enterAt, landAt);
-  for (const [pc, i] of marks) top.out[i] = mark(pc);
+  const { mark, start } = markWriter(plan, marks.map((x) => x.pc), entries, resumes, new Set(code.handlers.map((h) => h.handler)), dropAt, enterAt, landAt);
+  marks.forEach(({ pc, at, before }, i) => {
+    let code0 = top.out.slice(at + 1, marks[i + 1]?.at).join("");
+    // only a synchronized method can throw as it returns
+    if (!m.isSynchronized) code0 = code0.replaceAll("rt.done(t,f,", "");
+    const label = mark(pc);
+    top.out[at] = before.join("") + (READS_PC.test(code0) ? label : label.slice(0, -`pc=${pc};`.length));
+  });
 
   const params = Array.from({ length: m.argSlots }, (_, i) => `a${i}`);
   const fname = `${m.cls.name}_${m.name}`.replace(/[^A-Za-z0-9_$]/g, "_");
   const out: string[] = [];
   // direct calls pass arguments as parameters and a frame without arrays
-  out.push("", `return (function ${fname}(t,f,d${params.map((p) => "," + p).join("")}){let L,S,pc=0,tm,r,a,v,ic,ifs=0,dpc=0,dsp=0,rp=0,x=0,xs=0,xe=null,cz=0,${[...g.vars].join(",")};`);
-  if (sync) out.push("let lk,nl=false;");
+  out.push("", `return (function ${fname}(t,f,d${params.map((p) => "," + p).join("")}){`);
+  const vars = [...Array.from({ length: nl }, (_, i) => `l${i}`), ...named];
+  const declarations = out.push("") - 1;
   // a long the frame has not set yet is no BigInt
   const typed = (i: number, v: string) => `${L(i)}=${types[i] === "|0" ? `${v}|0` : types[i] === "+" ? `+${v}` : types[i] === "n" ? `typeof ${v}==="bigint"?${v}:0n` : v};`;
   const unset = types.map((type, i) => (type && i >= params.length ? `${L(i)}=0${type === "n" ? "n" : ""};` : "")).join("");
   // a compiled caller leaves the monitor to the callee
   const lock = sync ? `lk=${m.isStatic ? `t.vm.mirror(${K(m.cls)})` : "a0"};if(t.vm.tryMonitorEnter(t,lk))LK[d]=lk;else nl=true;` : "";
-  out.push(`if(f===null){${params.map((p, i) => typed(i, p)).join("")}${unset}${lock}}else{L=f.locals;S=f.stack;pc=f.pc;${sync ? "lk=f.lock;" : ""}${Array.from({ length: nl }, (_, i) => typed(i, `L[${i}]`)).join("")}${Array.from({ length: ns }, (_, i) => `${S(i)}=S[${i}];`).join("")}}`);
+  out.push(`if(f===null){${params.map((p, i) => typed(i, p)).join("")}${unset}${lock}}else{L=f.locals;S=f.stack;pc=f.pc;${sync ? "lk=f.lock;" : ""}${Array.from({ length: nl }, (_, i) => typed(i, `L[${i}]`)).join("")}${slots.map((i) => `${S(i)}=S[${i}];`).join("")}}`);
   // a frame the interpreter left elsewhere steps to the next entry
   const elsewhere = "default:return rt.viaInterpreter(t,f);}";
   // U holds the code, which breaks out of it with t.thrown set
@@ -1237,19 +1405,40 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
   if (body === null) out.push(...top.out);
   else out.push(body);
   out.push(`${plan.body ? "" : elsewhere}}}catch(e){${back}`);
-  if (g.regions.length) out.push(deoptCatch(g));
+  out.push(deopt);
   out.push(`xs=rt.caught(t,f,d,T,pc,e${locked});if(xs>=0){${S(0)}=t.thrown;t.thrown=null;pc=xs;continue;}if(xs<-1){x=-xs-2;xe=e;break X;}${gone}}`);
   // outside the try, since unwind throws when the frames below belong to a nested run of the interpreter
   out.push(`${back}xs=rt.unwind(t,f,d,T,pc${locked});${unwound}}}`);
   // the shared exit: spill into the frame's arrays, then leave as x says
-  const stack = Array.from({ length: ns }, (_, i) => `case ${ns - i}:S[${ns - i - 1}]=${S(ns - i - 1)};`).join("");
+  const stack = Array.from({ length: ns }, (_, i) => `case ${ns - i}:${named.has(S(ns - i - 1)) ? `S[${ns - i - 1}]=${S(ns - i - 1)};` : ""}`).join("");
   out.push(`${back}${own}L=f.locals;S=f.stack;f.pc=x>>>13;xs=x>>>3&1023;${spillLocals()}switch(xs){${stack}}f.sp=xs;return rt.leave(t,f,x,xe);})`);
-  if (/\bvm\./.test(out.join("\n"))) out.splice(2, 0, "const vm=t.vm;");
-  // constants are read from the closure: K[i] would go through an inline cache until the engine optimizes the code
-  const siteConst = (name: string, pc: number) => `,${name}=T+${pc}`;
-  out[0] = `const W=rt.w64,W32=rt.w32,C=rt.c64,SP=rt.SITES,LK=rt.LOCKS,Q=rt.LIMIT,E=rt.E,H=rt.hooks,np=rt.npe${consts.map((_, i) => `,k${i}=K[${i}]`).join("")},T=rt.siteBase(${self})${[...sites].map(([pc, name]) => siteConst(name, pc)).join("")};`;
-  return { src: out.join("\n"), consts };
+  const body1 = out.join("\n");
+  const temps = ["tm", "r", "a", "v", "ic", "ifs=0", "dpc=0", "dsp=0", "rp=0", "x=0", "xs=0", "xe=null", "cz=0"]
+    .filter((d) => new RegExp(`(?<![.\\w$])${d.split("=")[0]}(?![\\w$])`).test(body1));
+  out[declarations] = `${/(?<![.\w$])vm\./.test(body1) ? "const vm=t.vm;" : ""}let ${["L", "S", "pc=0", ...(sync ? ["lk", "nl=false"] : []), ...temps, ...vars].join(",")};`;
+  // constants and the runtime functions that hot code calls are read from the
+  // closure: K[i] and rt.x would go through an inline cache until the engine
+  // optimizes the code
+  const used = new Set<string>();
+  const src = out.join("\n").replace(COLD_OR_MUTABLE, (_, name: string) => {
+    used.add(name);
+    return `rt_${name}`;
+  });
+  const shared = [["SP", "SITES"], ["LK", "LOCKS"], ["Q", "LIMIT"]].filter(([n]) => new RegExp(`\\b${n}[.[]`).test(src)).map(([n, member]) => `,${n}=rt.${member}`).join("");
+  const header = `const W=rt.w64,W32=rt.w32,C=rt.c64,E=rt.E${shared}${[...used].map((n) => `,rt_${n}=rt.${n}`).join("")}${consts.map((_, i) => `,k${i}=K[${i}]`).join("")},T=rt.siteBase(${self})${[...sites].map(([pc, name]) => `,${name}=T+${pc}`).join("")};`;
+  return { src: header + src, consts };
 }
+
+// Code that reads pc if it throws, for the handler and the line number: what
+// else throws names its pc itself.
+const READS_PC = /break U|\(t,null,|\bnew |\bvm\.|\brt\.(?!(?:lcmp|fcmp|f2i|f2l|aioobe|npe|div0|cast|instance|storable|DEOPT)\b)/;
+
+// The runtime's members that compiled code reads through rt: those only cold
+// paths call, which a constant would not speed up, and the one that changes.
+const COLD_OR_MUTABLE = /\brt\.(?!(?:xc|w64|w32|c64|viaInterpreter|caught|unwind|leave|own|left|contend|done|deopted|noteDeopt|frame|JavaThrow|PendingThrow|DEOPT|cast|storable|aioobe|div0|vhTarget)\b)(\w+)/g;
+
+// Code of an inlined region that may throw or deoptimize, or that holds a region that may.
+const CAN_THROW = /\bthrow\b|\bnew |\bvm\.|\brt\.|\bifs=|\bnp\(/;
 
 // Code that may run other Java code, which uses the cells too.
 const RUNS_JAVA = /\(t,null,|rt\.(slowCall|callv|callvMany|concat|vhTarget|basicTarget|memberTarget|virtualTarget|contend)\(|vm\.monitor/;
@@ -1308,13 +1497,17 @@ function markWriter(plan: LoopPlan, marked: number[], entries: Set<number>, resu
     blocks.set(l, new Set([...l.forward, ...l.ent.map((p) => blockOf(l, p))]));
   }
   const openBlocks = (l: Loop) => [...blocks.get(l)!].sort((x, y) => y - x).map((b) => `B${b}:{`).join("");
-  const open = (l: Loop) => {
-    // a resume pc in an inner loop leaves rp for that loop's own switch
-    const cases = l.ent.map((p) => { const b = blockOf(l, p); return `case ${p}:${b === p ? "" : "rp=xs;"}break B${b};`; });
-    return `${enterAt(l.h)}L${l.h}:for(;;){${openBlocks(l)}${cases.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases.join("")}}}` : ""}${dropAt(l.h)}`;
-  };
+  // the cases of l's switch, those that share a block together: a resume pc in
+  // an inner loop leaves rp for that loop's own switch
+  const cases = (l: Loop, from: string) => l.ent.map((p, i) => {
+    const b = blockOf(l, p);
+    if (b === p) return `case ${p}:break B${b};`;
+    const next = l.ent[i + 1];
+    return `case ${p}:${next !== undefined && blockOf(l, next) === b ? "" : `rp=${from};break B${b};`}`;
+  }).join("");
+  const open = (l: Loop) => `${enterAt(l.h)}L${l.h}:for(;;){${openBlocks(l)}${l.ent.length ? `if(rp){xs=rp;rp=0;switch(xs){${cases(l, "xs")}}}` : ""}${dropAt(l.h)}`;
   const { body } = plan;
-  const start = body === null ? "" : `${openBlocks(body)}if(pc!==0){switch(pc){${body.ent.map((p) => { const b = blockOf(body, p); return `case ${p}:${b === p ? "" : "rp=pc;"}break B${b};`; }).join("")}`;
+  const start = body === null ? "" : `${openBlocks(body)}if(pc!==0){switch(pc){${cases(body, "pc")}`;
   const mark = (pc: number) => {
     const o = plan.owner(pc);
     const l = plan.byHeader.get(pc);
@@ -1336,10 +1529,11 @@ function deoptCatch(g: Gen): string {
   const cases = new Map<string, number[]>();
   const exits = [0];
   for (const r of g.regions) {
+    if (!r.region!.throws) continue;
     const chain: Body[] = [];
     for (let q: Body = r; q.region; q = q.region.parent) chain.unshift(q);
     const outer = chain[0].region!;
-    let s = "";
+    let s = chain.map((q) => q.region!.below.replace(/§V\d+,(\d+)§/g, "l$1")).join("");
     chain.forEach((q, k) => {
       const code = q.m.code!;
       const inner = chain[k + 1]?.region;
@@ -1348,11 +1542,12 @@ function deoptCatch(g: Gen): string {
       const at = inner ? `${inner.callPc},${inner.base}` : "dpc,dsp";
       s += `t.push(rt.frame(${g.K(q.m)},[${locals}],[${stack}],${at}));`;
     });
-    exits.push(exitCode(outer.callPc, outer.base, 0));
+    exits[r.region!.id] = exitCode(outer.callPc, outer.base, 0);
     const ids = cases.get(s);
     if (ids) ids.push(r.region!.id);
     else cases.set(s, [r.region!.id]);
   }
+  if (!cases.size) return "";
   const body = [...cases].map(([s, ids]) => `${ids.map((id) => `case ${id}:`).join("")}${s}break;`).join("");
   const callee = `${g.K(g.regions.map((r) => r.m))}[ifs-1]`;
   return `if(ifs!==0){if(e!==rt.DEOPT){dpc=e instanceof rt.PendingThrow&&e.pc!==undefined?e.pc:0;dsp=0;}` +
@@ -1371,31 +1566,31 @@ function genRegion(g: Gen, parent: Body, callee: JMethod, args: string[], result
   const limit = callee.hot >= THRESHOLD / 2 || callee.jit !== null ? HOT_INLINE_BYTES : MAX_INLINE_BYTES;
   if (!info || info.bytes > limit || g.inlined + info.bytes > MAX_INLINED) throw NO_INLINE;
   for (let q: Body | null = parent; q; q = q.region?.parent ?? null) if (q.m === callee) throw NO_INLINE;
-  const code = callee.code!;
   const id = g.regions.length + 1;
   const p = `i${level}_`;
   const label = `R${id}`;
+  const sub: (string | undefined)[] = [], out: string[] = [], S = (i: number) => `${p}s${i}`;
   const b: Body = {
-    m: callee, a: info.a, L: (i) => `${p}l${i}`, S: (i) => `${p}s${i}`, out: [],
-    region: { id, level, result, parent, callPc, base }, skip: 0, nn: new Set(), ic: new Map(), lc: new Map(),
+    m: callee, a: info.a, L: (i) => sub[i] ?? `${p}l${i}`, S, out, ops: new Operands(S, out), sub,
+    region: { id, level, result, parent, callPc, base, below: parent.ops.spill(base), throws: true }, skip: 0,
   };
-  for (let i = 0; i < args.length; i++) {
-    const k = parent.ic.get(base + i);
-    if (k !== undefined && !storedLocals(callee).has(i)) b.lc.set(i, k);
-  }
   const mark = g.regions.length, inlined = g.inlined;
   g.regions.push(b);
   g.inlined += info.bytes;
   try {
-    for (let i = 0; i < code.maxLocals; i++) g.vars.add(b.L(i));
-    for (let i = 0; i < code.maxStack + 2; i++) g.vars.add(b.S(i));
-    for (let i = 0; i < args.length; i++) b.out.push(`${b.L(i)}=${args[i]};`);
+    const written = storedLocals(callee);
+    for (let i = 0; i < args.length; i++) {
+      if (!written.has(i)) sub[i] = args[i];
+      else b.out.push(`${b.L(i)}=${args[i]};`);
+      if (nonNull(parent, args[i])) b.ops.nn.add(b.L(i));
+    }
     const starts = [...info.starts].filter((s) => s !== 0).sort((x, y) => y - x);
-    b.out.push(`ifs=${id};${label}:{`, ...starts.map((s) => `${label}_${s}:{`));
+    const from = b.out.push(`${label}:{`, ...starts.map((s) => `${label}_${s}:{`)) - starts.length - 1;
     let cold = false;
     for (const pc of info.a.pcs) {
       if (pc < b.skip) continue;
       if (info.starts.has(pc)) {
+        if (info.a.depth.has(pc) && !cold) b.ops.flush(info.a.depth.get(pc)!);
         if (pc !== 0) b.out.push("}");
         cold = info.cold.has(pc);
         if (cold) b.out.push(`dpc=${pc};dsp=${info.a.depth.get(pc) ?? 0};throw rt.DEOPT;`);
@@ -1403,8 +1598,15 @@ function genRegion(g: Gen, parent: Body, callee: JMethod, args: string[], result
       if (cold || !info.a.depth.has(pc)) continue;
       insn(g, b, pc);
     }
-    b.out.push("}", `ifs=${parent.region?.id ?? 0};`);
-    return b.out.join("");
+    b.out.push("}");
+    const head = b.out.slice(0, from).join("");
+    let body = b.out.slice(from).join("");
+    if (CAN_THROW.test(body)) return `${head}ifs=${id};${body}ifs=${parent.region?.id ?? 0};`;
+    b.region!.throws = false;
+    // a block that only its last statement leaves needs no label
+    const end = `break ${label};}`;
+    if (starts.length === 0 && body.indexOf(end.slice(0, -1)) === body.length - end.length) body = body.slice(label.length + 2, -end.length);
+    return head + body;
   } catch (e) {
     g.regions.length = mark;
     g.inlined = inlined;
@@ -1428,45 +1630,109 @@ function thisKept(m: JMethod): boolean {
   return k;
 }
 
-// Emits the instruction at pc of body b, then tracks which stack slots are
-// known to be non-null or to hold an int constant.
+// a negative literal in parentheses, so "a- -5" cannot become "a--5"
+const literal = (x: string) => (x.startsWith("-") ? `(${x})` : x);
+
+// whether x, a name or a value of body b, cannot be null
+function nonNull(b: Body, x: string): boolean {
+  return b.ops.nn.has(x) || (x === b.L(0) && thisKept(b.m));
+}
+
+// The name x was checked for null, or was just made: it needs no check until it
+// is assigned or a jump arrives. A debugger may set a local of a suspended frame.
+function checked(g: Gen, b: Body, x: string) {
+  if (g.t.vm.debugger === null && x !== "null" && /^[A-Za-z_]\w*$/.test(x)) b.ops.nn.add(x);
+}
+
+// The statement that throws for a null x, or "" when it cannot be null.
+function npCheck(g: Gen, b: Body, x: string, pc: number): string {
+  if (nonNull(b, x)) return "";
+  checked(g, b, x);
+  return `if(${x}===null)rt.npe(${pc});`;
+}
+
+// The JS condition for `v rel 0`.
+function compare(v: Val, rel: string): string {
+  if (v.cmp) {
+    const [a, b, nan] = v.cmp;
+    // NaN makes the result nan, which may satisfy a relation that NaN fails in JS
+    if (rel[0] === "<" && nan < 0) return `!(${a}${rel === "<" ? ">=" : ">"}${b})`;
+    if (rel[0] === ">" && nan > 0) return `!(${a}${rel === ">" ? "<=" : "<"}${b})`;
+    return `${a}${rel}${b}`;
+  }
+  if (v.bool !== undefined && rel === "===") return `!(${v.bool})`;
+  if (v.bool !== undefined && rel === "!==") return v.bool;
+  return `${v.x}${rel}0`;
+}
+
+// Emits the instruction at pc of body b.
 function insn(g: Gen, b: Body, pc: number) {
-  const c = b.m.code!.code, op = c[pc];
   const d = b.a.depth.get(pc)!;
-  if (b.a.targets.has(pc)) { b.nn.clear(); b.ic.clear(); }
+  if (b.a.targets.has(pc)) {
+    b.ops.truncate(0);
+    b.ops.nn.clear();
+  }
   insnCode(g, b, pc);
-  const x = b.ic.get(d - 2), y = b.ic.get(d - 1);
-  const k = intConst(b.m, pc) ?? (op === 0x15 ? b.lc.get(c[pc + 1]) : op >= 0x1a && op <= 0x1d ? b.lc.get(op - 0x1a) : undefined);
-  if (k !== null && k !== undefined) b.ic.set(d, k);
-  else if (op >= 0x15 && op <= 0x2d) { b.ic.delete(d); b.ic.delete(d + 1); }
-  else if ((op === 0x60 || op === 0x64) && x !== undefined && y !== undefined) {
-    b.ic.delete(d - 1);
-    b.ic.set(d - 2, op === 0x60 ? (x + y) | 0 : (x - y) | 0);
-  } else b.ic.clear();
-  if (op === 0x2a || (op === 0x19 && c[pc + 1] === 0)) {
-    b.nn.delete(d + 1);
-    if (thisKept(b.m)) b.nn.add(d);
-    else b.nn.delete(d);
-  } else if (op >= 0x01 && op <= 0x2d) {
-    b.nn.delete(d);
-    b.nn.delete(d + 1);
-  } else b.nn.clear();
+  b.ops.truncate(d + stackDelta(b.m.cls, b.m.code!.code, pc));
 }
 
 function insnCode(g: Gen, b: Body, pc: number) {
-  const { m, L, S, region } = b;
+  const { m, L, S, ops, region } = b;
   const t = g.t, vm = t.vm, K = g.K;
   const cls = m.cls;
   const cp = cls.cf!.cp;
   const c = m.code!.code;
   const emit = (s: string) => b.out.push(s);
-  // in an inlined region, an instruction that leaves compiled code (most often
-  // one that never ran, so its constant is unresolved) deoptimizes
-  const slow = (pc: number, sp: number) => region ? `dpc=${pc};dsp=${sp};throw rt.DEOPT;` : g.slow(pc, sp);
   let d = b.a.depth.get(pc)!;
   const op = c[pc];
   const next = pc + insnLength(c, pc);
-  const top = (k = 0) => S(d - 1 - k);
+  // in an inlined region, an instruction that leaves compiled code (most often
+  // one that never ran, so its constant is unresolved) deoptimizes; else its
+  // frame may resume at it, with every slot in its variable
+  const slow = (pc: number, sp: number) => {
+    if (region) return `${ops.spill(sp)}dpc=${pc};dsp=${sp};throw rt.DEOPT;`;
+    ops.flush(sp);
+    // the interpreter's result can be null in a slot that held a checked value
+    ops.nn.clear();
+    return g.slow(pc, sp);
+  };
+  // the value k slots below the top, to read once, and its name to read twice
+  const val = (k = 0) => ops.x(d - 1 - k);
+  const atom = (k = 0) => ops.atom(d - 1 - k).x;
+  const push = (x: string) => ops.set(d, { x });
+  // a statement assigns the variable of slot i
+  const assign = (i: number, x: string) => {
+    ops.write(i);
+    emit(`${S(i)}=${x};`);
+  };
+  const unary = (i: number, f: (a: string) => string) => {
+    const v = ops.get(i);
+    ops.set(i, derived(f(v.x), v));
+  };
+  const binary = (i: number, j: number, f: (a: string, b: string) => string) => {
+    const x = ops.get(i), y = ops.get(j);
+    ops.set(i, derived(f(x.x, y.x), x, y));
+  };
+  const load = (i: number) => ops.set(d, b.sub[i] !== undefined ? { x: b.sub[i]! } : { x: L(i), locals: [i] });
+  const store = (i: number, from: number) => {
+    const v = ops.get(from), known = nonNull(b, v.x);
+    ops.truncate(from);
+    ops.beforeStore(i);
+    const name = L(i);
+    if (v.x !== name) emit(`${name}=${v.x};`);
+    ops.nn.delete(name);
+    if (known) ops.nn.add(name);
+  };
+  const increment = (i: number, by: number) => {
+    ops.beforeStore(i);
+    emit(`${L(i)}=(${L(i)}+${by})|0;`);
+  };
+  // the int division or remainder, or with long the long one, after its check
+  const divide = (long: boolean, f: (a: string, b: string) => string) => {
+    const at = d - (long ? 2 : 1), y = ops.atom(at).x;
+    if (!/^[1-9]/.test(y)) emit(`if(${y}===${long ? "0n" : "0"})rt.div0(${pc});`);
+    binary(at - (long ? 2 : 1), at, f);
+  };
   const jump = (target: number) => {
     if (region) return `break R${region.id}_${target};`;
     const { plan } = g;
@@ -1479,154 +1745,185 @@ function insnCode(g: Gen, b: Body, pc: number) {
     const leave = g.leave(target);
     return plan.owner(target) ? (leave ? `{${leave}break B${target};}` : `break B${target};`) : `{${leave}pc=${target};continue D;}`;
   };
-  // V8 keeps a long in a register between operations when each result is known to fit
-  const bits = (o: string) => (g.loop ? `${top(3)}=BigInt.asIntN(64,${top(3)}${o}${top(1)});` : `${top(3)}${o}=${top(1)};`);
+  // jumps if cond holds, taking the top pops slots; the rest go on in variables
+  const branch = (pops: number, cond: () => string, target = pc + s16(c, pc + 1)) => {
+    ops.flush(d - pops);
+    emit(`if(${cond()})${jump(target)}`);
+  };
+  // leaves the elements of the array in slot at in a, the index above it checked
+  const elements = (at: number) => {
+    const i = ops.atom(at + 1).x, array = ops.x(at);
+    if (nonNull(b, array)) emit(`a=${array}.a;`);
+    else if (ATOM.test(array)) emit(`${npCheck(g, b, array, pc)}a=${array}.a;`);
+    else emit(`a=${array};if(a===null)rt.npe(${pc});a=a.a;`);
+    emit(`if(${i}>>>0>=a.length)rt.aioobe(${i},a.length,${pc});`);
+    return i;
+  };
   const idx2 = u16(c, pc + 1);
   switch (op) {
     case 0x00: break;
-    case 0x01: emit(`${S(d)}=null;`); break;
-    case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: emit(`${S(d)}=${op - 3};`); break;
-    case 0x09: case 0x0a: emit(`${S(d)}=${op - 9}n;`); break;
-    case 0x0b: case 0x0c: case 0x0d: emit(`${S(d)}=${op - 0x0b};`); break;
-    case 0x0e: case 0x0f: emit(`${S(d)}=${op - 0x0e};`); break;
-    case 0x10: emit(`${S(d)}=${(c[pc + 1] << 24) >> 24};`); break;
-    case 0x11: emit(`${S(d)}=${s16(c, pc + 1)};`); break;
+    case 0x01: push("null"); break;
+    case 0x02: push("(-1)"); break;
+    case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: push(`${op - 3}`); break;
+    case 0x09: case 0x0a: push(`${op - 9}n`); break;
+    case 0x0b: case 0x0c: case 0x0d: push(`${op - 0x0b}`); break;
+    case 0x0e: case 0x0f: push(`${op - 0x0e}`); break;
+    case 0x10: push(literal(`${(c[pc + 1] << 24) >> 24}`)); break;
+    case 0x11: push(literal(`${s16(c, pc + 1)}`)); break;
     case 0x12: case 0x13: case 0x14: {
       const i = op === 0x12 ? c[pc + 1] : idx2;
       const tag = cpTag(cp, i), value = cpValue(cp, i);
-      if (tag === Tag.Integer || tag === Tag.Float || tag === Tag.Double) emit(`${S(d)}=${numLit(value as number)};`);
-      else if (tag === Tag.Long) emit(`${S(d)}=${value}n;`);
+      if (tag === Tag.Integer || tag === Tag.Float || tag === Tag.Double) push(literal(numLit(value as number)));
+      else if (tag === Tag.Long) push(literal(`${value}n`));
       else {
         const v = cls.ldc[i];
         if (v === undefined) { emit(slow(pc, d)); break; }
-        emit(`${S(d)}=${K(v)};`);
+        const k = K(v);
+        push(k);
+        // a dynamic constant can be null
+        if (v !== null) checked(g, b, k);
       }
       break;
     }
-    case 0x15: case 0x16: case 0x17: case 0x18: case 0x19: emit(`${S(d)}=${L(c[pc + 1])};`); break;
-    case 0x1a: case 0x1b: case 0x1c: case 0x1d: emit(`${S(d)}=${L(op - 0x1a)};`); break;
-    case 0x1e: case 0x1f: case 0x20: case 0x21: emit(`${S(d)}=${L(op - 0x1e)};`); break;
-    case 0x22: case 0x23: case 0x24: case 0x25: emit(`${S(d)}=${L(op - 0x22)};`); break;
-    case 0x26: case 0x27: case 0x28: case 0x29: emit(`${S(d)}=${L(op - 0x26)};`); break;
-    case 0x2a: case 0x2b: case 0x2c: case 0x2d: emit(`${S(d)}=${L(op - 0x2a)};`); break;
-    case 0x2e: case 0x2f: case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35:
-      emit(`if(${top(1)}===null)np(${pc});a=${top(1)}.a;if(${top()}>>>0>=a.length)rt.arr(${top(1)},${top()},${pc});${top(1)}=a[${top()}];`);
+    case 0x15: case 0x16: case 0x17: case 0x18: case 0x19: load(c[pc + 1]); break;
+    case 0x1a: case 0x1b: case 0x1c: case 0x1d: load(op - 0x1a); break;
+    case 0x1e: case 0x1f: case 0x20: case 0x21: load(op - 0x1e); break;
+    case 0x22: case 0x23: case 0x24: case 0x25: load(op - 0x22); break;
+    case 0x26: case 0x27: case 0x28: case 0x29: load(op - 0x26); break;
+    case 0x2a: case 0x2b: case 0x2c: case 0x2d: load(op - 0x2a); break;
+    case 0x2e: case 0x2f: case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: {
+      const i = elements(d - 2);
+      assign(d - 2, `a[${i}]`);
       break;
-    case 0x36: case 0x38: case 0x3a: emit(`${L(c[pc + 1])}=${top()};`); break;
-    case 0x37: case 0x39: emit(`${L(c[pc + 1])}=${top(1)};`); break;
-    case 0x3b: case 0x3c: case 0x3d: case 0x3e: emit(`${L(op - 0x3b)}=${top()};`); break;
-    case 0x3f: case 0x40: case 0x41: case 0x42: emit(`${L(op - 0x3f)}=${top(1)};`); break;
-    case 0x43: case 0x44: case 0x45: case 0x46: emit(`${L(op - 0x43)}=${top()};`); break;
-    case 0x47: case 0x48: case 0x49: case 0x4a: emit(`${L(op - 0x47)}=${top(1)};`); break;
-    case 0x4b: case 0x4c: case 0x4d: case 0x4e: emit(`${L(op - 0x4b)}=${top()};`); break;
-    case 0x4f: case 0x51: case 0x55: case 0x56:
-      emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});a[${top(1)}]=${top()};`);
+    }
+    case 0x36: case 0x38: case 0x3a: store(c[pc + 1], d - 1); break;
+    case 0x37: case 0x39: store(c[pc + 1], d - 2); break;
+    case 0x3b: case 0x3c: case 0x3d: case 0x3e: store(op - 0x3b, d - 1); break;
+    case 0x3f: case 0x40: case 0x41: case 0x42: store(op - 0x3f, d - 2); break;
+    case 0x43: case 0x44: case 0x45: case 0x46: store(op - 0x43, d - 1); break;
+    case 0x47: case 0x48: case 0x49: case 0x4a: store(op - 0x47, d - 2); break;
+    case 0x4b: case 0x4c: case 0x4d: case 0x4e: store(op - 0x4b, d - 1); break;
+    case 0x4f: case 0x50: case 0x51: case 0x52: case 0x55: case 0x56: {
+      const at = d - (op === 0x50 || op === 0x52 ? 4 : 3);
+      const v = ops.x(at + 2);
+      ops.truncate(at + 2);
+      ops.beforeHeapWrite();
+      const i = elements(at);
+      emit(`a[${i}]=${v};`);
       break;
-    case 0x54:
-      emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});a[${top(1)}]=${top(2)}.cls===${K(vm.primArrayClass("Z"))}?${top()}&1:${top()};`);
+    }
+    case 0x54: {
+      const array = atom(2), v = atom(0);
+      ops.truncate(d - 1);
+      ops.beforeHeapWrite();
+      const i = elements(d - 3);
+      emit(`a[${i}]=${array}.cls===${K(vm.primArrayClass("Z"))}?${v}&1:${v};`);
       break;
-    case 0x50: case 0x52:
-      emit(`if(${top(3)}===null)np(${pc});a=${top(3)}.a;if(${top(2)}>>>0>=a.length)rt.arr(${top(3)},${top(2)},${pc});a[${top(2)}]=${top(1)};`);
-      break;
+    }
     case 0x53: {
       // [array class, value class] of the store checked last here
       const cell = K([null, null]);
-      emit(`if(${top(2)}===null)np(${pc});a=${top(2)}.a;if(${top(1)}>>>0>=a.length)rt.arr(${top(2)},${top(1)},${pc});` +
-        `if(${top()}!==null&&(${top()}.cls!==${cell}[1]||${top(2)}.cls!==${cell}[0]))rt.storable(${top(2)},${top()},${cell},${pc});a[${top(1)}]=${top()};`);
+      const array = atom(2), v = atom(0);
+      ops.truncate(d - 1);
+      ops.beforeHeapWrite();
+      const i = elements(d - 3);
+      emit(`if(${v}!==null&&(${v}.cls!==${cell}[1]||${array}.cls!==${cell}[0]))rt.storable(${array},${v},${cell},${pc});a[${i}]=${v};`);
       break;
     }
     case 0x57: case 0x58: break;
-    case 0x59: emit(`${S(d)}=${top()};`); break;
-    case 0x5a: emit(`${S(d)}=${top()};${top()}=${top(1)};${top(1)}=${S(d)};`); break;
-    case 0x5b: emit(`${S(d)}=${top()};${top()}=${top(1)};${top(1)}=${top(2)};${top(2)}=${S(d)};`); break;
-    case 0x5c: emit(`${S(d)}=${top(1)};${S(d + 1)}=${top()};`); break;
-    case 0x5d: emit(`${S(d + 1)}=${top()};${S(d)}=${top(1)};${top()}=${top(2)};${top(1)}=${S(d + 1)};${top(2)}=${S(d)};`); break;
-    case 0x5e: emit(`${S(d + 1)}=${top()};${S(d)}=${top(1)};${top()}=${top(2)};${top(1)}=${top(3)};${top(2)}=${S(d + 1)};${top(3)}=${S(d)};`); break;
-    case 0x5f: emit(`v=${top()};${top()}=${top(1)};${top(1)}=v;`); break;
-    case 0x60: emit(`${top(1)}=(${top(1)}+${top()})|0;`); break;
-    case 0x61: emit(`${top(3)}=BigInt.asIntN(64,${top(3)}+${top(1)});`); break;
-    case 0x62: emit(`${top(1)}=Math.fround(${top(1)}+${top()});`); break;
-    case 0x63: emit(`${top(3)}+=${top(1)};`); break;
-    case 0x64: emit(`${top(1)}=(${top(1)}-${top()})|0;`); break;
-    case 0x65: emit(`${top(3)}=BigInt.asIntN(64,${top(3)}-${top(1)});`); break;
-    case 0x66: emit(`${top(1)}=Math.fround(${top(1)}-${top()});`); break;
-    case 0x67: emit(`${top(3)}-=${top(1)};`); break;
-    case 0x68: emit(`${top(1)}=Math.imul(${top(1)},${top()});`); break;
-    case 0x69: emit(`${top(3)}=BigInt.asIntN(64,${top(3)}*${top(1)});`); break;
-    case 0x6a: emit(`${top(1)}=Math.fround(${top(1)}*${top()});`); break;
-    case 0x6b: emit(`${top(3)}*=${top(1)};`); break;
-    case 0x6c: emit(`if(${top()}===0)rt.div0(${pc});${top(1)}=(${top(1)}/${top()})|0;`); break;
-    case 0x6d: emit(`if(${top(1)}===0n)rt.div0(${pc});${top(3)}=BigInt.asIntN(64,${top(3)}/${top(1)});`); break;
-    case 0x6e: emit(`${top(1)}=Math.fround(${top(1)}/${top()});`); break;
-    case 0x6f: emit(`${top(3)}/=${top(1)};`); break;
-    case 0x70: emit(`if(${top()}===0)rt.div0(${pc});${top(1)}=(${top(1)}%${top()})|0;`); break;
-    case 0x71: emit(`if(${top(1)}===0n)rt.div0(${pc});${bits("%")}`); break;
-    case 0x72: emit(`${top(1)}=Math.fround(${top(1)}%${top()});`); break;
-    case 0x73: emit(`${top(3)}%=${top(1)};`); break;
-    case 0x74: emit(`${top()}=(-${top()})|0;`); break;
-    case 0x75: emit(`${top(1)}=BigInt.asIntN(64,-${top(1)});`); break;
-    case 0x76: emit(`${top()}=-${top()};`); break;
-    case 0x77: emit(`${top(1)}=-${top(1)};`); break;
-    case 0x78: emit(`${top(1)}<<=${top()};`); break;
-    case 0x79: emit(`${top(2)}=${BINARY[0x79](top(2), constOr(b, d - 1))};`); break;
-    case 0x7a: emit(`${top(1)}>>=${top()};`); break;
-    case 0x7b: emit(`${top(2)}=${BINARY[0x7b](top(2), constOr(b, d - 1))};`); break;
-    case 0x7c: emit(`${top(1)}=(${top(1)}>>>${top()})|0;`); break;
-    case 0x7d: emit(`${top(2)}=${BINARY[0x7d](top(2), constOr(b, d - 1))};`); break;
-    case 0x7e: emit(`${top(1)}&=${top()};`); break;
-    case 0x7f: emit(bits("&")); break;
-    case 0x80: emit(`${top(1)}|=${top()};`); break;
-    case 0x81: emit(bits("|")); break;
-    case 0x82: emit(`${top(1)}^=${top()};`); break;
-    case 0x83: emit(bits("^")); break;
-    case 0x84: emit(`${L(c[pc + 1])}=(${L(c[pc + 1])}+${(c[pc + 2] << 24) >> 24})|0;`); break;
+    case 0x59: {
+      const v = ops.get(d - 1);
+      if (ATOM.test(v.x)) ops.set(d, v);
+      else {
+        ops.materialize(d - 1);
+        ops.set(d, ops.get(d - 1));
+      }
+      break;
+    }
+    case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f:
+      ops.flush(d);
+      if (op === 0x5a) emit(`${S(d)}=${S(d - 1)};${S(d - 1)}=${S(d - 2)};${S(d - 2)}=${S(d)};`);
+      else if (op === 0x5b) emit(`${S(d)}=${S(d - 1)};${S(d - 1)}=${S(d - 2)};${S(d - 2)}=${S(d - 3)};${S(d - 3)}=${S(d)};`);
+      else if (op === 0x5c) emit(`${S(d)}=${S(d - 2)};${S(d + 1)}=${S(d - 1)};`);
+      else if (op === 0x5d) emit(`${S(d + 1)}=${S(d - 1)};${S(d)}=${S(d - 2)};${S(d - 1)}=${S(d - 3)};${S(d - 2)}=${S(d + 1)};${S(d - 3)}=${S(d)};`);
+      else if (op === 0x5e) emit(`${S(d + 1)}=${S(d - 1)};${S(d)}=${S(d - 2)};${S(d - 1)}=${S(d - 3)};${S(d - 2)}=${S(d - 4)};${S(d - 3)}=${S(d + 1)};${S(d - 4)}=${S(d)};`);
+      else emit(`v=${S(d - 1)};${S(d - 1)}=${S(d - 2)};${S(d - 2)}=v;`);
+      ops.nn.clear();
+      break;
+    case 0x60: case 0x62: case 0x64: case 0x66: case 0x68: case 0x6a: case 0x6e: binary(d - 2, d - 1, BINARY[op]); break;
+    case 0x61: case 0x63: case 0x65: case 0x67: case 0x69: case 0x6b: case 0x6f: binary(d - 4, d - 2, BINARY[op]); break;
+    case 0x6c: divide(false, (x, y) => `((${x}/${y})|0)`); break;
+    case 0x6d: divide(true, (x, y) => `BigInt.asIntN(64,${x}/${y})`); break;
+    case 0x70: divide(false, (x, y) => `((${x}%${y})|0)`); break;
+    // V8 keeps a long in a register between operations when each result is known to fit
+    case 0x71: divide(true, (x, y) => (g.loop ? `BigInt.asIntN(64,${x}%${y})` : `(${x}%${y})`)); break;
+    case 0x72: binary(d - 2, d - 1, (x, y) => `Math.fround(${x}%${y})`); break;
+    case 0x73: binary(d - 4, d - 2, (x, y) => `(${x}%${y})`); break;
+    case 0x74: case 0x76: unary(d - 1, UNARY[op]); break;
+    case 0x75: case 0x77: unary(d - 2, UNARY[op]); break;
+    case 0x78: case 0x7a: case 0x7c: case 0x7e: case 0x80: case 0x82: binary(d - 2, d - 1, BINARY[op]); break;
+    case 0x79: case 0x7b: case 0x7d: {
+      binary(d - 3, d - 1, BINARY[op]);
+      break;
+    }
+    case 0x7f: case 0x81: case 0x83:
+      binary(d - 4, d - 2, (x, y) => (g.loop ? `BigInt.asIntN(64,${BINARY[op](x, y)})` : BINARY[op](x, y)));
+      break;
+    case 0x84: increment(c[pc + 1], (c[pc + 2] << 24) >> 24); break;
     case 0x85: {
       const then = g.loop === null || b.a.targets.has(next) ? 0 : c[next];
       // BigInt(int) allocates unless the next operation takes it as 64 bits
       if (then === 0x94) {
         // an int compares with a long as a double does: rounding keeps the order, and an int is exact
-        emit(`v=${l2d(top(2))};${top(2)}=v>${top()}?1:v<${top()}?-1:0;`);
+        const x = ops.get(d - 3), y = ops.get(d - 1), wide = l2d(x.x);
+        ops.truncate(d - 3);
+        ops.set(d - 3, { ...derived(`rt.lcmp(${wide},${y.x})`, x, y), cmp: [wide, y.x, 0] });
         b.skip = next + 1;
-      } else if (then === 0x61 || then === 0x65 || then === 0x69 || then === 0x7f || then === 0x81 || then === 0x83) emit(`${top()}=BigInt(${top()});`);
-      else emit(`${top()}=${i2l(top())};`);
+      } else if (then === 0x61 || then === 0x65 || then === 0x69 || then === 0x7f || then === 0x81 || then === 0x83) unary(d - 1, (x) => `BigInt(${x})`);
+      else unary(d - 1, i2l);
       break;
     }
-    case 0x86: emit(`${top()}=Math.fround(${top()});`); break;
-    case 0x87: break;
-    case 0x88: emit(`${top(1)}=${l2i(top(1))};`); break;
-    case 0x89: emit(`${top(1)}=rt.longToFloat(${top(1)});`); break;
-    case 0x8a: emit(`${top(1)}=${l2d(top(1))};`); break;
-    case 0x8b: emit(`${top()}=rt.f2i(${top()});`); break;
-    case 0x8c: emit(`${top()}=rt.f2l(${top()});`); break;
-    case 0x8d: break;
-    case 0x8e: emit(`${top(1)}=rt.f2i(${top(1)});`); break;
-    case 0x8f: emit(`${top(1)}=rt.f2l(${top(1)});`); break;
-    case 0x90: emit(`${top(1)}=Math.fround(${top(1)});`); break;
-    case 0x91: emit(`${top()}=(${top()}<<24)>>24;`); break;
-    case 0x92: emit(`${top()}&=65535;`); break;
-    case 0x93: emit(`${top()}=(${top()}<<16)>>16;`); break;
-    case 0x94: emit(`${top(3)}=rt.lcmp(${top(3)},${top(1)});`); break;
-    case 0x95: case 0x96: emit(`${top(1)}=rt.fcmp(${top(1)},${top()},${op === 0x95 ? -1 : 1});`); break;
-    case 0x97: case 0x98: emit(`${top(3)}=rt.fcmp(${top(3)},${top(1)},${op === 0x97 ? -1 : 1});`); break;
+    case 0x86: case 0x8b: case 0x8c: case 0x91: case 0x92: case 0x93: unary(d - 1, UNARY[op]); break;
+    case 0x87: case 0x8d: break;
+    case 0x88: case 0x89: case 0x8a: case 0x8e: case 0x8f: case 0x90: unary(d - 2, UNARY[op]); break;
+    case 0x94: {
+      const x = ops.get(d - 4), y = ops.get(d - 2);
+      ops.truncate(d - 4);
+      ops.set(d - 4, { ...derived(`rt.lcmp(${x.x},${y.x})`, x, y), cmp: [x.x, y.x, 0] });
+      break;
+    }
+    case 0x95: case 0x96: case 0x97: case 0x98: {
+      const wide = op >= 0x97 ? 2 : 1, nan = op & 1 ? -1 : 1;
+      const x = ops.get(d - 2 * wide), y = ops.get(d - wide);
+      ops.truncate(d - 2 * wide);
+      ops.set(d - 2 * wide, { ...derived(`rt.fcmp(${x.x},${y.x},${nan})`, x, y), cmp: [x.x, y.x, nan] });
+      break;
+    }
     case 0x99: case 0x9a: case 0x9b: case 0x9c: case 0x9d: case 0x9e: {
       const rel = ["===", "!==", "<", ">=", ">", "<="][op - 0x99];
-      emit(`if(${top()}${rel}0)${jump(pc + s16(c, pc + 1))}`);
+      branch(1, () => compare(ops.get(d - 1), rel));
       break;
     }
     case 0x9f: case 0xa0: case 0xa1: case 0xa2: case 0xa3: case 0xa4: {
       const rel = ["===", "!==", "<", ">=", ">", "<="][op - 0x9f];
-      emit(`if(${top(1)}${rel}${top()})${jump(pc + s16(c, pc + 1))}`);
+      branch(2, () => `${val(1)}${rel}${val(0)}`);
       break;
     }
-    case 0xa5: emit(`if(${top(1)}===${top()})${jump(pc + s16(c, pc + 1))}`); break;
-    case 0xa6: emit(`if(${top(1)}!==${top()})${jump(pc + s16(c, pc + 1))}`); break;
-    case 0xa7: emit(jump(pc + s16(c, pc + 1))); break;
-    case 0xc8: emit(jump(pc + s32(c, pc + 1))); break;
-    case 0xc6: emit(`if(${top()}===null)${jump(pc + s16(c, pc + 1))}`); break;
-    case 0xc7: emit(`if(${top()}!==null)${jump(pc + s16(c, pc + 1))}`); break;
+    case 0xa5: branch(2, () => `${val(1)}===${val(0)}`); break;
+    case 0xa6: branch(2, () => `${val(1)}!==${val(0)}`); break;
+    case 0xa7: ops.flush(d); emit(jump(pc + s16(c, pc + 1))); break;
+    case 0xc8: ops.flush(d); emit(jump(pc + s32(c, pc + 1))); break;
+    case 0xc6: {
+      const x = val();
+      branch(1, () => `${x}===null`);
+      checked(g, b, x);
+      break;
+    }
+    case 0xc7: branch(1, () => `${val()}!==null`); break;
     case 0xaa: case 0xab: {
       const p = (pc + 4) & ~3;
-      emit(`switch(${top()}){`);
+      ops.flush(d - 1);
+      emit(`switch(${val()}){`);
       if (op === 0xaa) {
         const lo = s32(c, p + 4), hi = s32(c, p + 8);
         for (let k = lo; k <= hi; k++) emit(`case ${k}:${jump(pc + s32(c, p + 12 + (k - lo) * 4))}`);
@@ -1637,116 +1934,172 @@ function insnCode(g: Gen, b: Body, pc: number) {
       break;
     }
     case 0xac: case 0xad: case 0xae: case 0xaf: case 0xb0: case 0xb1: {
-      const v = op === 0xb1 ? "undefined" : op === 0xad || op === 0xaf ? top(1) : top();
+      const v = op === 0xb1 ? "undefined" : op === 0xad || op === 0xaf ? val(1) : val();
       if (region) {
         emit(`${region.result !== null && op !== 0xb1 ? `${region.result}=${v};` : ""}break R${region.id};`);
         break;
       }
-      emit(m.isSynchronized
-        ? `if(f===null){LK[d]=null;t.vm.monitorExit(t,lk);return ${v};}return rt.done(t,f,d,${v});`
-        : `return f===null?${v}:rt.done(t,f,d,${v});`);
+      // read before the monitor goes, and written out once
+      const named = op === 0xb1 || ATOM.test(v), res = named ? v : "v";
+      emit((named ? "" : `v=${v};`) + (m.isSynchronized
+        ? `if(f===null){LK[d]=null;t.vm.monitorExit(t,lk);return ${res};}return rt.done(t,f,d,${res});`
+        : `return f===null?${res}:rt.done(t,f,d,${res});`));
       break;
     }
     case 0xb2: case 0xb3: {
       const fld = cls.rcp[idx2] as JField | undefined;
       if (!fld || fld.cls.state !== INITIALIZED) { emit(slow(pc, d)); break; }
       const st = `${K(fld.cls)}.statics[${fld.slot}]`;
-      if (op === 0xb2) emit(`${S(d)}=${st};`);
-      else emit(`${st}=${fld.wide ? top(1) : top()};`);
+      if (op === 0xb2) ops.set(d, { x: st, mem: true });
+      else {
+        const at = d - (fld.wide ? 2 : 1), v = ops.x(at);
+        ops.truncate(at);
+        ops.beforeHeapWrite();
+        emit(`${st}=${v};`);
+      }
       break;
     }
-    case 0xb4: case 0xb5: {
+    case 0xb4: {
       const fld = cls.rcp[idx2] as JField | undefined;
       if (!fld) { emit(slow(pc, d)); break; }
-      if (op === 0xb4) emit(`${b.nn.has(d - 1) ? "" : `if(${top()}===null)np(${pc});`}${top()}=${top()}.${fld.key};`);
-      else {
-        const k = fld.wide ? 2 : 1;
-        const obj = top(k);
-        emit(`${b.nn.has(d - 1 - k) ? "" : `if(${obj}===null)np(${pc});`}${obj}.${fld.key}=${fld.wide ? top(1) : top()};`);
-      }
+      if (!nonNull(b, val())) emit(npCheck(g, b, atom(), pc));
+      const o = ops.get(d - 1);
+      ops.set(d - 1, { ...derived(`${o.x}.${fld.key}`, o), mem: true });
+      break;
+    }
+    case 0xb5: {
+      const fld = cls.rcp[idx2] as JField | undefined;
+      if (!fld) { emit(slow(pc, d)); break; }
+      const at = d - (fld.wide ? 3 : 2);
+      const o = nonNull(b, ops.x(at)) ? ops.x(at) : ops.atom(at).x;
+      const v = ops.x(at + 1);
+      ops.truncate(at);
+      ops.beforeHeapWrite();
+      emit(`${npCheck(g, b, o, pc)}${o}.${fld.key}=${v};`);
       break;
     }
     case 0xb6: case 0xb7: case 0xb8: case 0xb9: {
       const target = cls.rcp[idx2] as JMethod | undefined;
-      const known = !!target && op !== 0xb8 && b.nn.has(d - target.argSlots);
-      if (region) { emit(regionInvoke(g, b, op, pc, d, target, known)); break; }
+      const known = !!target && op !== 0xb8 && nonNull(b, ops.x(d - target.argSlots));
+      if (region) {
+        emit(regionInvoke(g, b, op, pc, d, target, known));
+        // the result is in the variable of its slot
+        if (target) ops.write(d - target.argSlots);
+        break;
+      }
       if (!target || (op === 0xb8 && target.cls.state !== INITIALIZED)) { emit(slow(pc, d)); break; }
-      if (target.polymorphic) emit(genPolymorphic(g, pc, next, d, target));
-      else emit(genInvoke(g, op, pc, next, d, target, cls, d, true, known));
+      if (target.polymorphic) {
+        ops.flush(d);
+        ops.write(d - target.argSlots);
+        emit(genPolymorphic(g, pc, next, d, target));
+      } else {
+        ops.beforeCall(d - target.argSlots, d);
+        emit(genInvoke(g, op, pc, next, d, target, cls, d, true, known));
+      }
+      // the result is in the variable of its slot
+      ops.write(d - target.argSlots);
       break;
     }
     case 0xba: {
       const site = m.cache?.[pc];
       if (!site || site instanceof PendingThrow || region) { emit(slow(pc, d)); break; }
       let dd = d;
-      if (site.appendix !== undefined) { emit(`${S(dd)}=${K(site.appendix)};`); dd++; }
+      ops.flush(d);
+      if (site.appendix !== undefined) { assign(dd, K(site.appendix)); dd++; }
       emit(genInvoke(g, 0xb8, pc, next, dd, site.m, cls, d));
+      ops.write(dd - site.m.argSlots);
       break;
     }
     case 0xbb: {
       const fused = fuseConcat(g, b, pc);
       if (fused) {
-        emit(`${S(d)}=rt.concat(t,${pc},[${fused.pieces}]);`);
+        ops.flush(d);
+        assign(d, `rt.concat(t,${pc},[${fused.pieces}])`);
+        checked(g, b, S(d));
         b.skip = fused.end;
         break;
       }
       const k = cls.rcp[idx2] as JClass | undefined;
       if (!k || k.state !== INITIALIZED || k.access & 0x0600 || k.finalizable) { emit(slow(pc, d)); break; }
-      emit(`${S(d)}=new ${K(k)}.ctor(${K(k)});`);
+      assign(d, `new ${K(k)}.ctor(${K(k)})`);
+      checked(g, b, S(d));
       break;
     }
-    case 0xbc: {
-      const elem = "?ZCFDBSIJ"[c[pc + 1] - 3];
-      emit(`${top()}=rt.newarray(${K(vm.primArrayClass(elem))},"${elem}",${top()},${pc});`);
+    case 0xbc: case 0xbd: {
+      let array: string;
+      if (op === 0xbc) {
+        const elem = "?ZCFDBSIJ"[c[pc + 1] - 3];
+        array = `${K(vm.primArrayClass(elem))},"${elem}"`;
+      } else {
+        const k = cls.rcp[idx2] as JClass | undefined;
+        if (!k) { emit(slow(pc, d)); break; }
+        array = `${K(vm.arrayOf(k))},"L"`;
+      }
+      assign(d - 1, `rt.newarray(${array},${val()},${pc})`);
+      checked(g, b, S(d - 1));
       break;
     }
-    case 0xbd: {
-      const k = cls.rcp[idx2] as JClass | undefined;
-      if (!k) { emit(slow(pc, d)); break; }
-      emit(`${top()}=rt.newarray(${K(vm.arrayOf(k))},"L",${top()},${pc});`);
+    case 0xbe: {
+      if (!nonNull(b, val())) emit(npCheck(g, b, atom(), pc));
+      unary(d - 1, (x) => `${x}.a.length`);
       break;
     }
-    case 0xbe: emit(`if(${top()}===null)np(${pc});${top()}=${top()}.a.length;`); break;
-    case 0xbf:
+    case 0xbf: {
       if (region) throw NO_INLINE;
-      emit(`if(${top()}===null)np(${pc});t.thrown=${top()};break U;`);
+      const x = atom();
+      emit(`${npCheck(g, b, x, pc)}t.thrown=${x};break U;`);
       break;
+    }
     case 0xc0: case 0xc1: {
       const k = cls.rcp[idx2] as JClass | undefined;
       // unresolved: the interpreter resolves it only for a non-null value
       if (!k) {
-        emit(`if(${top()}===null){${op === 0xc1 ? `${top()}=0;` : ""}}else{${slow(pc, d)}}`);
+        // first, as it may move the value slow writes out
+        const x = atom(), leave = slow(pc, d);
+        if (op === 0xc1) ops.write(d - 1);
+        emit(`if(${x}===null){${op === 0xc1 ? `${S(d - 1)}=0;` : ""}}else{${leave}}`);
         break;
       }
-      const kc = K(k);
+      const kc = K(k), x = atom();
+      const instance = (is: string) => {
+        is = `${x}!==null&&(${is})`;
+        ops.set(d - 1, { ...derived(`(${is}?1:0)`, ops.get(d - 1)), bool: is });
+      };
       // a class is found in the superclass chain of its subclasses
       if (!k.isInterface && !k.component) {
-        const test = `(v=${top()}.cls)${op === 0xc0 ? "!" : "="}==${kc}${op === 0xc0 ? "&&" : "||"}v.display[${k.display.length - 1}]${op === 0xc0 ? "!" : "="}==${kc}`;
-        if (op === 0xc0) emit(`if(${top()}!==null&&${test})rt.cast(t,v,${kc},null,${pc});`);
-        else emit(`${top()}=${top()}!==null&&(${test})?1:0;`);
+        const at = k.display.length - 1;
+        if (op === 0xc0) emit(`if(${x}!==null&&(v=${x}.cls)!==${kc}&&v.display[${at}]!==${kc})rt.cast(t,v,${kc},null,${pc});`);
+        else instance(`(v=${x}.cls)===${kc}||v.display[${at}]===${kc}`);
         break;
       }
       // the subclass that passed last here, and for instanceof the class that did not
       const cell = K([null, null]);
-      if (op === 0xc0) emit(`if(${top()}!==null&&(v=${top()}.cls)!==${kc}&&v!==${cell}[0])rt.cast(t,v,${kc},${cell},${pc});`);
-      else emit(`${top()}=${top()}!==null&&((v=${top()}.cls)===${kc}||v===${cell}[0]||v!==${cell}[1]&&rt.instance(v,${kc},${cell}))?1:0;`);
+      if (op === 0xc0) emit(`if(${x}!==null&&(v=${x}.cls)!==${kc}&&v!==${cell}[0])rt.cast(t,v,${kc},${cell},${pc});`);
+      else instance(`(v=${x}.cls)===${kc}||v===${cell}[0]||v!==${cell}[1]&&rt.instance(v,${kc},${cell})`);
       break;
     }
-    case 0xc2:
+    case 0xc2: {
       if (region) throw NO_INLINE;
+      // the frame resumes here or after with every slot in its variable
+      ops.flush(d);
+      const x = S(d - 1);
       // an idle or own monitor is taken inline, so the object's shape is seen by this site alone
-      emit(`if(${top()}===null)np(${pc});{const mo=${top()}.s;if(mo!==null&&typeof mo==="object"&&mo.owner===null&&t.mounted===null&&!t.blockedOnMonitor){mo.owner=t;mo.count=1}else if(mo!==null&&typeof mo==="object"&&mo.owner===t)mo.count++;else if(!rt.contend(t,d,${g.site(pc)},${top()}))${g.exit(pc, d, EXIT_SUSPEND)}}`);
+      emit(`${npCheck(g, b, x, pc)}{const mo=${x}.s;if(mo!==null&&typeof mo==="object"&&mo.owner===null&&t.mounted===null&&!t.blockedOnMonitor){mo.owner=t;mo.count=1}else if(mo!==null&&typeof mo==="object"&&mo.owner===t)mo.count++;else if(!rt.contend(t,d,${g.site(pc)},${x}))${g.exit(pc, d, EXIT_SUSPEND)}}`);
+      ops.beforeHeapWrite();
       break;
-    case 0xc3:
+    }
+    case 0xc3: {
       if (region) throw NO_INLINE;
-      emit(`if(${top()}===null)np(${pc});{const mo=${top()}.s;if(mo!==null&&typeof mo==="object"&&mo.owner===t){if(mo.count>1)mo.count--;else if(mo.entry===null&&t.mounted===null){mo.owner=null;mo.count=0}else vm.monitorExit(t,${top()})}else vm.monitorExit(t,${top()})}`);
+      const x = atom();
+      ops.beforeHeapWrite();
+      emit(`${npCheck(g, b, x, pc)}{const mo=${x}.s;if(mo!==null&&typeof mo==="object"&&mo.owner===t){if(mo.count>1)mo.count--;else if(mo.entry===null&&t.mounted===null){mo.owner=null;mo.count=0}else vm.monitorExit(t,${x})}else vm.monitorExit(t,${x})}`);
       break;
+    }
     case 0xc4: {
       const wop = c[pc + 1], i = u16(c, pc + 2);
-      if (wop === 0x84) emit(`${L(i)}=(${L(i)}+${s16(c, pc + 4)})|0;`);
-      else if (wop >= 0x15 && wop <= 0x19) emit(`${S(d)}=${L(i)};`);
-      else if (wop === 0x37 || wop === 0x39) emit(`${L(i)}=${top(1)};`);
-      else emit(`${L(i)}=${top()};`);
+      if (wop === 0x84) increment(i, s16(c, pc + 4));
+      else if (wop >= 0x15 && wop <= 0x19) load(i);
+      else store(i, d - (wop === 0x37 || wop === 0x39 ? 2 : 1));
       break;
     }
     case 0xc5: emit(slow(pc, d)); break;
@@ -1806,7 +2159,7 @@ function regionInvoke(g: Gen, b: Body, op: number, pc: number, d: number, target
     return regionInline(g, b, op, pc, d, target, known);
   } catch (e) {
     if (!(e instanceof NoInline) || !neverRan(b.m, pc)) throw e;
-    return `dpc=${pc};dsp=${d};throw rt.DEOPT;`;
+    return `${b.ops.spill(d)}dpc=${pc};dsp=${d};throw rt.DEOPT;`;
   }
 }
 
@@ -1830,16 +2183,18 @@ function regionInline(g: Gen, b: Body, op: number, pc: number, d: number, target
   }
   const n = target.argSlots;
   const base = d - n;
-  const args = Array.from({ length: n }, (_, i) => b.S(base + i));
+  b.ops.beforeCall(base, d);
+  const args = Array.from({ length: n }, (_, i) => b.ops.x(base + i));
   const result = target.ret === "V" ? null : b.S(base);
+  const deopt = `{${b.ops.spill(d)}dpc=${pc};dsp=${d};throw rt.DEOPT;}`;
   const scoped = guard === null ? scopedAccess(callee, args) : null;
-  if (scoped !== null) return `if(!(${scoped.ok})){dpc=${pc};dsp=${d};throw rt.DEOPT;}${scoped.access(result)}`;
+  if (scoped !== null) return `if(!(${scoped.ok}))${deopt}${scoped.access(result)}`;
   const trivial = trivialBody(callee);
   if (!trivial && (!callee.code || callee.isAbstract)) throw NO_INLINE;
-  const check = guard === null ? "" : `if(${known ? "" : `${args[0]}!==null&&`}${args[0]}.cls!==${g.K(guard)}){dpc=${pc};dsp=${d};throw rt.DEOPT;}`;
+  const check = guard === null ? "" : `if(${known ? "" : `${args[0]}!==null&&`}${args[0]}.cls!==${g.K(guard)})${deopt}`;
   const needNull = !callee.isStatic && !known;
-  if (trivial) return check + genInline(trivial, result ?? "v", args, pc, needNull, args.map((_, i) => constOr(b, base + i)));
-  return check + (needNull ? `if(${args[0]}===null)np(${pc});` : "") + genRegion(g, b, callee, args, result, pc, base);
+  if (trivial) return check + genInline(trivial, result ?? "v", args, pc, needNull);
+  return check + (needNull ? `if(${args[0]}===null)rt.npe(${pc});` : "") + genRegion(g, b, callee, args, result, pc, base);
 }
 
 // The callee of an invoke does not depend on the receiver's class.
@@ -1890,19 +2245,6 @@ function shift(e: string): string {
   return `BigInt(${e}&63)`;
 }
 
-// The int constant the instruction at pc pushes, or null.
-function intConst(m: JMethod, pc: number): number | null {
-  const c = m.code!.code, op = c[pc];
-  if (op >= 0x02 && op <= 0x08) return op - 3;
-  if (op === 0x10) return (c[pc + 1] << 24) >> 24;
-  if (op === 0x11) return s16(c, pc + 1);
-  if (op === 0x12 || op === 0x13) {
-    const cp = m.cls.cf!.cp, i = op === 0x12 ? c[pc + 1] : u16(c, pc + 1);
-    if (cpTag(cp, i) === Tag.Integer) return cpValue(cp, i) as number;
-  }
-  return null;
-}
-
 // Locals that some instruction of m stores to.
 const stores = new WeakMap<JMethod, Set<number>>();
 function storedLocals(m: JMethod): Set<number> {
@@ -1922,12 +2264,6 @@ function storedLocals(m: JMethod): Set<number> {
   return set;
 }
 
-// Stack slot i of body b, or its value when it holds a known int constant.
-function constOr(b: Body, i: number): string {
-  const k = b.ic.get(i);
-  return k === undefined ? b.S(i) : `(${k})`;
-}
-
 function leafExpr(m: JMethod): ((args: string[]) => string) | null {
   const code = m.code!;
   const c = code.code;
@@ -1935,8 +2271,7 @@ function leafExpr(m: JMethod): ((args: string[]) => string) | null {
   // the expression is built from tokens: ["arg", slot] refers to a parameter
   type Tok = string | ["arg", number] | ["field", number, string];
   const stack: Tok[][] = [];
-  // negative literals in parentheses, so "a - -5" cannot become "a--5"
-  const lit = (s: string): Tok[] => [s.startsWith("-") ? `(${s})` : s];
+  const lit = (s: string): Tok[] => [literal(s)];
   const load = (i: number): Tok[] | null => (i < m.argSlots ? [["arg", i]] : null);
   for (let pc = 0; pc < c.length;) {
     const op = c[pc];
@@ -2085,15 +2420,14 @@ function trivialBody(m: JMethod): Trivial | null {
   return build ? { kind: "expr", build } : null;
 }
 
-// values: the arguments, with known constants in place of their slots
-function genInline(body: Trivial, res: string, args: string[], pc: number, checkNull: boolean, values = args): string {
-  const nullCheck = checkNull ? `if(${args[0]}===null)np(${pc});` : "";
+function genInline(body: Trivial, res: string, args: string[], pc: number, checkNull: boolean): string {
+  const nullCheck = checkNull ? `if(${args[0]}===null)rt.npe(${pc});` : "";
   switch (body.kind) {
     case "empty": return nullCheck;
     case "const": return `${nullCheck}${res}=${body.value};`;
     case "get": return `${nullCheck}${res}=${args[0]}.${body.key};`;
     case "set": return `${nullCheck}${args[0]}.${body.key}=${args[1]};`;
-    case "expr": return `${nullCheck}${res}=${body.build(values, pc)};`;
+    case "expr": return `${nullCheck}${res}=${body.build(args, pc)};`;
   }
 }
 
@@ -2109,16 +2443,20 @@ function genInvoke(
   // may name nothing of it. As a constant, saved code waits for the class too.
   if (op === 0xb8) K(target.cls);
   const kind = plain ? null : unsafeArrayKind(target);
+  // the code around the call reads the arguments from their variables
   if (kind !== null) {
+    g.top.ops.flush(d);
     const call = genInvoke(g, op, pc, next, d, target, cls, slowDepth, inline, known, true);
     return genUnsafeArray(g, kind, target, args, call);
   }
   const scoped = plain ? null : scopedAccess(target, args);
   if (scoped !== null) {
+    g.top.ops.flush(d);
     return `if(${scoped.ok}){${scoped.access(args[0])}}else{${genInvoke(g, op, pc, next, d, target, cls, slowDepth, inline, known, true)}}`;
   }
   // inline the callee, guarded by the receiver's class unless the target is fixed
   if (inline) {
+    const given = args.map((_, i) => g.top.ops.x(base + i));
     let callee = op === 0xb7 ? t.vm.specialTarget(cls, target) : target;
     // the class guarding the inlined body, or null when the callee is fixed
     let guard: JClass | null = isFixed(op, callee) && op !== 0xb9 ? null : callee.cls;
@@ -2138,30 +2476,31 @@ function genInvoke(
     // a class guard already rules out null
     const needNull = !callee.isStatic && guard === null && !known;
     if (op === 0xb9 && !seen) code = null;
-    else if (trivial) code = genInline(trivial, res, args, pc, needNull, args.map((_, i) => constOr(g.top, base + i)));
+    else if (trivial) code = genInline(trivial, res, given, pc, needNull);
     else if (callee.code && !callee.isAbstract) {
       try {
-        const nullCheck = needNull ? `if(${args[0]}===null)np(${pc});` : "";
-        code = nullCheck + genRegion(g, g.top, callee, args, target.ret === "V" ? null : res, pc, base);
+        const nullCheck = needNull ? `if(${given[0]}===null)rt.npe(${pc});` : "";
+        code = nullCheck + genRegion(g, g.top, callee, given, target.ret === "V" ? null : res, pc, base);
       } catch (e) {
         if (!(e instanceof NoInline)) throw e;
       }
     }
     if (code !== null) {
       if (guard === null) return code;
-      return `if(${args[0]}!==null&&${args[0]}.cls===${K(guard)}){${code}}else{${genGuardMiss(g, pc, next, d, target)}}`;
+      return `if(${given[0]}!==null&&${given[0]}.cls===${K(guard)}){${code}}else{${g.top.ops.spill(d)}${genGuardMiss(g, pc, next, d, target)}}`;
     }
   }
+  g.top.ops.flush(d);
   const parts: string[] = [`SP[d]=${g.site(pc)};`];
   if (op === 0xb6 || op === 0xb9) {
-    if (target.isPrivate) parts.push(`tm=${K(target)};${known ? "" : `if(${args[0]}===null)np(${pc});`}`);
+    if (target.isPrivate) parts.push(`tm=${K(target)};${known ? "" : `if(${args[0]}===null)rt.npe(${pc});`}`);
     else {
       const cell = K([null, null, target.key, false]);
       parts.push(`ic=${cell};tm=${args[0]}!==null&&${args[0]}.cls===ic[0]?ic[1]:rt.select(${args[0]},ic,${pc});`);
     }
   } else if (op === 0xb7) {
     const special = t.vm.specialTarget(cls, target);
-    parts.push(`tm=${K(special)};${known ? "" : `if(${args[0]}===null)np(${pc});`}`);
+    parts.push(`tm=${K(special)};${known ? "" : `if(${args[0]}===null)rt.npe(${pc});`}`);
   } else parts.push(`tm=${K(target)};`);
   const invoker = invokerFor(target);
   if (invoker !== null) parts.push(`tm=${K(invoker)}(t,tm,${args.join(",")});`);
