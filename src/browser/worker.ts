@@ -14,6 +14,8 @@ import { LoopbackHub, LoopbackNet, ipv4Literal } from "../sockets.ts";
 import { parseJavaAgent } from "../agents.ts";
 import { syncOpenFiles } from "../natives/io.ts";
 import type { LoopbackPeers } from "../sockets.ts";
+import { BOOT_SNAPSHOT, BROWSER_CWD, BROWSER_PROPS } from "./defaults.ts";
+import { decodeImage } from "../snapshot-codec.ts";
 import type { FromWorker, InitMessage, ToWorker } from "./protocol.ts";
 
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as any).postMessage(m, transfer);
@@ -55,31 +57,9 @@ function pageNative(vm: number, name: string) {
   });
 }
 
-// Reads a response, reporting progress to the page. The length of a
-// compressed body is the compressed size, so the count stops at it. With no
-// length, total is 0 until the last report.
-async function readBody(res: Response, report: boolean): Promise<ArrayBuffer> {
-  if (!report || !res.body) return res.arrayBuffer();
-  const total = Number(res.headers.get("content-length")) || 0;
-  const chunks: Uint8Array[] = [];
-  let done = 0;
-  const reader = res.body.getReader();
-  for (;;) {
-    const r = await reader.read();
-    if (r.done) break;
-    chunks.push(r.value);
-    done += r.value.length;
-    post({ type: "progress", done: total ? Math.min(done, total) : done, total });
-  }
-  post({ type: "progress", done: total || done, total: total || done });
-  const all = new Uint8Array(done);
-  let at = 0;
-  for (const c of chunks) {
-    all.set(c, at);
-    at += c.length;
-  }
-  return all.buffer;
-}
+// the boot pack, which the page fetches while this script loads
+let bootPack!: (data: ArrayBuffer) => void;
+const bootPackData = new Promise<ArrayBuffer>((resolve) => (bootPack = resolve));
 
 async function init(m: InitMessage) {
   config = m;
@@ -87,9 +67,9 @@ async function init(m: InitMessage) {
     setMaxHeap(m.maxHeap);
     if (typeof FinalizationRegistry !== "undefined") setAllocationCheck(MAX_HEAP, trackArrays(), { lazy: true });
   }
-  const res = await fetch(new URL("boot.pack", m.runtime));
-  if (!res.ok) throw new Error(`cannot load ${res.url}: ${res.status}`);
-  const [pack] = await Promise.all([readBody(res, m.progress).then(parsePack), persist(userFiles)]);
+  const [pack] = await Promise.all([bootPackData.then(parsePack), persist(userFiles)]);
+  shipped = pack.files.get(BOOT_SNAPSHOT);
+  pack.files.delete(BOOT_SNAPSHOT);
   userFiles.putDir("/downloads");
   userFiles.putDir("/uploads");
   vfs = new VFS();
@@ -131,8 +111,8 @@ function fileClosed(path: string) {
 declare const JAVA_WEB_BUILD: string;
 
 // Boot snapshots of this page's VMs, the most recently used last, also kept
-// in IndexedDB for later loads. A VM changes the image it restores, so each
-// gets a copy.
+// in IndexedDB for later loads. A dumped image holds arrays the VM goes on
+// writing to, so save copies it.
 const snapshots = new Map<string, SnapshotImage>();
 const warmSnapshots = new Map<string, WarmSnapshotImage>();
 const droppedWarmSnapshots = new Set<string>();
@@ -141,16 +121,23 @@ const keep = (image: SnapshotImage) => {
   snapshots.set(image.key, image);
   for (const k of [...snapshots.keys()].slice(0, -4)) snapshots.delete(k);
 };
+// the snapshot boot.pack brings, decoded when a VM first asks for one
+let shipped: Uint8Array | SnapshotImage | undefined;
+function shippedSnapshot(key: string): SnapshotImage | null {
+  if (shipped instanceof Uint8Array) shipped = decodeImage(shipped);
+  return shipped?.key === key ? shipped : null;
+}
+
 // the IndexedDB delete is async, so a retry could still read a dropped one
 const dropped = new Set<string>();
 const snapshotCache = {
   build: JAVA_WEB_BUILD,
   load: async (key: string) => {
     if (dropped.has(key)) return null;
-    const image = snapshots.get(key) ?? await loadSnapshot(key);
+    const image = snapshots.get(key) ?? shippedSnapshot(key) ?? await loadSnapshot(key);
     if (!image) return null;
     keep(image);
-    return structuredClone(image);
+    return image;
   },
   wants: () => true,
   save: (image: SnapshotImage) => {
@@ -173,7 +160,7 @@ const warmSnapshotCache = {
     if (!image) return null;
     warmSnapshots.delete(key);
     warmSnapshots.set(key, image);
-    return structuredClone(image);
+    return image;
   },
   save: (image: WarmSnapshotImage) => {
     droppedWarmSnapshots.delete(image.warmKey);
@@ -215,10 +202,9 @@ function newVm(classpath: string[], vmId: number, library = false): JVM {
     javaHome: "/jdk",
     classpath,
     // javaProperties can set user.dir, which is then the working directory
-    cwd: config!.props["user.dir"] ?? "/files",
-    // System.loadLibrary would warn about native access, but its libraries are the page's JS modules
+    cwd: config!.props["user.dir"] ?? BROWSER_CWD,
     localeData: config!.localeData,
-    props: { "java.io.tmpdir": "/tmp", "user.home": "/files", "jdk.module.enable.native.access.0": "ALL-UNNAMED", ...config!.props },
+    props: { ...BROWSER_PROPS, ...config!.props },
     stdout: (data) => post({ type: "out", fd: 1, data }, [data.buffer as ArrayBuffer]),
     stderr: (data) => post({ type: "out", fd: 2, data }, [data.buffer as ArrayBuffer]),
     stdin: readStdin,
@@ -252,6 +238,9 @@ function run(id: number, mode: number, what: string, classpath: string[], args: 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.type) {
+    case "bootPack":
+      bootPack(m.data);
+      break;
     case "init":
       init(m).catch((err) => post({ type: "error", message: String(err?.message ?? err) }));
       break;

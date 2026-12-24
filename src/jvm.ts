@@ -28,7 +28,7 @@ import { invokePolymorphic, linkCallSite, resolveConstant } from "./indy.ts";
 import { latin1Text, utf16Text } from "./text.ts";
 import { hostNative, jniNames } from "./hostnatives.ts";
 import { Library } from "./library.ts";
-import { dumpVM, restoreVM, snapshotKey, SNAPSHOT_FORMAT } from "./snapshot.ts";
+import { APP_PROPERTIES, dumpVM, restoreVM, snapshotKey, SNAPSHOT_FORMAT } from "./snapshot.ts";
 import type { SnapshotImage, WarmSnapshotImage } from "./snapshot.ts";
 import { PROFILED_HOT } from "./jit.ts";
 import type { SavedJit } from "./jit.ts";
@@ -1491,7 +1491,7 @@ export class JVM {
     const snaps = this.snapshots;
     if (snaps && this.libraryStarting && this.opts.warmSnapshot && this.opts.warmSnapshots) {
       const build = snaps.build;
-      this.warmKey = JSON.stringify([snapshotKey(this, build), this.opts.classpath ?? [], this.opts.cwd ?? "/", this.props.get("sun.java.command") ?? null]);
+      this.warmKey = JSON.stringify([snapshotKey(this, build), this.opts.classpath ?? [], this.opts.cwd ?? "/", ...APP_PROPERTIES.map((k) => this.props.get(k) ?? null)]);
       const useWarm = (image: WarmSnapshotImage | null) => {
         if (image?.format !== SNAPSHOT_FORMAT) return false;
         let mismatch: string | null;
@@ -1552,13 +1552,18 @@ export class JVM {
     else done(image);
   }
 
-  // Boots, or finishes a restore. Boot does not read sun.java.command, so with
-  // snapshots on it boots without one: a snapshot never holds a run's arguments.
+  // Boots, or finishes a restore. With snapshots on, boot sees no command and
+  // an empty class path, so a snapshot never holds a run's own; they are set
+  // here.
   private *startGen(t: JThread, restored: boolean): NativeGen {
     const snaps = this.snapshots;
-    const cmd = snaps ? this.props.get("sun.java.command") : undefined;
+    const app = snaps ? APP_PROPERTIES.map((k) => [k, this.props.get(k)] as const) : [];
+    const cp = this.props.get("java.class.path") ?? (this.opts.classpath ?? []).join(":");
     if (!restored) {
-      if (cmd !== undefined) this.props.set("sun.java.command", "");
+      for (const [k] of app) {
+        if (k === "java.class.path") this.props.set(k, "");
+        else this.props.delete(k);
+      }
       yield* this.bootGen(t);
       if (this.exitCode !== null) return;
       // a snapshot is only a cache: failing to make or keep one never fails the run
@@ -1576,13 +1581,30 @@ export class JVM {
       this.created = null;
       this.dropJit();
     }
-    if (cmd !== undefined) {
-      this.props.set("sun.java.command", cmd);
+    for (const [k, v] of app) {
+      if (v === undefined) this.props.delete(k);
+      else this.props.set(k, v);
+    }
+    if (snaps) {
       const system = this.loadBootOrFail("java/lang/System");
       const set = system.methodMap.get("setProperty(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;")!;
-      yield t.call(set, this.str("sun.java.command"), this.str(cmd));
+      const cmd = this.props.get("sun.java.command");
+      if (cmd !== undefined) yield t.call(set, this.str("sun.java.command"), this.str(cmd));
+      if (cp !== "") {
+        yield t.call(set, this.str("java.class.path"), this.str(cp));
+        yield* this.setAppClassPath(t, cp);
+      }
     }
     this.opts.afterBoot?.();
+  }
+
+  // As ClassLoaders.<clinit> builds the application loader's path at boot.
+  private *setAppClassPath(t: JThread, cp: string): NativeGen {
+    const paths = this.loadBootOrFail("jdk/internal/loader/URLClassPath");
+    const loaders = this.loadBootOrFail("jdk/internal/loader/ClassLoaders");
+    const ucp = this.newObject(paths);
+    yield t.call(paths.methodMap.get("<init>(Ljava/lang/String;Z)V")!, ucp, this.str(cp), 0);
+    this.setField(this.getStatic(loaders, "APP_LOADER") as JObject, "jdk/internal/loader/BuiltinClassLoader", "ucp", ucp);
   }
 
   private *mainGen(t: JThread, mode: number, what: string, args: string[], restored: boolean): NativeGen {

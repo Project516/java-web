@@ -10,7 +10,7 @@ import { hotspot } from "../scripts/hotspot.ts";
 const root = join(import.meta.dirname, "..");
 const classes = join(root, "build", "test-warm-snapshot");
 mkdirSync(classes, { recursive: true });
-execFileSync(hotspot("javac"), ["-d", classes, join(root, "test", "warm-snapshot", "WarmJavac.java"), join(root, "test", "warm-snapshot", "WarmVirtual.java")]);
+execFileSync(hotspot("javac"), ["-d", classes, ...["WarmArray", "WarmJavac", "WarmVirtual"].map((c) => join(root, "test", "warm-snapshot", `${c}.java`))]);
 
 const dirs: string[] = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -89,4 +89,12 @@ test("a library VM that ran virtual threads blocked on monitors declines a warm 
   assert.match(first.log, /warm snapshot busy: snapshot: thread .* is blocked in/);
   const second = await callWarm(dir, "WarmVirtual", "run", []);
   assert.equal(second.result, "119:15");
+});
+
+test("an array read at another width is still one array after a warm restore", { timeout: 120_000 }, async () => {
+  const dir = scratch();
+  assert.equal((await callWarm(dir, "WarmArray", "run", [])).result, "7 7");
+  const restored = await callWarm(dir, "WarmArray", "run", []);
+  assert.match(restored.log, /warm snapshot restored/);
+  assert.equal(restored.result, "14 14");
 });

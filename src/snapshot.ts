@@ -27,6 +27,9 @@ export interface SnapshotImage {
   classes: ClassRec[];
   vm: VmRec;
   threads: ThreadRec[];
+  // in an image from snapshot-codec.ts, what its markers refer to
+  blobs?: unknown[];
+  shared?: unknown[];
 }
 
 export interface WarmSnapshotImage extends SnapshotImage {
@@ -87,13 +90,14 @@ interface ThreadRec {
 
 // What boot depends on: the properties the VM gives Java and the options that
 // change how boot classes run. A snapshot serves only a VM whose key is the
-// same. sun.java.command names the main class, which boot does not use; it is
-// set after boot.
+// same. What names the program, sun.java.command and java.class.path, is left
+// out of boot and set after it, so programs share a snapshot.
+export const APP_PROPERTIES = ["sun.java.command", "java.class.path"];
+
 export function snapshotKey(vm: JVM, build: string): string {
   // only whether there is one changes the boot
   const vmProps = vmProperties(vm);
-  const i = vmProps.indexOf("sun.java.command");
-  if (i >= 0 && i % 2 === 0) vmProps[i + 1] = "";
+  for (let i = vmProps.length - 2; i >= 0; i -= 2) if (APP_PROPERTIES.includes(vmProps[i])) vmProps.splice(i, 2);
   const o = vm.opts;
   const modules = [...new Set(vm.bootPackages.values())].sort();
   return JSON.stringify([build, modules, platformProperties(vm), vmProps, o.assertions ?? null, !!o.enablePreview, o.finalization !== false, MAX_HEAP]);
@@ -241,7 +245,8 @@ class Encoder {
         const mon = monitorOf(v);
         if (mon && (mon.owner !== null || mon.count > 0 || mon.waiters?.length)) t.n = this.child(mon, path, next);
         const x = dataOf(v);
-        if (x !== undefined) t.x = x instanceof WeakRef ? { $: "W", v: this.child(x.deref() ?? null, path, next) } : this.child(x, path, next);
+        // an array's DataView is made again on use: a saved one would come back on a buffer of its own
+        if (x !== undefined && !(array && x instanceof DataView)) t.x = x instanceof WeakRef ? { $: "W", v: this.child(x.deref() ?? null, path, next) } : this.child(x, path, next);
       });
     } else if (v instanceof JClass) t = { $: "C", i: this.cls(v, path) };
     else if (v instanceof JMethod) t = { $: "M", c: this.cls(v.cls, path), k: v.key };
@@ -296,25 +301,36 @@ class Decoder {
   private threads: JThread[];
   private table: any[];
 
-  constructor(table: any[], classes: JClass[], threads: JThread[]) {
-    this.table = table;
+  private image: SnapshotImage;
+
+  constructor(image: SnapshotImage, classes: JClass[], threads: JThread[]) {
+    this.image = image;
+    this.table = image.table as any[];
     this.classes = classes;
     this.threads = threads;
   }
 
   // The value for x, a field of a record. Objects are made at once and filled
-  // by flush. The image is changed in place, so a VM needs its own copy.
+  // by flush. The image is left as it is, so every VM can restore the same one.
   dec(x: any): any {
-    if (x === null || typeof x !== "object" || ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return x;
+    if (x === null || typeof x !== "object") return x;
+    if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return this.copy(x);
     const v = x.$ === "R" ? this.table[x.i] : x;
+    // the record a Q stands for may itself be an R
+    if (v.$ === "Q") return this.dec(this.image.shared![v.i]);
     const memo = this.made.get(v);
     if (memo !== undefined) return memo;
     let o: any;
     switch (v.$) {
+      case "B": return this.copy(this.image.blobs![v.i]);
+      case "I": return BigInt(v.v);
+      case "D": return Number(v.v);
+      case "U": return undefined;
       case "O": case "A": {
         const cls = this.classes[v.c];
         if (!cls) throw new Error(`snapshot: object of class #${v.c} before its class`);
-        o = v.$ === "A" ? new JArray(cls, v.a) : new cls.ctor(cls);
+        // a list is copied here and filled in by fill
+        o = v.$ === "A" ? new JArray(cls, Array.isArray(v.a) ? v.a.slice() : this.dec(v.a)) : new cls.ctor(cls);
         if (v.h) setHash(o, v.h);
         break;
       }
@@ -326,7 +342,7 @@ class Decoder {
         o = new Monitor();
         o.count = v.n;
         break;
-      case "L": o = v.v; break;
+      case "L": o = v.v.slice(); break;
       case "m": o = new Map(); break;
       case "s": o = new Set(); break;
       case "P": o = {}; break;
@@ -335,6 +351,13 @@ class Decoder {
     this.made.set(v, o);
     this.fills.push(v);
     return o;
+  }
+
+  // a typed array or buffer the VM may write to, once per one in the image
+  private copy(x: any): any {
+    let c = this.made.get(x);
+    if (c === undefined) this.made.set(x, (c = x instanceof DataView ? new DataView(x.buffer.slice(x.byteOffset, x.byteOffset + x.byteLength)) : x instanceof ArrayBuffer ? x.slice(0) : new x.constructor(x)));
+    return c;
   }
 
   private fill(v: any) {
@@ -348,11 +371,11 @@ class Decoder {
       if (v.r) for (let k = 0; k < v.r.length; k += 2) o[v.r[k]] = this.dec(this.table[v.r[k + 1]]);
       return;
     }
-    const list: unknown[] | undefined = v.$ === "O" ? v.f : v.$ === "A" ? (Array.isArray(v.a) ? v.a : undefined) : v.v;
+    const list: unknown[] | undefined = v.$ === "O" ? v.f?.slice() : v.$ === "A" ? (Array.isArray(v.a) ? o.a : undefined) : v.$ === "L" ? o : v.v?.slice();
     if (list) {
       for (let i = 0; i < list.length; i++) {
         const x: any = list[i];
-        if (x !== null && typeof x === "object" && !ArrayBuffer.isView(x) && !(x instanceof ArrayBuffer)) list[i] = this.dec(x);
+        if (x !== null && typeof x === "object") list[i] = this.dec(x);
       }
       if (v.r) for (let k = 0; k < v.r.length; k += 2) list[v.r[k]] = this.dec(this.table[v.r[k + 1]]);
     }
@@ -532,7 +555,7 @@ export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
   const others = image.threads.slice(1).map(() => new JThread(vm));
   const threads = [main, ...others];
   const classes: JClass[] = [];
-  const d = new Decoder(image.table as any[], classes, threads);
+  const d = new Decoder(image, classes, threads);
   for (const r of image.classes) {
     let c: JClass | null;
     if (r.kind === "prim") c = vm.primClass(r.desc!);
@@ -608,7 +631,7 @@ export function restoreVM(vm: JVM, image: SnapshotImage, main: JThread) {
     t.daemon = r.daemon;
     t.parkPermit = r.parkPermit;
     t.pins = r.pins;
-    t.stackLimit = r.stackLimit;
+    t.stackLimit = d.dec(r.stackLimit);
     t.mounted = d.dec(r.mounted);
     t.scopedValueCache = d.dec(r.scopedValueCache);
     for (const f of r.frames as any[]) {

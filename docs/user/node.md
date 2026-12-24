@@ -73,8 +73,8 @@ stops it.
 Most of a start is the JDK's own boot. The second time a setup boots, java-web
 saves the VM as it is after boot. Later starts with the same setup load it
 instead, which is about three times faster. A setup is the java-web build, the
-working directory, the class path, system properties and VM options. Boot
-reads all of them. The snapshots, about 1 MB each, are kept in
+working directory, system properties and VM options. Boot reads all of them.
+Programs with different class paths share a snapshot. The snapshots, about 1 MB each, are kept in
 `$XDG_CACHE_HOME/java-web/snapshots` (`~/.cache/java-web/snapshots`), the 16
 most recently used. Set `JAVA_WEB_SNAPSHOT_DIR` to keep them elsewhere, or to
 an empty value to turn them off.
