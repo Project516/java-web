@@ -130,7 +130,7 @@ export class JMethod {
   // linked invoker of a polymorphic call site
   link: CallSite | null = null;
   // JIT state: compiled code, hotness counter, fallbacks to the interpreter
-  jit: ((t: JThread, f: any) => number) | null = null;
+  jit: ((t: JThread, f: any, d: number) => any) | null = null;
   hot = 0;
   fallbacks = 0;
   recompiles = 0;

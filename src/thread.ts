@@ -16,13 +16,11 @@ export class Frame {
   // monitor taken by a synchronized method, and whether it is still owed
   lock: JObject | null = null;
   needLock = false;
-  // called directly by compiled code, which takes the return value from t.ret
+  // called by compiled code, which takes it over: its return value goes to
+  // t.ret, and an exception that pops it is thrown to the caller
   direct = false;
-  // index in its thread's pool of direct-call frames, or -1
-  poolSlot = -1;
-  // a pooled frame that holds no values and no monitor: a call can take it as
-  // it is, and returns without the run loop
-  ready = false;
+  // made by a stack walk for a compiled call that has no frame of its own
+  mat = false;
   constructor(m: JMethod, lazy = false) {
     const code = m.code!;
     this.m = m;
@@ -150,16 +148,57 @@ export const STATUS_PARKED = 0x0291, STATUS_PARKED_TIMED = 0x02a1, STATUS_BLOCKE
 // compiled frames nested on one JS stack before calls go through the run loop
 export const MAX_DIRECT = 120;
 
+// more than any thread's stackLimit
+const SLOTS = 16384;
+// By index in the frame stack of the running thread: the call site of the
+// compiled method there, or 0 for a frame that is no running compiled code.
+// One thread runs compiled code at a time, so all share these. A site is a
+// method's id and a pc: storing a number needs no GC write barrier, which a
+// pointer pays for on every call while the engine marks.
+export const SITES = new Int32Array(SLOTS);
+const PC_BITS = 13;
+// the monitor that a synchronized method without a frame holds, by index
+export const LOCKS: (JObject | null)[] = new Array(SLOTS).fill(null);
+// compiled code at an index below LIMIT.at calls compiled code directly
+export const LIMIT = { at: 0 };
+// The methods of call sites, by id; weak, as a class can be unloaded. A
+// redefined method keeps its id: the debugger redefines between turns, when no
+// compiled code is on the JS stack.
+const siteMethods: (WeakRef<JMethod> | null)[] = [null];
+const siteIds = new WeakMap<JMethod, number>();
+
+// The call site at pc 0 of m, whose compiled code holds m; add a pc to it.
+export function siteBase(m: JMethod): number {
+  let id = siteIds.get(m);
+  if (id === undefined) {
+    if (siteMethods.length >= 2 ** (31 - PC_BITS)) throw new Error("too many compiled methods");
+    siteIds.set(m, (id = siteMethods.push(new WeakRef(m)) - 1));
+  }
+  return id << PC_BITS;
+}
+
+export function siteAt(site: number, pc: number): number { return (site >>> PC_BITS << PC_BITS) | pc; }
+export function sitePc(site: number): number { return site & ((1 << PC_BITS) - 1); }
+export function siteMethod(site: number): JMethod { return siteMethods[site >>> PC_BITS]!.deref()!; }
+
+// no compiled code is on the JS stack
+const NONE = 1 << 30;
+
 let nextId = 1;
 
 export class JThread {
   readonly vm: JVM;
   readonly id = nextId++;
   obj: JObject | null = null;
-  // The frames are stack[0, depth). A compiled call leaves its pooled frame in
-  // its slot when it returns, so that calls only move depth.
-  stack: (AnyFrame | null)[] = [];
+  // The frames are stack[0, depth). A method that compiled code calls has no
+  // frame: its slot is empty until the stack is looked at, when a frame without
+  // locals is made from SITES, or until it leaves compiled code and builds its
+  // own. So while compiled code runs, depth and these slots are only right
+  // where it calls into the runtime.
+  slots: (AnyFrame | null)[] = [];
   depth = 0;
+  // the frame count when the run loop entered the compiled code that is running
+  base = NONE;
   // waiting to enter a monitor
   blockedOnMonitor = false;
   // the monitor it is blocked entering, and the one it is in wait() on
@@ -183,13 +222,9 @@ export class JThread {
   parkPermit = false;
   // frame count that triggers StackOverflowError
   private maxDepth = 6000;
-  // return value of a direct compiled call, and the frame count when the
-  // run loop last entered compiled code
+  // return value of a frame that compiled code took over
   ret: any = undefined;
-  private runBase = 0;
-  // enter takes a ready frame below this depth
-  private enterLimit = 0;
-  // the exception of a direct compiled call that returned UNWIND
+  // the exception of a compiled call that returned without a result
   thrown: JObject | null = null;
   // what is left of the run loop's budget while compiled code runs: its
   // loops and the calls it interprets in place spend it
@@ -211,26 +246,51 @@ export class JThread {
     this.vm = vm;
   }
 
-  // Frames for direct compiled calls, reused by stack depth. A frame that
-  // suspends leaves the pool, so the pool never keeps the values it spilled.
-  private pool: (Frame | null)[] = [];
+  get stack(): (AnyFrame | null)[] {
+    if (this.base !== NONE) for (let i = Math.max(this.base - 1, 0); i < this.depth; i++) this.refresh(i);
+    return this.slots;
+  }
+
+  // Brings slot i up to date with the compiled code running at it.
+  private refresh(i: number) {
+    const s = SITES[i];
+    if (!s) return;
+    let f = this.slots[i] as Frame | null | undefined;
+    if (f && !f.mat) {
+      f.pc = sitePc(s);
+      return;
+    }
+    const m = siteMethod(s);
+    if (!f) this.put(i, (f = new Frame(m, true)));
+    f.m = m;
+    f.code = m.code!.code;
+    f.pc = sitePc(s);
+    f.lock = m.isSynchronized ? LOCKS[i] : null;
+    f.direct = true;
+    f.mat = true;
+  }
 
   // A copy of the frames, bottom first.
   get frames(): AnyFrame[] {
     return this.stack.slice(0, this.depth) as AnyFrame[];
   }
 
+  put(d: number, f: AnyFrame) {
+    // filled without holes, which would make V8 store it as a dictionary
+    while (this.slots.length < d) this.slots.push(null);
+    this.slots[d] = f;
+  }
+
   push(f: AnyFrame) {
     const d = this.depth++;
-    if (d < this.stack.length) this.stack[d] = f;
-    else this.stack.push(f);
+    SITES[d] = 0;
+    this.put(d, f);
   }
 
   pop(): AnyFrame | undefined {
     if (this.depth === 0) return undefined;
-    const d = --this.depth, f = this.stack[d]!;
-    const pooled = d < this.pool.length ? this.pool[d] : null;
-    if (f !== pooled) this.stack[d] = pooled;
+    const f = this.top;
+    this.slots[--this.depth] = null;
     return f;
   }
 
@@ -247,95 +307,33 @@ export class JThread {
     return above;
   }
 
-  // The pushed frame of a direct call to compiled m, or null when the call
-  // goes through the run loop: the stack is too deep or the monitor is taken.
-  // It runs for every call, so the frame left ready in the slot is taken first.
-  enter(m: JMethod, recv: JObject | null): Frame | null {
-    const d = this.depth;
-    if (d < this.enterLimit) {
-      const f = this.stack[d] as Frame | null;
-      if (f !== null && f.ready && !m.isSynchronized) {
-        if (f.m !== m) {
-          f.m = m;
-          f.code = m.code!.code;
-        }
-        f.pc = 0;
-        this.depth = d + 1;
-        return f;
-      }
-    }
-    return this.enterSlow(m, recv);
+  // The run loop is about to run compiled code for the top frame.
+  enterCompiled() {
+    this.base = this.depth;
+    SITES[this.depth - 1] = 0;
+    this.limit();
   }
 
-  private enterSlow(m: JMethod, recv: JObject | null): Frame | null {
-    const d = this.depth;
-    if (d - this.base >= MAX_DIRECT || d >= this.stackLimit) return null;
-    let lock: JObject | null = null;
-    if (m.isSynchronized) {
-      lock = m.isStatic ? this.vm.mirror(m.cls) : recv!;
-      if (!this.vm.tryMonitorEnter(this, lock)) return null;
-    }
-    const f = this.pool[d] ?? this.pooled(m, d);
-    if (f.m !== m) {
-      f.m = m;
-      f.code = m.code!.code;
-    }
-    f.pc = 0;
-    // only what a call or a spill left in it: this runs for every synchronized call
-    if (f.locals !== null) {
-      f.locals = null as any;
-      f.stack = null as any;
-      f.sp = 0;
-      f.needLock = false;
-      f.direct = true;
-    }
-    if (f.lock !== lock) f.lock = lock;
-    f.ready = !m.isSynchronized;
-    if (this.stack[d] === f) this.depth = d + 1;
-    else this.push(f);
-    if (d >= this.enterLimit) {
-      // enter reads the slot above without a bounds check of its own
-      if (this.depth === this.stack.length) this.stack.push(null);
-      this.enterLimit = Math.min(this.base + MAX_DIRECT, this.stackLimit, this.stack.length);
-    }
-    return f;
+  leftCompiled() {
+    this.base = NONE;
+    // empty when a JS error escaped compiled code, which left no frames there
+    while (this.depth > 0 && !this.slots[this.depth - 1]) this.depth--;
   }
 
-  // A new frame for slot d of the pool.
-  private pooled(m: JMethod, d: number): Frame {
-    // filled without holes, which would make V8 store it as a dictionary
-    while (this.pool.length < d) this.pool.push(null);
-    const f = new Frame(m, true);
-    f.poolSlot = d;
-    f.direct = true;
-    this.pool[d] = f;
-    return f;
-  }
-
-  // A direct frame whose call suspended: the run loop finishes it like any frame.
-  unpool(f: Frame) {
-    f.direct = false;
-    f.ready = false;
-    const d = f.poolSlot;
-    if (this.pool[d] !== f) return;
-    this.pool[d] = null;
-    if (d >= this.depth && this.stack[d] === f) this.stack[d] = null;
+  private limit() {
+    LIMIT.at = Math.min(this.base + MAX_DIRECT, this.maxDepth) - 1;
   }
 
   get stackLimit(): number { return this.maxDepth; }
   set stackLimit(n: number) {
     this.maxDepth = n;
-    this.enterLimit = 0;
-  }
-
-  get base(): number { return this.runBase; }
-  set base(n: number) {
-    this.runBase = n;
-    this.enterLimit = Math.min(n + MAX_DIRECT, this.maxDepth, this.stack.length);
+    if (this.base !== NONE) this.limit();
   }
 
   get top(): AnyFrame {
-    return this.stack[this.depth - 1] as AnyFrame;
+    const i = this.depth - 1;
+    if (i >= this.base - 1) this.refresh(i);
+    return this.slots[i] as AnyFrame;
   }
 
   get name(): string {

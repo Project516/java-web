@@ -14,6 +14,11 @@
   native or VM work such as class initialization.
 - **re-execute**: an instruction that needs class loading or initialization
   pushes that work and leaves its pc unchanged, so it runs again afterwards.
+- **call site**: a number for a method and pc, which compiled code stores at
+  its frame index in `SITES` before it calls out. A compiled method called by
+  compiled code has no frame; a stack walk makes one from the site. So a
+  runtime function that compiled code calls, and that can look at the stack,
+  is passed that index, and sets the site and the thread's depth first.
 - **PendingThrow**: thrown by JS code to raise a new Java exception; the
   interpreter builds it with its real constructor.
 - **mirror**: the `java.lang.Class` object of a runtime class.

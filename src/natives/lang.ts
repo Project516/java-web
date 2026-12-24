@@ -378,7 +378,11 @@ export const natives: Natives = {
     if (!gc) return;
     yield t.block(new Promise((r) => setTimeout(r, 0)));
     // values popped off an operand stack are not roots in HotSpot
-    for (const th of t.vm.threads) for (const f of th.frames) if (f instanceof Frame && f.stack) f.stack.fill(undefined, f.sp);
+    for (const th of t.vm.threads) {
+      for (const f of th.frames) if (f instanceof Frame && f.stack) f.stack.fill(undefined, f.sp);
+      // nor are the frames a stack walk made for calls that returned
+      th.slots.length = Math.min(th.slots.length, th.depth);
+    }
     releaseSoftReferences(t.vm);
     releaseFinalizerCycles(t.vm);
     releasePins(5000);
