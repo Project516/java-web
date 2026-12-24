@@ -235,7 +235,15 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
         }
       }
     };
-    fetchBootPack(new URL("boot.pack", runtime), options.preloadProgress).catch((e) => {
+    // an error in the page's callback must not stop the download
+    const progress = options.preloadProgress && ((done: number, total: number) => {
+      try {
+        options.preloadProgress!(done, total);
+      } catch (e) {
+        console.error("java-web: preloadProgress:", e);
+      }
+    });
+    fetchBootPack(new URL("boot.pack", runtime), progress).catch((e) => {
       console.error("java-web:", e.message);
       reject(e);
     });

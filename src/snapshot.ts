@@ -245,7 +245,8 @@ class Encoder {
         const mon = monitorOf(v);
         if (mon && (mon.owner !== null || mon.count > 0 || mon.waiters?.length)) t.n = this.child(mon, path, next);
         const x = dataOf(v);
-        if (x !== undefined) t.x = x instanceof WeakRef ? { $: "W", v: this.child(x.deref() ?? null, path, next) } : this.child(x, path, next);
+        // an array's DataView is made again on use: a saved one would come back on a buffer of its own
+        if (x !== undefined && !(array && x instanceof DataView)) t.x = x instanceof WeakRef ? { $: "W", v: this.child(x.deref() ?? null, path, next) } : this.child(x, path, next);
       });
     } else if (v instanceof JClass) t = { $: "C", i: this.cls(v, path) };
     else if (v instanceof JMethod) t = { $: "M", c: this.cls(v.cls, path), k: v.key };
