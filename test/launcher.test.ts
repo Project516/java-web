@@ -2,9 +2,9 @@
 // compared with HotSpot's: -m, --module-path, -version and the module options.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { hotspot } from "../scripts/hotspot.ts";
@@ -56,12 +56,27 @@ public class Hidden { public static String hello() { return "hello from " + Hidd
   mkdirSync(join(dir, "patchsrc", "java", "lang"), { recursive: true });
   writeFileSync(join(dir, "patchsrc", "java", "lang", "PatchedX.java"), "package java.lang;\npublic class PatchedX { public static String hi() { return \"patched \" + PatchedX.class.getModule().getName(); } }\n");
   writeFileSync(join(classes, "UsePatch.java"), "public class UsePatch { public static void main(String[] a) throws Exception { System.out.println(Class.forName(\"java.lang.PatchedX\").getMethod(\"hi\").invoke(null)); } }\n");
+  mkdirSync(join(dir, "sqlsrc", "java", "sql"), { recursive: true });
+  writeFileSync(join(dir, "sqlsrc", "java", "sql", "DriverPropertyInfo.java"), "package java.sql;\npublic class DriverPropertyInfo { public static String hi() { return \"patched\"; } }\n");
+  writeFileSync(join(classes, "UseSqlPatch.java"), "public class UseSqlPatch { public static void main(String[] a) throws Exception { System.out.println(new java.sql.Date(0).getTime() + \" \" + new java.sql.Time(0).getTime()); System.out.println(Class.forName(\"java.sql.DriverPropertyInfo\").getMethod(\"hi\").invoke(null)); } }\n");
+  // an upgrade of java.compiler with one class as the image has it, read first, and one of its own
+  const compiler = join(dir, "src", "java.compiler"), upgrade = join(dir, "upgrade", "java.compiler");
+  mkdirSync(join(compiler, "javax", "tools"), { recursive: true });
+  writeFileSync(join(compiler, "module-info.java"), "module java.compiler { exports javax.tools; }\n");
+  writeFileSync(join(compiler, "javax", "tools", "ToolProvider.java"), "package javax.tools;\npublic class ToolProvider { public static String hi() { return \"upgraded\"; } }\n");
+  execFileSync(hotspot("javac"), ["-d", upgrade, join(compiler, "module-info.java"), join(compiler, "javax", "tools", "ToolProvider.java")]);
+  const same = join("java.compiler", "javax", "tools", "OptionChecker.class");
+  execFileSync(hotspot("jimage"), ["extract", "--dir", join(dir, "image"), "--include", "glob:/java.compiler/javax/tools/OptionChecker.class", join(dirname(hotspot("java")), "..", "lib", "modules")]);
+  copyFileSync(join(dir, "image", same), join(dir, "upgrade", same));
+  writeFileSync(join(classes, "UseUpgrade.java"), "public class UseUpgrade { public static void main(String[] a) throws Exception { System.out.println(Class.forName(\"javax.tools.OptionChecker\").getProtectionDomain().getCodeSource().getLocation().getProtocol()); System.out.println(Class.forName(\"javax.tools.ToolProvider\").getMethod(\"hi\").invoke(null)); } }\n");
   writeFileSync(join(classes, "UseLambda.java"), "public class UseLambda { public static void main(String[] a) { Runnable r = () -> System.out.println(\"run\"); r.run(); java.util.function.Supplier<String> s = () -> \"supplied\"; System.out.println(s.get()); } }\n");
   writeFileSync(join(classes, "Plain.java"), "public class Plain { public static void main(String[] a) { System.out.println(\"plain \" + Plain.class.getModule().isNamed()); } }\n");
   execFileSync(hotspot("javac"), ["-d", join(mods, "lib"), join(lib, "module-info.java"), join(lib, "lib", "Lib.java")]);
   execFileSync(hotspot("javac"), ["-d", join(mods, "app"), "-p", mods, join(m, "module-info.java"), join(m, "app", "Main.java")]);
   execFileSync(hotspot("javac"), ["-d", join(dir, "boot"), join(dir, "boot", "bp", "Hidden.java")]);
   execFileSync(hotspot("javac"), ["-d", join(dir, "patch"), "--patch-module", `java.base=${join(dir, "patchsrc")}`, join(dir, "patchsrc", "java", "lang", "PatchedX.java")]);
+  execFileSync(hotspot("javac"), ["-d", join(dir, "sqlpatch"), "--patch-module", `java.sql=${join(dir, "sqlsrc")}`, join(dir, "sqlsrc", "java", "sql", "DriverPropertyInfo.java")]);
+  execFileSync(hotspot("javac"), ["-d", classes, join(classes, "UseSqlPatch.java"), join(classes, "UseUpgrade.java")]);
   execFileSync(hotspot("javac"), ["-d", classes, "-cp", join(dir, "boot"), join(classes, "Plain.java"), join(classes, "UseBoot.java"), join(classes, "UsePatch.java"), join(classes, "UseLambda.java")]);
   execFileSync(hotspot("jar"), ["cf", join(dir, "boot.jar"), "-C", join(dir, "boot"), "bp", "-C", join(dir, "boot"), "res.txt"]);
 });
@@ -83,6 +98,8 @@ for (const [name, args] of [
   ["-Xbootclasspath/a with a jar", () => [`-Xbootclasspath/a:${join(dir, "boot.jar")}`, "-cp", classes, "UseBoot"]],
   ["-Xbootclasspath/a twice, the one used last", () => [`-Xbootclasspath/a:${join(dir, "patch")}`, `-Xbootclasspath/a:${join(dir, "boot")}`, "-cp", classes, "UseBoot"]],
   ["--patch-module of a boot loader module", () => ["--patch-module", `java.base=${join(dir, "patch")}`, "-cp", classes, "UsePatch"]],
+  ["--patch-module of a platform loader module", () => ["--patch-module", `java.sql=${join(dir, "sqlpatch")}`, "-cp", classes, "UseSqlPatch"]],
+  ["--upgrade-module-path", () => ["--upgrade-module-path", join(dir, "upgrade"), "--limit-modules", "java.compiler", "-cp", classes, "UseUpgrade"]],
   ["no such module", () => ["-p", mods, "-m", "missing/x.Main"]],
   ["-m without a module", () => ["-m"]],
   ["--module= without a module", () => ["--module="]],
