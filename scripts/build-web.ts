@@ -1,12 +1,13 @@
 // Builds dist/: the browser runtime (java-web.js + worker), the Node entry, the JDK image,
 // a boot pack with the JDK files a typical start needs, a javac pack the
-// worker fetches the first time javac runs, and the demo page.
+// worker fetches the first time javac runs, the JDK code compiled ahead, and
+// the demo page.
 // Run `pnpm jdk` first.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { build } from "esbuild";
 import { MemoryBackend, VFS } from "../src/fs.ts";
 import type { Backend } from "../src/fs.ts";
@@ -31,7 +32,8 @@ for (const f of readdirSync(join(root, "src"), { recursive: true, encoding: "utf
   buildId.update(f).update(readFileSync(join(root, "src", f)));
 }
 buildId.update(readFileSync(join(jdk, "lib", "image.sha256")));
-const define = { JAVA_WEB_BUILD: JSON.stringify(buildId.digest("hex")) };
+const buildName = buildId.digest("hex");
+const define = { JAVA_WEB_BUILD: JSON.stringify(buildName) };
 
 for (const [entry, out] of [["api.ts", "java-web.js"], ["worker.ts", "java-web-worker.js"]]) {
   await build({
@@ -197,6 +199,52 @@ async function bootSnapshot(): Promise<Uint8Array> {
   return snapshot;
 }
 const snapshot = await bootSnapshot();
+
+// The JDK code the build ships (src/savedcode.ts): what a VM compiles while
+// javac compiles small programs and some of the class library's own sources.
+const training = join(root, "build", "train");
+rmSync(training, { recursive: true, force: true });
+mkdirSync(join(training, "jdk"), { recursive: true });
+execFileSync(hotspot("javac"), ["-d", join(training, "classes"), join(root, "scripts", "train", "Train.java")]);
+for (const f of [join(packs, "App.java"), join(packs, "Compile.java"), join(packs, "lib", "Lib.java"), join(selftest, "SelfTest.java"), ...readdirSync(samples).map((f) => join(samples, f))]) {
+  cpSync(f, join(training, "programs", basename(f)));
+}
+cpSync(join(fixtures, "src"), join(training, "src"), { recursive: true });
+for (const jar of ["lib.jar", "proc.jar"]) cpSync(join(fixtures, jar), join(training, jar));
+writeFileSync(join(training, "Broken.java"), readFileSync(join(fixtures, "Broken.java")));
+const LIBRARY_SOURCES = ["java.base/java/util/stream/", "java.base/java/util/HashMap.java", "java.base/java/util/TreeMap.java", "java.base/java/util/ArrayList.java", "java.base/java/time/Duration.java"];
+execFileSync(hotspot("jar"), ["xf", join(root, "build", "hotspot", "lib", "src.zip"), ...LIBRARY_SOURCES], { cwd: join(training, "jdk") });
+const sources = (dir: string) => readdirSync(join(training, dir), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".java")).sort().map((f) => `/app/${dir}/${f}`);
+// javac command lines, each after a "--"
+const compiles = [
+  ["-d", "/tmp/a", "-g", "-Xlint:all", ...sources("programs")],
+  ["-d", "/tmp/b", "-cp", "/app/lib.jar:/app/proc.jar", "-processorpath", "/app/proc.jar", ...sources("src")],
+  ["-d", "/tmp/c", "--patch-module", "java.base=/app/jdk/java.base", ...sources("jdk/java.base")],
+  ["-d", "/tmp/d", "-Xdiags:verbose", "/app/Broken.java"],
+].flatMap((command) => ["--", ...command]);
+async function javacCode() {
+  const vfs = new VFS();
+  vfs.mount("/", new MemoryBackend());
+  vfs.mount("/jdk", new NodeBackend(jdk));
+  vfs.mount("/tmp", new MemoryBackend());
+  vfs.mount("/app", new NodeBackend(training));
+  let output = "";
+  const vm = new JVM({
+    fs: vfs, javaHome: "/jdk", classpath: ["/app/classes"], cwd: "/tmp",
+    props: { "java.io.tmpdir": "/tmp", "user.home": "/tmp" },
+    // only collects the code the run compiles
+    shipped: { build: buildName, load: () => null },
+    stdout: (b) => { output += Buffer.from(b).toString(); }, stderr: (b) => { output += Buffer.from(b).toString(); },
+  });
+  const code = await vm.run(LM_CLASS, "Train", compiles);
+  if (code !== 0) throw new Error(`the javac training run exited with ${code}: ${output}`);
+  const image = vm.codes!.image(buildName);
+  image.methods.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.loader - b.loader));
+  const json = JSON.stringify(image);
+  writeFileSync(join(dist, "jdk", "javac.code.json"), json);
+  console.log(`jdk/javac.code.json ${(json.length / 1024).toFixed(0)} KB, ${image.methods.length} methods`);
+}
+await javacCode();
 
 // Sorted [start, end) spans covering the given ones. Spans less than GAP apart
 // join, since a pack entry costs more than a few bytes of filler.

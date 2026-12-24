@@ -186,6 +186,21 @@ test("dist/node.js exports runNode, and javac runs on the packaged image", { ski
   assert.equal(code, ref.status);
 });
 
+test("dist/node.js loads the code its build shipped only for javac", { skip }, () => {
+  const debug = (cp: string, main: string) => spawnSync(process.execPath, [node, "--debug", "-cp", cp, main], {
+    encoding: "utf8", env: { ...process.env, JAVA_WEB_SNAPSHOT_DIR: "" }, maxBuffer: 1 << 26,
+  });
+  mkdirSync(out, { recursive: true });
+  spawnSync(hotspot("javac"), ["-d", out, join(root, "test", "java", "Javac.java")], { stdio: "inherit" });
+  const ref = spawnSync(hotspot("java"), ["-cp", out, "Javac"], { encoding: "utf8" });
+  const javac = debug(out, "Javac");
+  assert.equal(javac.stdout, ref.stdout);
+  assert.match(javac.stderr, /shipped code loaded: [1-9]/);
+  const hello = debug(join(root, "dist", "samples"), "Hello");
+  assert.equal(hello.status, 0);
+  assert.doesNotMatch(hello.stderr, /shipped code loaded/);
+});
+
 // A copy of dist/ without jdk/jdk.localedata.jar, as a host may serve it.
 function leftOut(): string {
   const dir = join(root, "build", "test-left-out");

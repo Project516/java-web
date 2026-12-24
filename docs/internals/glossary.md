@@ -40,6 +40,12 @@
 - **warm snapshot**: a library-mode VM saved after its calls warmed it up,
   with the JIT's generated code, reused while the files those calls read are
   unchanged.
+- **shipped code**: the JS the JIT generated for JDK methods while the build
+  ran javac on some sources (`scripts/train`), in `jdk/javac.code.json`, so
+  that a first run of javac has it. The build ID keys it. It is data compiled
+  with `new Function`, not a script file: V8 caches the code of a script only
+  for what had compiled when the script ran, and compiling it all on load to
+  fill that cache made the first two loads slower.
 - **Sock**: a socket, event or epoll file descriptor behind the `sun.nio.ch`
   natives. A backend (host sockets under Node, loopback inside the VM) moves
   its bytes.

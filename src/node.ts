@@ -667,7 +667,12 @@ export function nodeVm(o: LauncherOptions): JVM {
   const snapDir = o.snapshotDir === undefined ? defaultSnapshotDir() : o.snapshotDir;
   const build = snapDir ? buildId(vfs, packaged) : null;
   const cache = snapDir && build ? snapshotCache(snapDir, build) : null;
+  // dist/ has the JDK code its build compiled
+  const shipped = packaged && typeof JAVA_WEB_BUILD === "string"
+    ? { build: JAVA_WEB_BUILD, load: (): unknown => JSON.parse(fs.readFileSync(path.join(here, "jdk", "javac.code.json"), "utf8")) }
+    : undefined;
   const vm: JVM = new JVM({
+    shipped,
     ...(cache ? { snapshots: cache, profiles: cache.profiles, codes: cache.codes } : {}),
     ...(o.warmSnapshot && cache ? { warmSnapshot: true, warmSnapshots: {
       load: cache.loadWarm, save: cache.saveWarm, drop: cache.dropWarm,

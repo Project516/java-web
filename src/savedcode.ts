@@ -3,6 +3,8 @@
 // Generated code depends on field layouts and inlined bodies that its constants
 // do not name, so only code that names nothing but the JDK is kept: the key
 // holds the build, which fixes the JDK's classes and the code generator.
+// The build also ships such code for javac, made by compiling some sources, so
+// that a first run has it. It is loaded with the first class of the compiler.
 
 import { INITIALIZED, JClass, JMethod, JObject, dataOf } from "./runtime.ts";
 import { SAVED_HOT } from "./jit.ts";
@@ -14,6 +16,7 @@ import type { JVM } from "./jvm.ts";
 const MIN_NEW = 32;
 // times a method's saved code finds a class not ready before it is given up
 const MAX_TRIES = 4;
+const JAVAC_PACKAGE = "com/sun/tools/javac/";
 
 const BOOT_LOADER = 0;
 const LOADERS: Record<string, number> = {
@@ -44,10 +47,28 @@ interface SavedMethod {
 
 export interface CodeImage { key: string; methods: SavedMethod[] }
 
+// the code the build ships
+export interface ShippedCode {
+  // the build the VM is of; code of another build is ignored
+  build: string;
+  // a CodeImage whose key is the build, or anything else if it is not there
+  load: () => unknown;
+}
+
 export interface CodeCache {
   // the value save was given for key, or anything else if it was lost or damaged
   load: (key: string) => unknown;
   save: (key: string, image: CodeImage) => void;
+}
+
+// class names use "/", so the first "." starts the method key
+const classOf = (r: SavedMethod) => r.name.slice(0, r.name.indexOf("."));
+
+// the methods of an image saved under key, dropping damaged ones
+function records(saved: unknown, key: string): SavedMethod[] {
+  const image = saved as Partial<CodeImage> | null | undefined;
+  if (image?.key !== key || !Array.isArray(image.methods)) return [];
+  return image.methods.filter((r) => typeof r?.name === "string" && typeof r.loader === "number" && typeof r.src === "string" && Array.isArray(r.constants));
 }
 
 // thrown for a constant that cannot be saved, or cannot be linked now; not an
@@ -56,8 +77,12 @@ const UNAVAILABLE = Object.freeze({ unavailable: true });
 
 export class CodeStore {
   private readonly vm: JVM;
-  private readonly cache: CodeCache;
-  private readonly key: string;
+  private cache: CodeCache | null = null;
+  private key = "";
+  private shipped: ShippedCode | null;
+  // the shipped methods, which saves leave out
+  private readonly prebuilt = new Set<SavedMethod>();
+  private javacLoaded = false;
   // what the next save writes, the least recently used first
   private readonly methods = new Map<string, SavedMethod>();
   // loaded methods this run has not linked
@@ -72,24 +97,65 @@ export class CodeStore {
   private stored = 0;
   private damaged = false;
 
-  constructor(vm: JVM, cache: CodeCache, key: string, saved: unknown) {
+  constructor(vm: JVM, shipped: ShippedCode | null) {
     this.vm = vm;
+    this.shipped = shipped;
+  }
+
+  // adds the code an earlier run saved under key, and saves this run's there
+  open(cache: CodeCache, key: string, saved: unknown) {
     this.cache = cache;
     this.key = key;
-    const image = saved as Partial<CodeImage> | null | undefined;
-    if (image?.key !== key || !Array.isArray(image.methods)) return;
-    for (const r of image.methods.slice(-MAX_METHODS)) {
-      if (typeof r?.name !== "string" || typeof r.loader !== "number" || typeof r.src !== "string" || !Array.isArray(r.constants)) continue;
+    for (const r of records(saved, key).slice(-MAX_METHODS)) {
       const id = `${r.loader}:${r.name}`;
       this.methods.set(id, r);
-      this.unlinked.set(id, r);
-      // class names use "/", so the first "." starts the method key
-      const cls = r.name.slice(0, r.name.indexOf("."));
-      const list = this.loadedByClass.get(cls);
-      if (list) list.push(r);
-      else this.loadedByClass.set(cls, [r]);
+      this.add(id, r);
     }
     this.stored = this.methods.size;
+  }
+
+  private add(id: string, r: SavedMethod) {
+    this.unlinked.set(id, r);
+    const cls = classOf(r);
+    const list = this.loadedByClass.get(cls);
+    if (list) list.push(r);
+    else this.loadedByClass.set(cls, [r]);
+  }
+
+  private ship() {
+    if (!this.shipped || this.off) return;
+    let image: unknown;
+    try {
+      image = this.shipped.load();
+    } catch {
+      return;
+    }
+    const added = new Map<string, SavedMethod[]>();
+    for (const r of records(image, this.shipped.build)) {
+      const id = `${r.loader}:${r.name}`;
+      // the program's own code fits it better
+      if (this.unlinked.has(id) || this.methods.has(id)) continue;
+      this.prebuilt.add(r);
+      this.add(id, r);
+      const cls = classOf(r);
+      const list = added.get(cls);
+      if (list) list.push(r);
+      else added.set(cls, [r]);
+    }
+    this.vm.debug("shipped code loaded:", `${added.size} classes`);
+    // classes defined before now
+    for (const [name, list] of added) {
+      for (const r of list) {
+        const loader = this.loaders[r.loader];
+        const c = loader === undefined ? undefined : this.vm.findLoaded(loader, name);
+        if (c) this.heat(c, r);
+      }
+    }
+  }
+
+  private heat(c: JClass, r: SavedMethod) {
+    const m = c.methodMap.get(r.name.slice(c.name.length + 1));
+    if (m && m.jit === null && m.hot < SAVED_HOT) m.hot = SAVED_HOT;
   }
 
   // a Java agent may change the JDK's classes
@@ -127,10 +193,11 @@ export class CodeStore {
   defined(c: JClass) {
     const loader = this.loaderNumber(c.loader);
     if (c.hidden) return;
-    for (const r of this.loadedByClass.get(c.name) ?? []) {
-      const m = r.loader === loader ? c.methodMap.get(r.name.slice(c.name.length + 1)) : undefined;
-      if (m) m.hot = SAVED_HOT;
+    if (!this.javacLoaded && c.name.startsWith(JAVAC_PACKAGE)) {
+      this.javacLoaded = true;
+      this.ship();
     }
+    for (const r of this.loadedByClass.get(c.name) ?? []) if (r.loader === loader) this.heat(c, r);
   }
 
   // m's saved code; null when a class it names is not ready yet; undefined when there is none
@@ -150,8 +217,10 @@ export class CodeStore {
       return undefined;
     }
     this.unlinked.delete(id);
-    this.methods.delete(id);
-    this.methods.set(id, r);
+    if (!this.prebuilt.has(r)) {
+      this.methods.delete(id);
+      this.methods.set(id, r);
+    }
     return { src: r.src, consts };
   }
 
@@ -231,17 +300,22 @@ export class CodeStore {
     throw UNAVAILABLE;
   }
 
+  // the code kept so far, under key, the least recently used first
+  image(key: string): CodeImage {
+    return { key, methods: [...this.methods.values()].slice(-MAX_METHODS) };
+  }
+
   // saved code is only a cache: failing to keep it never fails the run
   save() {
-    if (this.off || (!this.damaged && this.added.size < Math.max(MIN_NEW, this.stored / 20))) return;
-    const methods = [...this.methods.values()].slice(-MAX_METHODS);
+    if (!this.cache || this.off || (!this.damaged && this.added.size < Math.max(MIN_NEW, this.stored / 20))) return;
+    const image = this.image(this.key);
     try {
-      this.cache.save(this.key, { key: this.key, methods });
+      this.cache.save(this.key, image);
     } catch {
       return;
     }
     this.added.clear();
     this.damaged = false;
-    this.stored = methods.length;
+    this.stored = image.methods.length;
   }
 }
