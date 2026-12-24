@@ -61,6 +61,8 @@ function pageNative(vm: number, name: string) {
 let bootPack!: (data: ArrayBuffer) => void;
 const bootPackData = new Promise<ArrayBuffer>((resolve) => (bootPack = resolve));
 
+const IMAGE_CHECK_DELAY = 300;
+
 async function init(m: InitMessage) {
   config = m;
   if (m.maxHeap) {
@@ -75,7 +77,8 @@ async function init(m: InitMessage) {
   vfs = new VFS();
   vfs.mount("/", new MemoryBackend());
   const jdk = new HttpBackend(new URL("jdk/", m.runtime).href, pack);
-  void jdk.checkImages();
+  // few programs need the answers, and a short one is done before the requests would slow it
+  setTimeout(() => void jdk.checkImages(), IMAGE_CHECK_DELAY);
   vfs.mount("/jdk", jdk);
   vfs.mount("/app", new HttpBackend(m.app, undefined, m.listingRoot));
   vfs.mount("/files", userFiles);
