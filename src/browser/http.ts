@@ -213,6 +213,8 @@ export function imagePart(pack: Pack, path: string, off: number): { image: strin
 }
 
 const BLOCK = 64 << 10;
+// small files fetched ahead that may wait unread
+const MAX_AHEAD = 64;
 
 // the file in a directory on the server that lists it, for list() and stat()
 export const LISTING = "java-web.list";
@@ -255,6 +257,10 @@ export class HttpBackend implements Backend {
   private moduleDirs: ModuleDirs | undefined;
   // image files the server answered a HEAD request for
   private served = new Set<string>();
+  // small files fetched ahead that nothing has read yet, those still to ask for, and the requests under way
+  private ahead = new Set<string>();
+  private aheadQueue: string[] = [];
+  private aheadBusy = 0;
 
   constructor(base: string, pack: Pack = { files: new Map(), index: null, lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map(), dirs: new Map() }, listingRoot = "/") {
     this.base = base.endsWith("/") ? base.slice(0, -1) : base;
@@ -317,7 +323,37 @@ export class HttpBackend implements Backend {
       const data = this.read(path);
       return data && { dir: false, size: data.length, mtime: 0 };
     }
-    return { dir: false, size: Number(xhr.getResponseHeader("Content-Length") ?? 0), mtime: 0 };
+    const size = Number(xhr.getResponseHeader("Content-Length") ?? 0);
+    if (size > 0 && size <= BLOCK) this.fetchAhead(path);
+    return { dir: false, size, mtime: 0 };
+  }
+
+  // A program that asks for a small file mostly reads it later: javac sizes all
+  // its sources and then opens each. They are fetched meanwhile, a few at a
+  // time, until too many wait unread. A read before then asks for the file itself.
+  private fetchAhead(path: string) {
+    if (this.ahead.size >= MAX_AHEAD) return;
+    this.ahead.add(path);
+    this.aheadQueue.push(path);
+    if (this.aheadBusy < 4) void this.fetchQueued();
+  }
+
+  private async fetchQueued() {
+    this.aheadBusy++;
+    for (let path; (path = this.aheadQueue.shift()) !== undefined;) {
+      if (this.cache.has(path)) continue;
+      let data: Uint8Array | null = null;
+      try {
+        const res = await fetch(this.base + encodePath(path));
+        if (res.ok) data = new Uint8Array(await res.arrayBuffer());
+      } catch {
+        // the read reports it
+      }
+      // nothing waits for a reader when it failed, or is not the small file the server announced
+      if (!data || data.length > BLOCK) this.ahead.delete(path);
+      else if (!this.cache.has(path)) this.cache.set(path, data);
+    }
+    this.aheadBusy--;
   }
 
   // The names in dir from its listing file, LISTING, as `ls -p` writes it:
@@ -351,6 +387,7 @@ export class HttpBackend implements Backend {
       if (xhr) addPack(this.pack, parsePack(xhr.response as ArrayBuffer));
       return this.read(path);
     }
+    this.ahead.delete(path);
     if (this.cache.has(path)) return this.cache.get(path)!;
     const at = this.pack.offsets.get(path);
     if (at !== undefined) return this.readRange(path, 0, this.pack.index!.get(path)!);
@@ -361,6 +398,7 @@ export class HttpBackend implements Backend {
   }
 
   readRange(path: string, off: number, len: number): Uint8Array | null {
+    this.ahead.delete(path);
     const data = this.range(path, off, len);
     const dirs = this.pack.dirs.get(path);
     if (!data || !dirs || off + data.length <= dirs[0] || off >= dirs[1]) return data;

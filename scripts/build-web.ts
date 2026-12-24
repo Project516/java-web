@@ -222,10 +222,11 @@ const compiles = [
   ["-d", "/tmp/c", "--patch-module", "java.base=/app/jdk/java.base", ...sources("jdk/java.base")],
   ["-d", "/tmp/d", "-Xdiags:verbose", "/app/Broken.java"],
 ].flatMap((command) => ["--", ...command]);
+const trainingRecorder = new Recorder(new NodeBackend(jdk));
 async function javacCode() {
   const vfs = new VFS();
   vfs.mount("/", new MemoryBackend());
-  vfs.mount("/jdk", new NodeBackend(jdk));
+  vfs.mount("/jdk", trainingRecorder);
   vfs.mount("/tmp", new MemoryBackend());
   vfs.mount("/app", new NodeBackend(training));
   let output = "";
@@ -297,6 +298,11 @@ for (const [p, r] of beyondBoot(javacRecorder)) {
   const own = p === "/lib/modules" ? intersect(r, compiler) : [];
   appRanges.set(p, merge([...(appRanges.get(p) ?? []), ...subtract(r, own)]));
   javacRanges.set(p, own);
+}
+// The training compiles use more of the compiler. What they read of java.base
+// stays out: it would make app.pack larger for every program.
+for (const [p, r] of beyondBoot(trainingRecorder)) {
+  if (p === "/lib/modules") javacRanges.set(p, merge([...(javacRanges.get(p) ?? []), ...intersect(r, compiler)]));
 }
 const jdkFiles = new NodeBackend(jdk);
 const rangeEntries = (ranges: Map<string, [number, number][]>) =>
