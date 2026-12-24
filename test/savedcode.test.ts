@@ -318,21 +318,24 @@ test("code is generated again after any change to a class it was made from", asy
   assert.ok(!read(stores(dir)[0]).methods.some((m) => m.name.startsWith("Work.concat(")));
 });
 
-test("module options that make a JDK name the program's class do not share code", async () => {
+test("code made with a JDK class is not used where its name is the program's class", async () => {
   const dir = tempDir();
   mkdirSync(join(dir, "src"));
   writeFileSync(join(dir, "src", "DOMException.java"), `package org.w3c.dom;
     public class DOMException extends RuntimeException { public int pad = 7; public short code; public DOMException(short c, String m) { super(m); code = c; } }`);
   writeFileSync(join(dir, "src", "Main.java"), `import org.w3c.dom.DOMException;
     public class Main {
+      static class Own extends DOMException { int own = 5; Own() { super((short) 4, "y"); } }
       static int read(DOMException e) { return e.code; }
+      static int readOwn(Own o) { return o.own; }
       public static void main(String[] args) {
         var e = new DOMException((short) 3, "x");
-        long s = 0;
-        for (int i = 0; i < 20000; i++) s += read(e);
+        var o = new Own();
+        long s = 0, t = 0;
+        for (int i = 0; i < 20000; i++) { s += read(e); t += readOwn(o); }
         var map = new java.util.TreeMap<Integer, Integer>();
         for (int i = 0; i < 4000; i++) map.merge(i * 31 % 101, i, Integer::sum);
-        System.out.println(s + " " + map.hashCode() + " " + DOMException.class.getModule().isNamed());
+        System.out.println(s + " " + t + " " + map.hashCode() + " " + DOMException.class.getModule().isNamed());
       }
     }`);
   execFileSync(hotspot("javac"), ["--limit-modules", "java.base", "-d", dir, join(dir, "src", "DOMException.java"), join(dir, "src", "Main.java")]);
@@ -340,7 +343,8 @@ test("module options that make a JDK name the program's class do not share code"
     const expected = execFileSync(hotspot("java"), [...(limit ? ["--limit-modules", "java.base"] : []), "-cp", dir, "Main"], { encoding: "utf8" });
     assert.equal((await run(dir, limit ? { "jdk.module.limitmods": "java.base" } : {})).out, expected);
   }
-  assert.ok(read(stores(dir)[0]).methods.some((m) => m.name.startsWith("Main.read(")));
+  const again = await run(dir);
+  for (const method of ["read", "readOwn"]) assert.ok(again.linked.some((n) => n.startsWith(`Main.${method}(`)), `${method} is linked while nothing changes`);
 });
 
 test("a damaged list of the classes code was made from gives a normal run", async () => {

@@ -6,8 +6,9 @@
 // lists every one it was made from, with a digest of the bytes the class was
 // defined with, and is used only once all of them are loaded with those bytes.
 // Only the app loader's classes are kept that way: it alone resolves a name the
-// same way in every run of the same classes. The key also holds the module
-// options, as they decide which names are the JDK's.
+// same way in every run of the same classes. Which modules a run resolves
+// decides whether a name outside java.base is the JDK's class or the program's,
+// so the list also has the names that were the JDK's.
 // The build also ships such code for javac, made by compiling some sources, so
 // that a first run has it. It is loaded with the first class of the compiler.
 
@@ -26,6 +27,7 @@ const MAX_TRIES = 4;
 const JAVAC_PACKAGE = "com/sun/tools/javac/";
 
 const BOOT_LOADER = 0, APP_LOADER = 2;
+const IN_JDK = "";
 const LOADERS: Record<string, number> = {
   "jdk/internal/loader/ClassLoaders$PlatformClassLoader": 1,
   "jdk/internal/loader/ClassLoaders$AppClassLoader": 2,
@@ -50,7 +52,8 @@ interface SavedMethod {
   loader: number;
   src: string;
   constants: Constant[];
-  // the program's classes the code was made from: name and digest
+  // the program's classes the code was made from, name and digest, and the JDK's
+  // that the program named, with IN_JDK
   deps?: [string, string][];
 }
 
@@ -233,7 +236,7 @@ export class CodeStore {
         const loader = this.loaders[APP_LOADER];
         const c = loader ? this.vm.findLoaded(loader, name) : undefined;
         if (!c) throw UNAVAILABLE;
-        if (!this.isProgram(c) || this.digest(c) !== digest) {
+        if (digest === IN_JDK ? !this.isJdk(c) : !this.isProgram(c) || this.digest(c) !== digest) {
           this.unlinked.delete(id);
           this.methods.delete(id);
           this.damaged = true;
@@ -297,7 +300,7 @@ export class CodeStore {
 
   // a class of the program that saved code may name or belong to
   private isProgram(c: JClass): boolean {
-    return !c.hidden && c.cf !== null && c.loader !== null && this.loaderNumber(c.loader) === APP_LOADER;
+    return !c.hidden && c.cf !== null && c.loader !== null && this.loaderNumber(c.loader) === APP_LOADER && c.loader === this.loaders[APP_LOADER];
   }
 
   private digest(c: JClass): string {
@@ -306,15 +309,20 @@ export class CodeStore {
     return d;
   }
 
-  // Adds c and its supertypes, which fix its layout and method selection.
-  private depend(c: JClass, deps: Map<string, string>) {
+  // Adds c and its supertypes, which fix its layout and method selection. named:
+  // a class of the program refers to c by name, and may find another next time.
+  private depend(c: JClass, deps: Map<string, string>, named = false) {
     while (c.component) c = c.component;
-    if (c.prim || this.isJdk(c)) return;
+    if (c.prim) return;
+    if (this.isJdk(c)) {
+      if (named && this.vm.bootPackages.get(c.packageName) !== "java.base") deps.set(c.name, IN_JDK);
+      return;
+    }
     if (!this.isProgram(c)) throw UNAVAILABLE;
     if (deps.has(c.name)) return;
     deps.set(c.name, this.digest(c));
-    if (c.superclass) this.depend(c.superclass, deps);
-    for (const i of c.interfaces) this.depend(i, deps);
+    if (c.superclass) this.depend(c.superclass, deps, true);
+    for (const i of c.interfaces) this.depend(i, deps, true);
   }
 
   // Adds the classes the instructions of a method of the program name. A field
@@ -340,8 +348,8 @@ export class CodeStore {
       const name = className(cp, entry).replace(/^\[+(?:L(.*);|.)$/, "$1");
       if (!name) continue;
       const k = this.vm.findLoaded(m.cls.loader, name);
-      // else the JDK's, or not loaded and so of no use to the code
-      if (k) this.depend(k, deps);
+      // a class that is not loaded is of no use to the code
+      if (k) this.depend(k, deps, true);
     }
   }
 

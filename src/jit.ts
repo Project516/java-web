@@ -187,6 +187,7 @@ function compile(t: JThread, m: JMethod) {
     if (stats) stats.set(`compiled ${m}`, src.length);
     m.fallbacks = 0;
   } catch (e) {
+    inlined = null;
     if (evalBlocked(e)) disabled = true;
     if (!(e instanceof Unsupported)) t.vm.debug("jit failed for", m.toString(), e);
     if (stats) stats.set(`nojit ${m}: ${e instanceof Error ? e.message : e}`, 1e9);

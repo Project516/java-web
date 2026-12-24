@@ -1317,9 +1317,7 @@ export class JVM {
   private codeKey(program: string): string | null {
     const o = this.opts;
     if (!o.codes || !o.snapshots || this.changesJdk()) return null;
-    // module options decide whether a name is the JDK's class or the program's
-    const modules = [...this.props].filter(([k]) => k.startsWith("jdk.module.")).sort();
-    return JSON.stringify([o.snapshots.build, !!o.finalization, modules, program]);
+    return JSON.stringify([o.snapshots.build, !!o.finalization, program]);
   }
 
   // whether this run may run JDK code other than the image's own
