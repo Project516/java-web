@@ -40,9 +40,9 @@ function javac(dir: string, body: string, first = "") {
 const java = (dir: string) => execFileSync(hotspot("java"), ["-cp", dir, "Main"], { encoding: "utf8" });
 
 // runs Main, noting the methods that took saved code
-async function run(dir: string, props: Record<string, string> = {}) {
+async function run(dir: string, props: Record<string, string> = {}, classpath = [dir]) {
   let out = "";
-  const vm = nodeVm({ classpath: [dir], snapshotDir: dir, props, stdout: (b) => (out += new TextDecoder().decode(b)) });
+  const vm = nodeVm({ classpath, snapshotDir: dir, props, stdout: (b) => (out += new TextDecoder().decode(b)) });
   const exit = vm.run(LM_CLASS, "Main", []);
   const linked: string[] = [];
   const codes = vm.codes;
@@ -72,7 +72,6 @@ test("a later run links the code an earlier run generated for the JDK's methods"
   assert.ok(file, "saved at exit");
   const names = read(file).methods.map((m) => m.name);
   assert.ok(names.some((n) => n.startsWith("java/util/TreeMap.")));
-  assert.ok(!names.some((n) => n.startsWith("Main.")), "no code of the class path");
 
   const second = await run(dir);
   assert.equal(second.out, expected);
@@ -213,4 +212,194 @@ test("a first run links the code its build ships once it loads a class of javac"
   const plain = tempDir();
   javac(plain, "return x + 1;");
   assert.equal((await runShipped(plain, { build: "a", load })).loads, 0);
+});
+
+function compile(out: string, sources: Record<string, string>, classpath = out) {
+  const src = tempDir();
+  for (const [name, text] of Object.entries(sources)) writeFileSync(join(src, `${name}.java`), text);
+  execFileSync(hotspot("javac"), ["-d", out, "-cp", classpath, ...Object.keys(sources).map((name) => join(src, `${name}.java`))]);
+}
+
+// Work.loop inlines Helper.step and reads a field it inherits from Base
+const program = (step: string, base: string) => ({
+  Helper: `public class Helper { static int step(int x) { ${step} } }`,
+  Base: `public class Base { ${base} int total() { return n; } }`,
+  Sub: "public class Sub extends Base {}",
+  Work: `public class Work {
+    static int loop(Sub s, int x) { s.n += 1; return Helper.step(x) + s.n + s.total(); }
+  }`,
+  Main: `public class Main {
+    public static void main(String[] args) {
+      Sub s = new Sub();
+      int x = 0;
+      for (int i = 0; i < 20000; i++) x = Work.loop(s, x);
+      System.out.println(x);
+    }
+  }`,
+});
+
+const own = (names: string[]) => names.filter((n) => /^(Helper|Base|Sub|Work|Main|Plug)\./.test(n));
+
+test("a program's code is linked only while every class it was made from is unchanged", async () => {
+  const dir = tempDir();
+  const versions = [
+    program("return x + 1;", "int n;"),
+    // the inlined callee
+    program("return x + 2;", "int n;"),
+    // the layout of the superclass of the class Work names
+    program("return x + 2;", "int pad; int n;"),
+  ];
+  for (const sources of versions) {
+    compile(dir, sources);
+    const expected = java(dir);
+    const changed = await run(dir);
+    assert.equal(changed.out, expected);
+    assert.ok(!changed.linked.some((n) => n.startsWith("Work.")), "made from a class that changed");
+    const again = await run(dir);
+    assert.equal(again.out, expected);
+    assert.ok(again.linked.some((n) => n.startsWith("Work.")), `linked ${own(again.linked)}`);
+  }
+  const { classes, methods } = read(stores(dir)[0]) as unknown as { classes: [string, string][]; methods: { name: string; deps?: number[] }[] };
+  const deps = methods.find((m) => m.name.startsWith("Work.loop"))!.deps!.map((i) => classes[i][0]);
+  for (const name of ["Work", "Helper", "Sub", "Base"]) assert.ok(deps.includes(name), `depends on ${name}: ${deps}`);
+  assert.ok(!methods.some((m) => m.deps && m.name.startsWith("java/")), "no JDK code depends on the program");
+});
+
+test("code is generated again after any change to a class it was made from", async () => {
+  const dir = tempDir();
+  const sources: Record<string, string> = {
+    Shape: "public interface Shape { int size(); default int twice() { return size() * 2; } }",
+    Box: "public class Box implements Shape { public int size() { return 3; } int weigh(int x) { return x & 7; } }",
+    Crate: "public class Crate extends Box { int weigh(int x) { return super.weigh(x) + 1; } }",
+    Small: "public class Small extends Crate { }",
+    Deep: "public class Deep { static int inner(int x) { return (x & 1) == 0 ? x + 1 : x - 3; } }",
+    Middle: "public class Middle { static int outer(int x) { return x > 9 ? Deep.inner(x) : Deep.inner(x + 5); } }",
+    Counts: "public class Counts { static int first = 1, second = 2; }",
+    Work: `public class Work {
+      static int defaults(Shape s, int x) { return s.twice() + (x & 3); }
+      static int virtual(Box b, int x) { return b.weigh(x); }
+      static int nested(int x) { return Middle.outer(x & 63); }
+      static int statics(int x) { Counts.second ^= x; return Counts.second; }
+      static String concat(int x) { return "x" + x; }
+    }`,
+    Main: `public class Main {
+      public static void main(String[] args) {
+        Small s = new Small();
+        int r = 0;
+        for (int i = 0; i < 20000; i++) r = r * 31 + Work.defaults(s, i) + Work.virtual(s, i) + Work.nested(i) + Work.statics(i) + Work.concat(i).length();
+        var map = new java.util.TreeMap<Integer, Integer>();
+        for (int i = 0; i < 4000; i++) map.merge(i * 31 % 101, i, Integer::sum);
+        System.out.println(r + " " + map.hashCode() + " " + Counts.first);
+      }
+    }`,
+  };
+  const uses = (linked: string[], method: string) => linked.some((n) => n.startsWith(`Work.${method}(`));
+  compile(dir, sources);
+  await run(dir);
+  const before = await run(dir);
+  assert.equal(before.out, java(dir));
+  const changes: [string, string, string][] = [
+    ["defaults", "Shape", "public interface Shape { int size(); default int twice() { return size() * 5; } }"],
+    ["virtual", "Small", "public class Small extends Crate { int weigh(int x) { return x & 15; } }"],
+    ["virtual", "Small", sources.Small],
+    ["virtual", "Box", "public class Box implements Shape { public int size() { return 3; } int weigh(int x) { return x & 5; } }"],
+    ["nested", "Deep", "public class Deep { static int inner(int x) { return (x & 1) == 0 ? x + 2 : x - 4; } }"],
+    ["statics", "Counts", "public class Counts { static int second = 2, first = 1; }"],
+  ];
+  for (const [method, name, text] of changes) {
+    assert.ok(uses((await run(dir)).linked, method), `${method} is linked before ${name} changes`);
+    sources[name] = text;
+    compile(dir, sources);
+    const changed = await run(dir);
+    assert.equal(changed.out, java(dir), `${name} changed`);
+    assert.ok(!uses(changed.linked, method), `${method} was made from the old ${name}`);
+  }
+  // the bootstrap method of a call site could return another target in each run
+  assert.ok(!read(stores(dir)[0]).methods.some((m) => m.name.startsWith("Work.concat(")));
+});
+
+test("module options that make a JDK name the program's class do not share code", async () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "src", "DOMException.java"), `package org.w3c.dom;
+    public class DOMException extends RuntimeException { public int pad = 7; public short code; public DOMException(short c, String m) { super(m); code = c; } }`);
+  writeFileSync(join(dir, "src", "Main.java"), `import org.w3c.dom.DOMException;
+    public class Main {
+      static int read(DOMException e) { return e.code; }
+      public static void main(String[] args) {
+        var e = new DOMException((short) 3, "x");
+        long s = 0;
+        for (int i = 0; i < 20000; i++) s += read(e);
+        var map = new java.util.TreeMap<Integer, Integer>();
+        for (int i = 0; i < 4000; i++) map.merge(i * 31 % 101, i, Integer::sum);
+        System.out.println(s + " " + map.hashCode() + " " + DOMException.class.getModule().isNamed());
+      }
+    }`);
+  execFileSync(hotspot("javac"), ["--limit-modules", "java.base", "-d", dir, join(dir, "src", "DOMException.java"), join(dir, "src", "Main.java")]);
+  for (const limit of [false, false, true, true, false]) {
+    const expected = execFileSync(hotspot("java"), [...(limit ? ["--limit-modules", "java.base"] : []), "-cp", dir, "Main"], { encoding: "utf8" });
+    assert.equal((await run(dir, limit ? { "jdk.module.limitmods": "java.base" } : {})).out, expected);
+  }
+  assert.ok(read(stores(dir)[0]).methods.some((m) => m.name.startsWith("Main.read(")));
+});
+
+test("a damaged list of the classes code was made from gives a normal run", async () => {
+  const dir = tempDir();
+  compile(dir, program("return x + 1;", "int n;"));
+  const expected = java(dir);
+  await run(dir);
+  const [file] = stores(dir);
+  const image = read(file) as unknown as { classes: unknown; methods: { deps?: unknown }[] };
+  const damaged = [
+    { ...image, classes: undefined }, { ...image, classes: [null, 3] }, { ...image, classes: "x" },
+    { ...image, methods: image.methods.map((m) => (m.deps ? { ...m, deps: [9999] } : m)) },
+    { ...image, methods: image.methods.map((m) => (m.deps ? { ...m, deps: [] } : m)) },
+    { ...image, methods: image.methods.map(({ deps, ...m }) => m) },
+  ];
+  for (const data of damaged) {
+    writeFileSync(file, gzipSync(JSON.stringify(data)));
+    const result = await run(dir);
+    assert.equal(result.out, expected);
+    assert.deepEqual(own(result.linked), []);
+  }
+});
+
+test("class path order chooses the class, and the code with it", async () => {
+  const dir = tempDir(), one = join(dir, "one"), two = join(dir, "two");
+  compile(one, program("return x + 1;", "int n;"));
+  compile(two, { Helper: "public class Helper { static int step(int x) { return x + 7; } }" });
+  for (const classpath of [[one, two], [two, one], [one, two]]) {
+    const expected = execFileSync(hotspot("java"), ["-cp", classpath.join(":"), "Main"], { encoding: "utf8" });
+    for (let i = 0; i < 2; i++) assert.equal((await run(dir, {}, classpath)).out, expected);
+  }
+  // the same class path finds another class where an earlier entry gains one
+  compile(one, { Helper: "public class Helper { static int step(int x) { return x + 9; } }" });
+  const result = await run(dir, {}, [one, two]);
+  assert.equal(result.out, execFileSync(hotspot("java"), ["-cp", `${one}:${two}`, "Main"], { encoding: "utf8" }));
+  assert.ok(!result.linked.some((n) => n.startsWith("Work.")));
+});
+
+test("code of a class from a program's own loader is not saved", async () => {
+  const dir = tempDir(), plugins = join(dir, "plugins");
+  compile(plugins, { Plug: "public class Plug implements java.util.function.IntUnaryOperator { public int applyAsInt(int x) { return x + 5; } }" });
+  compile(dir, {
+    Main: `public class Main {
+      static int loop(java.util.function.IntUnaryOperator f, int x) { return f.applyAsInt(x); }
+      public static void main(String[] args) throws Exception {
+        var loader = new java.net.URLClassLoader(new java.net.URL[] { java.nio.file.Path.of(args.length > 0 ? args[0] : ${JSON.stringify(plugins)}).toUri().toURL() });
+        var f = (java.util.function.IntUnaryOperator) loader.loadClass("Plug").getConstructor().newInstance();
+        int x = 0;
+        for (int i = 0; i < 20000; i++) x = loop(f, x);
+        System.out.println(x);
+      }
+    }`,
+  });
+  const expected = java(dir);
+  for (let i = 0; i < 2; i++) {
+    const result = await run(dir);
+    assert.equal(result.out, expected);
+    assert.ok(!result.linked.some((n) => n.startsWith("Plug.") || n.startsWith("Main.loop")));
+  }
+  const names = read(stores(dir)[0]).methods.map((m) => m.name);
+  assert.ok(!names.some((n) => n.startsWith("Plug.") || n.startsWith("Main.loop")), `${own(names)}`);
 });
