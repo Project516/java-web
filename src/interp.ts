@@ -798,7 +798,12 @@ function callNested(t: JThread, m: JMethod, args: any[]): any {
   t.push(f);
   const depth = t.depth;
   for (;;) {
-    if (t.depth < depth) return t.ret;
+    if (t.depth < depth) {
+      const v = t.ret;
+      // compiled calls do not use it, so it would keep the object for long
+      t.ret = undefined;
+      return v;
+    }
     const top = t.top;
     if (!f.direct || t.slice <= 0 || t.state !== RUNNABLE || top instanceof NativeFrame || top.needLock) {
       f.direct = false;
@@ -809,13 +814,13 @@ function callNested(t: JThread, m: JMethod, args: any[]): any {
     else {
       const n = t.depth;
       try {
-        if (jit(t, top) === UNWIND) return THROWN;
+        if (jit(t, top, n - 1) === UNWIND) return THROWN;
       } catch (e) {
         if (t.depth < depth) throw e;
         handleError(t, e);
       }
       // a call that returned is cheap; one left part done used up its own budget
-      t.slice -= t.depth >= n && t.stack[n - 1] === top ? 4000 : 1;
+      t.slice -= t.depth >= n && t.slots[n - 1] === top ? 4000 : 1;
     }
   }
 }
@@ -928,11 +933,13 @@ export function runThread(t: JThread, budget: number): number {
       budget--;
     } else if (jit !== null) {
       if (entryStats) countEntry(t, f);
-      t.base = t.depth;
       t.slice = budget;
+      t.enterCompiled();
       try {
-        jit(t, f);
+        jit(t, f, t.depth - 1);
+        t.leftCompiled();
       } catch (e) {
+        t.leftCompiled();
         handleError(t, e);
       }
       budget = t.slice - 4000;

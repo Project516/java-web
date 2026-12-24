@@ -116,8 +116,9 @@ export function frozenFrames(c: JObject): AnyFrame[] | undefined {
 
 // Index in t.stack of the innermost mounted continuation's entry frame.
 function innermost(t: JThread): number {
+  const stack = t.stack;
   for (let i = t.depth - 2; i >= 0; i--) {
-    const f = t.stack[i];
+    const f = stack[i];
     if (f instanceof NativeFrame && f.entry !== null) return i;
   }
   return -1;
@@ -126,7 +127,8 @@ function innermost(t: JThread): number {
 // 0, or why the frames above entry e cannot be moved.
 function pinned(t: JThread, e: number): number {
   if (t.pins > 0) return PINNED_CRITICAL_SECTION;
-  for (let i = e + 1; i < t.depth - 1; i++) if (!(t.stack[i] instanceof Frame)) return PINNED_NATIVE;
+  const stack = t.stack;
+  for (let i = e + 1; i < t.depth - 1; i++) if (!(stack[i] instanceof Frame)) return PINNED_NATIVE;
   return 0;
 }
 

@@ -366,8 +366,9 @@ export class Debugger {
   // JVMTI shows them. VM work (class initialization and the like) is left out.
   frames(t: JThread): (Frame | NativeFrame)[] {
     const out: (Frame | NativeFrame)[] = [];
+    const stack = t.stack;
     for (let i = t.depth - 1; i >= 0; i--) {
-      const f = t.stack[i]!;
+      const f = stack[i]!;
       if (f instanceof Frame || (f.m !== null && f.entry === null)) out.push(f);
     }
     return out;
@@ -376,8 +377,9 @@ export class Debugger {
   // Where exc thrown in t is caught: the first Java frame from the top with
   // a handler for it, and the handler's pc; null when nothing catches it.
   catchLocation(t: JThread, exc: JObject): { f: Frame; pc: number } | null {
+    const stack = t.stack;
     for (let i = t.depth - 1; i >= 0; i--) {
-      const f = t.stack[i];
+      const f = stack[i];
       if (!(f instanceof Frame)) continue;
       for (const h of f.m.code!.handlers) {
         if (f.pc < h.start || f.pc >= h.end) continue;
