@@ -47,6 +47,11 @@ public class CastHierarchy {
         }
     }
 
+    // HotSpot leaves the message out of an exception that compiled code throws often
+    static boolean passed(String s) {
+        return "ok".equals(s) || "null".equals(s);
+    }
+
     static String caught(RuntimeException e) {
         try {
             throw e;
@@ -66,12 +71,18 @@ public class CastHierarchy {
         for (int i = 0; i < values.length; i++) expect[i] = test(values[i]);
         System.out.println(Arrays.toString(expect));
         System.out.println(Object.class.isAssignableFrom(Named.class) + " " + Named.class.isAssignableFrom(Object.class));
+        boolean[][] passes = new boolean[values.length][6];
         for (int round = 0; round < 3000; round++) {
             for (int i = 0; i < values.length; i++) {
                 if (test(values[i]) != expect[i]) throw new AssertionError("value " + i);
                 for (int to = 0; to < 6; to++) {
                     String s = cast(values[i], to);
-                    if (round == 0) System.out.println(i + " " + to + " " + s);
+                    if (round == 0) {
+                        passes[i][to] = passed(s);
+                        System.out.println(i + " " + to + " " + s);
+                    } else if (passed(s) != passes[i][to]) {
+                        throw new AssertionError("cast " + i + " " + to + " " + s);
+                    }
                 }
             }
         }
