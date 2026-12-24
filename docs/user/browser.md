@@ -213,10 +213,12 @@ Where it is missing, only the per-array cap applies. It has been run in Chromium
 only. Other engines may collect later and stop a program further past the cap.
 The snapshot cache is per `maxHeap` value.
 
-After a VM boots, the worker keeps a snapshot of it, in memory and in
-IndexedDB (the 4 most recently used). Later runs with the same class path and
-`cheerpjInit` options start from it instead of booting, in this page and in
-later visits.
+The runtime comes with a snapshot of the JDK after its boot, so with the
+default `cheerpjInit` options no visit waits for a boot. With other options
+that change the boot, the worker keeps a snapshot of the first VM that boots, in
+memory and in IndexedDB (the 4 most recently used), and later runs with the
+same options start from it, in this page and in later visits. Programs with
+different class paths share it.
 
 It also keeps the names of the methods each program's run compiled (16
 programs), so that the next run compiles them sooner, and the JavaScript

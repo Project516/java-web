@@ -32,9 +32,11 @@
   holds it until the proxy is dropped.
 - **wire value**: a value as it crosses between the VM and JS (`src/library.ts`).
 - **boot snapshot**: the VM right after the JDK's boot, saved and loaded on
-  later starts with the same key (build, class path, properties, options,
-  working directory) instead of booting. Kept in `~/.cache/java-web/snapshots`
-  under Node and in IndexedDB in browsers.
+  later starts with the same key (build, properties, options, working
+  directory) instead of booting. Boot sees an empty class path and no command,
+  which are set after it, so programs share one. Kept in
+  `~/.cache/java-web/snapshots` under Node and in IndexedDB in browsers;
+  `dist/boot.pack` also carries the one for a page's default options.
 - **warm snapshot**: a library-mode VM saved after its calls warmed it up,
   with the JIT's generated code, reused while the files those calls read are
   unchanged.
