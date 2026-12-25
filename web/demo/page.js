@@ -206,8 +206,8 @@ art.addEventListener("keydown", (e) => {
   if (step) { e.preventDefault(); turn += step; move(); }
 });
 
-// Finds a field's number in the source: what is before it, and the number.
-const literal = (name) => new RegExp(`(\\b${name}\\s*=\\s*)(-?(?:0x[\\da-f_]+|[\\d_]*\\.?[\\d_]+\\.?(?:e[-+]?\\d+)?[df]?))(?=\\s*[,;])`, "i");
+// Finds a field's number in the source, but not in a line that is commented out: what is before it, and the number.
+const literal = (name) => new RegExp(`(^(?:(?!//).)*?\\b${name}\\s*=\\s*)(-?(?:0x[\\da-f_]+|[\\d_]*\\.?[\\d_]+\\.?(?:e[-+]?\\d+)?[df]?))(?=\\s*[,;])`, "im");
 // A dial changes the running program's field and the number in its source.
 function setField(name, value, text) {
   const next = ed.value.replace(literal(name), (all, before) => before + text);
