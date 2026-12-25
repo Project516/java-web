@@ -2,20 +2,21 @@ public class Drawing {
     static double across = 3, down = 2, fade = 0.016;
     static int paper = 0xF5B82E, ink = 0x1D1B45;
 
-    // Two pendulums swing and slowly lose energy.
+    // Two pendulums swing and slowly lose energy. Each loop
+    // is farther away than the last: a cone that can turn.
     // Returns the picture, one int per pixel.
     public static int[] draw(int size, double turn) {
         float[] wet = new float[size * size];
-        double mid = size / 2.0, reach = mid * 0.96;
+        double mid = size / 2.0, reach = mid * 0.87;
         double step = 0.06 / Math.max(across, down);
+        double cos = Math.cos(turn), sin = Math.sin(turn);
         double x = 0, y = 0;
         for (double t = 0; t < 100; t += step) {
-            double swing = reach * Math.exp(-fade * t);
-            double nextX = mid + swing * Math.sin(across * t + turn);
-            double nextY = mid + swing * Math.sin((down + 0.004) * t + 0.9);
-            // The far side of the turning shape is fainter.
-            float near = (float) (0.65 + 0.35 * Math.cos(across * t + turn));
-            if (t > 0) line(wet, size, x, y, nextX, nextY, (int) (swing * 0.055) + 1, near);
+            double swing = Math.exp(-fade * t), wide = swing * Math.sin(across * t), deep = swing - 0.5;
+            double nextX = mid + reach * (wide * cos + deep * sin);
+            double nextY = mid + reach * swing * Math.sin((down + 0.004) * t + 0.9);
+            float near = (float) (0.65 + 0.3 * (deep * cos - wide * sin));
+            if (t > 0) line(wet, size, x, y, nextX, nextY, (int) (reach * swing * 0.06) + 1, near);
             x = nextX;
             y = nextY;
         }
