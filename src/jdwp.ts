@@ -308,11 +308,6 @@ const hasLines = (m: JMethod) => (latest(m).code?.lines?.length ?? 0) > 0;
 // the class a method belongs to; a version of a redefined method runs in a view of it
 const classOf = (m: JMethod) => m.cls.viewOf ?? m.cls;
 const typeTag = (c: JClass) => (c.isArray ? 3 : c.isInterface ? 2 : 1);
-function hasSuper(c: JClass, name: string): boolean {
-  for (const s of c.allSupers()) if (s.name === name) return true;
-  return false;
-}
-
 function* rethrow(exc: JObject): NativeGen {
   throw new JavaThrow(exc);
 }
@@ -587,12 +582,12 @@ class Agent implements DebugEvents {
   private field(i: In): JField { return this.fields.get(i.u8()) ?? fail(E.INVALID_FIELDID); }
   private thread(i: In): JThread {
     const o = this.object(i);
-    const t = hasSuper(o.cls, "java/lang/Thread") ? dataOf(o) : undefined;
+    const t = this.vm.isInstance(o, "java/lang/Thread") ? dataOf(o) : undefined;
     return t instanceof JThread ? t : fail(E.INVALID_THREAD);
   }
   private group(i: In): JObject {
     const o = this.object(i);
-    return hasSuper(o.cls, "java/lang/ThreadGroup") ? o : fail(E.INVALID_THREAD_GROUP);
+    return this.vm.isInstance(o, "java/lang/ThreadGroup") ? o : fail(E.INVALID_THREAD_GROUP);
   }
   private array(i: In): JArray {
     const o = this.object(i);
@@ -602,15 +597,10 @@ class Agent implements DebugEvents {
   private tagOf(o: JObject | null): number {
     if (o === null) return TAG.OBJECT;
     if (o instanceof JArray) return TAG.ARRAY;
-    const supers = o.cls.allSupers();
-    const has = (n: string) => {
-      for (const s of supers) if (s.name === n) return true;
-      return false;
-    };
     if (o.cls.name === "java/lang/String") return TAG.STRING;
-    if (has("java/lang/Thread")) return TAG.THREAD;
-    if (has("java/lang/ThreadGroup")) return TAG.THREAD_GROUP;
-    if (has("java/lang/ClassLoader")) return TAG.CLASS_LOADER;
+    if (this.vm.isInstance(o, "java/lang/Thread")) return TAG.THREAD;
+    if (this.vm.isInstance(o, "java/lang/ThreadGroup")) return TAG.THREAD_GROUP;
+    if (this.vm.isInstance(o, "java/lang/ClassLoader")) return TAG.CLASS_LOADER;
     if (o.cls.name === "java/lang/Class") return TAG.CLASS_OBJECT;
     return TAG.OBJECT;
   }
@@ -698,20 +688,15 @@ class Agent implements DebugEvents {
     return `${d.slice(0, at)}.${d.slice(at + 1)}`;
   }
 
-  private genericOf(c: JClass): string {
-    const raw = c.cf?.attrs.get("Signature");
-    return raw ? utf8(c.cf!.cp, (raw[0] << 8) | raw[1]) : "";
-  }
-
-  private memberGeneric(attrs: Map<string, Uint8Array>, c: JClass): string {
-    const raw = attrs.get("Signature");
+  private memberGeneric(attrs: Map<string, Uint8Array> | undefined, c: JClass): string {
+    const raw = attrs?.get("Signature");
     return raw ? utf8(c.cf!.cp, (raw[0] << 8) | raw[1]) : "";
   }
 
   private classInfo(out: Out, c: JClass, what: "sig" | "generic" | "none") {
     out.u1(typeTag(c)).u8(this.typeId(c));
     if (what !== "none") out.str(this.signatureOf(c));
-    if (what === "generic") out.str(this.genericOf(c));
+    if (what === "generic") out.str(this.memberGeneric(c.cf?.attrs, c));
     return out;
   }
 
@@ -1428,7 +1413,7 @@ class Agent implements DebugEvents {
     });
     def(2, 13, (i) => {
       const c = this.cls(i);
-      return new Out().str(sig(c)).str(this.genericOf(c));
+      return new Out().str(sig(c)).str(this.memberGeneric(c.cf?.attrs, c));
     });
     def(2, 16, () => fail(E.NOT_IMPLEMENTED));
     def(2, 17, (i) => {
@@ -1442,24 +1427,24 @@ class Agent implements DebugEvents {
     // ClassType, ArrayType, InterfaceType
     def(3, 1, (i) => new Out().u8(((c) => (c.superclass ? this.typeId(c.superclass) : 0))(this.cls(i))));
     def(3, 2, (i) => {
-      const c = this.cls(i);
+      this.cls(i);
       for (let n = i.u4(); n > 0; n--) {
         const f = this.field(i);
         if (!f.isStatic) fail(E.INVALID_FIELDID);
         f.cls.statics[f.slot] = this.take(i, f.desc.charCodeAt(0));
       }
-      void c;
     });
     def(3, 3, (i) => {
-      const c = this.cls(i), t = this.thread(i), m = this.method(i);
-      return this.invoke(t, m, null, this.args(i, m), i.i4(), c);
+      this.cls(i);
+      const t = this.thread(i), m = this.method(i);
+      return this.invoke(t, m, null, this.args(i, m), i.i4());
     });
     def(3, 4, (i) => {
       const c = this.cls(i), t = this.thread(i), m = this.method(i);
       if (c.isInterface || c.isArray || (c.access & ACC_ABSTRACT) !== 0 || m.name !== "<init>" || m.cls !== c) fail(E.INVALID_CLASS);
       const args = this.args(i, m);
       const obj = vm.newObject(c);
-      return this.invoke(t, m, obj, args, i.i4(), c, obj);
+      return this.invoke(t, m, obj, args, i.i4(), obj);
     });
     def(4, 1, (i) => {
       const c = this.cls(i), n = i.i4();
@@ -1468,8 +1453,9 @@ class Agent implements DebugEvents {
       return new Out().u1(TAG.ARRAY).u8(this.objectId(a));
     });
     def(5, 1, (i) => {
-      const c = this.cls(i), t = this.thread(i), m = this.method(i);
-      return this.invoke(t, m, null, this.args(i, m), i.i4(), c);
+      this.cls(i);
+      const t = this.thread(i), m = this.method(i);
+      return this.invoke(t, m, null, this.args(i, m), i.i4());
     });
 
     // Method
@@ -1550,12 +1536,14 @@ class Agent implements DebugEvents {
     });
     def(9, 5, () => fail(E.NOT_IMPLEMENTED));
     def(9, 6, (i) => {
-      const obj = this.object(i), t = this.thread(i), c = this.cls(i), m = this.method(i);
+      const obj = this.object(i), t = this.thread(i);
+      this.cls(i);
+      const m = this.method(i);
       const args = this.args(i, m);
       const options = i.i4();
       let target = m;
       if (!m.isStatic && !m.isPrivate && (options & INVOKE_NONVIRTUAL) === 0) target = obj.cls.selectMethod(m.key) ?? m;
-      return this.invoke(t, target, m.isStatic ? null : obj, args, options, c);
+      return this.invoke(t, target, m.isStatic ? null : obj, args, options);
     });
     def(9, 7, (i) => void this.object(i));
     def(9, 8, (i) => void this.object(i));
@@ -1610,7 +1598,7 @@ class Agent implements DebugEvents {
     });
     def(11, 10, (i) => {
       const t = this.thread(i), exc = this.object(i);
-      if (!hasSuper(exc.cls, "java/lang/Throwable")) fail(E.INVALID_OBJECT);
+      if (!this.vm.isInstance(exc, "java/lang/Throwable")) fail(E.INVALID_OBJECT);
       t.pushNative(rethrow(exc), null, "V", false);
       t.wake?.();
     });
@@ -1769,12 +1757,11 @@ class Agent implements DebugEvents {
 
   // Runs m in t, which an event has stopped. The reply carries the return value
   // (or the new object) and the exception.
-  private invoke(t: JThread, m: JMethod, recv: JObject | null, args: any[], options: number, c: JClass, created?: JObject): Promise<Out> {
+  private invoke(t: JThread, m: JMethod, recv: JObject | null, args: any[], options: number, created?: JObject): Promise<Out> {
     if (!this.atEvent.has(t) || t.suspends === 0 || t.state !== RUNNABLE) fail(E.INVALID_THREAD);
     if (this.invoking.has(t)) fail(E.ALREADY_INVOKING);
     if (!m.isStatic && recv === null) fail(E.INVALID_OBJECT);
     if (m.isAbstract) fail(E.INVALID_METHODID);
-    void c;
     this.invoking.add(t);
     const all = (options & INVOKE_SINGLE_THREADED) === 0;
     return this.dbg.invoke(t, m, recv ? [recv, ...args] : args, all).then(({ value, exc }) => {

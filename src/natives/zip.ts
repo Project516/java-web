@@ -1,6 +1,6 @@
 // java.util.zip natives: Inflater, Deflater, CRC32, Adler32.
 
-import { Deflate } from "../deflate.ts";
+import { Deflate, adler32 } from "../deflate.ts";
 import { DataFormatError, Inflate } from "../inflate.ts";
 import type { JArray } from "../runtime.ts";
 import { JThread, PendingThrow } from "../thread.ts";
@@ -56,16 +56,7 @@ export const intrinsics: Natives = {
   "java/util/zip/CRC32C.updateDirectByteBuffer(IJII)I": (t, [crc, addr, off, end]) => crc32c(crc, mem(t, addr + BigInt(off), end - off)),
 };
 
-export function adler32(adler: number, b: Uint8Array): number {
-  let s1 = adler & 0xffff, s2 = adler >>> 16;
-  for (let i = 0; i < b.length;) {
-    const end = Math.min(b.length, i + 3800);
-    for (; i < end; i++) { s1 += b[i]; s2 += s1; }
-    s1 %= 65521;
-    s2 %= 65521;
-  }
-  return ((s2 << 16) | s1) | 0;
-}
+export { adler32 };
 
 function streams(t: JThread): Map<bigint, Inflate | Deflate> {
   let m = t.vm.state.get("zstreams");

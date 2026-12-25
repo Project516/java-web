@@ -10,6 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ImageBackend } from "../src/image.ts";
 import { HttpBackend, IMAGE_PART, imageFile, imagePart, listIndex, packedRange, parsePack } from "../src/browser/http.ts";
+import { installXhr } from "./xhr.ts";
 import { hotspot } from "../scripts/hotspot.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -267,13 +268,8 @@ test("the browser backend hides a module the server lacks as the Node one does",
   const dir = leftOut();
   const calls: string[] = [];
   const XHR = jdkXhr(dir, calls);
-  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
-    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-    rmSync(dir, { recursive: true, force: true });
-  });
+  installXhr(t, XHR);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const boot = readFileSync(join(dir, "boot.pack"));
   const image = parsePack(boot.buffer.slice(boot.byteOffset, boot.byteOffset + boot.byteLength));
   const [start, end] = image.dirs.get("/lib/modules")!;
@@ -306,13 +302,8 @@ test("the browser backend learns which module files the server has in parallel, 
     inFlight--;
     return new Response(null, { status: existsSync(join(dir, "jdk", new URL(url).pathname.slice("/jdk".length))) ? 200 : 404 });
   });
-  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
-    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-    rmSync(dir, { recursive: true, force: true });
-  });
+  installXhr(t, XHR);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const boot = readFileSync(join(dir, "boot.pack"));
   const image = parsePack(boot.buffer.slice(boot.byteOffset, boot.byteOffset + boot.byteLength));
   const [start, end] = image.dirs.get("/lib/modules")!;

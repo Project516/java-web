@@ -13,16 +13,15 @@ import {
 } from "./runtime.ts";
 import type { CallSite, JClass, JMethod, JObject } from "./runtime.ts";
 import { invoke } from "./interp.ts";
-import { memberTarget } from "./natives/invoke.ts";
+import {
+  REF_getField, REF_putStatic, REF_invokeVirtual, REF_invokeStatic, REF_invokeSpecial, REF_newInvokeSpecial, REF_invokeInterface,
+  memberTarget,
+} from "./natives/invoke.ts";
 import { box, nestHostOf, typeOf } from "./natives/reflect.ts";
 import { PendingThrow } from "./thread.ts";
 import type { Frame, JThread, NativeGen } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
 import { u16 } from "./natives/util.ts";
-
-export const REF_getField = 1, REF_getStatic = 2, REF_putField = 3, REF_putStatic = 4,
-  REF_invokeVirtual = 5, REF_invokeStatic = 6, REF_invokeSpecial = 7, REF_newInvokeSpecial = 8,
-  REF_invokeInterface = 9;
 
 interface MethodHandleRef {
   kind: "mh";

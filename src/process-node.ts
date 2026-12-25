@@ -437,7 +437,6 @@ export function processNatives(entry: string, jdk: string, packaged: boolean, ho
       }
       return count;
     },
-    "java/lang/ProcessHandleImpl$Info.initIDs()V": () => undefined,
     "java/lang/ProcessHandleImpl$Info.info0(J)V": (t, [self, pid]) => {
       const child = children.get(Number(pid));
       const info = processInfo(pid);
