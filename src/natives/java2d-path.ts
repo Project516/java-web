@@ -1015,7 +1015,6 @@ function fillPgram(s: Surf, pixel: number, lox: number, loy: number, hix: number
   }
 }
 
-// SORT_PGRAM; returns the vectors, with the line widths swapped along when asked
 function pgramBounds(t: any, sg2d: JObject, sd: JObject | null, ix1: number, iy1: number, ix2: number, iy2: number) {
   const vm = t.vm;
   const s = surfOf(t, sd);
