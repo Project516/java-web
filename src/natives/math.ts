@@ -6,7 +6,7 @@
 import type { Natives } from "./util.ts";
 
 const f64 = new Float64Array(1);
-const u32 = new Uint32Array(f64.buffer);
+const u32 = new Uint32Array(f64.buffer), i32 = new Int32Array(f64.buffer);
 const i64 = new BigInt64Array(f64.buffer);
 
 // x + y, where an inexact sum gets an odd last bit. Rounding that to a
@@ -106,4 +106,10 @@ export const intrinsics: Natives = {
   "java/lang/StrictMath.rint(D)D": (_t, [a]) => rint(a),
   "java/lang/Math.fma(DDD)D": (_t, [a, b, c]) => fma(a, b, c),
   "java/lang/Math.fma(FFF)F": (_t, [a, b, c]) => fmaFloat(a, b, c),
+  // The halves of a double. FdLibm takes them from a long, which is a BigInt here and slow in every engine.
+  "java/lang/FdLibm.__HI(D)I": (_t, [x]) => { f64[0] = x; return i32[1]; },
+  "java/lang/FdLibm.__LO(D)I": (_t, [x]) => { f64[0] = x; return i32[0]; },
+  "java/lang/FdLibm.__HI(DI)D": (_t, [x, high]) => { f64[0] = x; i32[1] = high; return f64[0]; },
+  "java/lang/FdLibm.__LO(DI)D": (_t, [x, low]) => { f64[0] = x; i32[0] = low; return f64[0]; },
+  "java/lang/FdLibm.__HI_LO(II)D": (_t, [high, low]) => { i32[1] = high; i32[0] = low; return f64[0]; },
 };

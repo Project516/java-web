@@ -257,10 +257,19 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
 
 let natives: NonNullable<InitOptions["natives"]> = {};
 
+function sameItems(a: Int8Array, b: Int8Array): boolean {
+  // Object.is tells 0 from -0
+  for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false;
+  return true;
+}
+
 async function callNative(vm: number, id: number, name: string, args: unknown[]) {
   try {
+    // what the native did not change need not go back
+    const before = args.map((a) => (ArrayBuffer.isView(a) ? (a as Int8Array).slice() : null));
     const r = await bridge.native(vm, natives[name], args);
-    send({ type: "nativeResult", id, value: r.value, back: r.back });
+    const back = r.back?.map((b, i) => (b && !sameItems(b as Int8Array, before[i]!) ? b : null));
+    send({ type: "nativeResult", id, value: r.value, back: back?.some(Boolean) ? back : undefined });
   } catch (e) {
     send({ type: "nativeResult", id, error: messageOf(e) });
   }
