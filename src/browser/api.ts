@@ -261,7 +261,11 @@ let natives: NonNullable<InitOptions["natives"]> = {};
 function sameBits(a: ArrayBufferView, b: ArrayBufferView): boolean {
   const Words = a.byteLength % 4 ? Uint8Array : Int32Array;
   const words = (v: ArrayBufferView) => new Words(v.buffer as ArrayBuffer, v.byteOffset, v.byteLength / Words.BYTES_PER_ELEMENT);
-  const x = words(a), y = words(b);
+  return sameWords(words(a), words(b));
+}
+
+// Apart from sameBits because Safari often fails to optimize a loop in the function that creates its arrays, and it then runs 70 times slower.
+function sameWords(x: Int32Array | Uint8Array, y: Int32Array | Uint8Array): boolean {
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
   return true;
 }
