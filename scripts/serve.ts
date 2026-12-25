@@ -2,7 +2,8 @@
 //
 // --like-github-pages compresses responses as GitHub Pages does: every type
 // but .jar is gzipped for clients that accept it, and Range applies to the
-// compressed bytes. --compress-jars compresses .jar files too, like hosts
+// compressed bytes. Responses stay fresh for ten minutes, as there, so a second
+// start does not download again. --compress-jars compresses .jar files too, like hosts
 // that compress everything.
 
 import { createReadStream, readFileSync, statSync } from "node:fs";
@@ -15,7 +16,7 @@ const args = process.argv.slice(2);
 const likePages = args.includes("--like-github-pages");
 const compressJars = args.includes("--compress-jars");
 const port = Number(args.find((a) => /^\d+$/.test(a)) ?? 8080);
-const gzipped = new Map<string, Buffer>();
+const gzipped = new Map<string, { etag: string; body: Buffer }>();
 const types: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".map": "application/json",
   ".css": "text/css", ".jar": "application/java-archive", ".class": "application/java-vm",
@@ -31,12 +32,15 @@ createServer((req, res) => {
     const st = statSync(file);
     const headers: Record<string, string> = {
       "Content-Type": types[extname(file)] ?? "application/octet-stream",
-      "Cache-Control": "no-cache",
+      "Cache-Control": likePages ? "max-age=600" : "no-cache",
+      ETag: `"${st.mtimeMs.toString(36)}-${st.size.toString(36)}"`,
       "Accept-Ranges": "bytes",
     };
+    if (req.headers["if-none-match"] === headers.ETag) return void res.writeHead(304, headers).end();
     if (likePages && (compressJars || extname(file) !== ".jar") && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""))) {
-      let body = gzipped.get(file);
-      if (!body) gzipped.set(file, (body = gzipSync(readFileSync(file))));
+      let entry = gzipped.get(file);
+      if (entry?.etag !== headers.ETag) gzipped.set(file, (entry = { etag: headers.ETag, body: gzipSync(readFileSync(file)) }));
+      const { body } = entry!;
       headers["Content-Encoding"] = "gzip";
       const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
       const start = range ? Number(range[1]) : 0;
