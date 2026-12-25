@@ -50,6 +50,43 @@ export function primOf(vm: JVM, self: JObject): Prim {
 // a C cast of a double to jint, as the ARM and x86-64 libawt builds do it for in-range values; out of range saturates
 export const satInt = (d: number) => (d >= 2147483647 ? 2147483647 : d <= -2147483648 ? -2147483648 : d !== d ? 0 : Math.trunc(d));
 
+// C (jint) cast of a double, saturating as the JVM and aarch64 do; never -0
+export function d2i(v: number): number {
+  if (v !== v) return 0;
+  if (v >= 2147483647) return 2147483647;
+  if (v <= -2147483648) return -2147483648;
+  return v | 0;
+}
+
+// (jlong)(d * 2^32), saturating; NaN gives 0
+export function dblToLong(d: number): bigint {
+  d *= 4294967296;
+  if (d !== d) return 0n;
+  if (d >= 2 ** 63) return (1n << 63n) - 1n;
+  if (d <= -(2 ** 63)) return -(1n << 63n);
+  return BigInt(Math.trunc(d));
+}
+
+// v = [x0, y0, dx1, dy1, dx2, dy2], made to point down with the first edge on
+// the left; the line widths, if given, follow their edges
+export function sortPgram(v: number[], lw?: number[]) {
+  if (v[3] < 0) {
+    v[0] += v[2]; v[1] += v[3];
+    v[2] = -v[2]; v[3] = -v[3];
+  }
+  if (v[5] < 0) {
+    v[0] += v[4]; v[1] += v[5];
+    v[4] = -v[4]; v[5] = -v[5];
+  }
+  if (v[2] * v[5] > v[4] * v[3]) {
+    let t = v[2]; v[2] = v[4]; v[4] = t;
+    t = v[3]; v[3] = v[5]; v[5] = t;
+    if (lw) {
+      t = lw[0]; lw[0] = lw[1]; lw[1] = t;
+    }
+  }
+}
+
 export function clipBounds(vm: JVM, region: JObject | null): Bounds {
   if (region === null) return { x1: -0x80000000, y1: -0x80000000, x2: 0x7fffffff, y2: 0x7fffffff };
   const g = (n: string) => vm.getField(region, "sun/java2d/pipe/Region", n) as number;

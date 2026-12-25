@@ -530,11 +530,8 @@ export const natives: Natives = {
   // (MethodHandle.linkToNative throws), so stubs are only distinct ids
   "jdk/internal/foreign/abi/NativeEntryPoint.makeDowncallStub(Ljava/lang/invoke/MethodType;Ljdk/internal/foreign/abi/ABIDescriptor;[Ljdk/internal/foreign/abi/VMStorage;[Ljdk/internal/foreign/abi/VMStorage;ZIZ)J": () => stubId(),
   "jdk/internal/foreign/abi/NativeEntryPoint.freeDowncallStub0(J)Z": () => 1,
-  "jdk/internal/foreign/abi/NativeEntryPoint.registerNatives()V": () => undefined,
   "jdk/internal/foreign/abi/UpcallLinker.makeUpcallStub(Ljava/lang/invoke/MethodHandle;Ljdk/internal/foreign/abi/ABIDescriptor;Ljdk/internal/foreign/abi/UpcallLinker$CallRegs;ZJ)J": () => stubId(),
-  "jdk/internal/foreign/abi/UpcallLinker.registerNatives()V": () => undefined,
   "jdk/internal/foreign/abi/UpcallStubs.freeUpcallStub0(J)Z": () => 1,
-  "jdk/internal/foreign/abi/UpcallStubs.registerNatives()V": () => undefined,
   // no native library can be opened
   "jdk/internal/loader/RawNativeLibraries.load0(Ljdk/internal/loader/RawNativeLibraries$RawNativeLibraryImpl;Ljava/lang/String;)Z": () => 0,
   "jdk/internal/loader/RawNativeLibraries.unload0(Ljava/lang/String;J)V": () => undefined,
@@ -633,7 +630,6 @@ export const natives: Natives = {
   // the start time of a live process, -1 for one that is not: only the VM's own lives
   "java/lang/ProcessHandleImpl.isAlive0(J)J": (t, [pid]) => (pid === 42n ? BigInt(t.vm.startTime) : -1n),
   "java/lang/ProcessHandleImpl.parent0(JJ)J": () => -1n,
-  "java/lang/ProcessHandleImpl$Info.initIDs()V": () => undefined,
   // The VM's own process, as a java launcher would have started it; the
   // fields of other processes stay unset, as HotSpot leaves what it cannot read.
   "java/lang/ProcessHandleImpl$Info.info0(J)V": (t, [self, pid]) => {

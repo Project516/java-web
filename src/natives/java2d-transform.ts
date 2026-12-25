@@ -8,19 +8,12 @@ import type { Fmt, MaskBlitFn } from "./java2d-loops.ts";
 import type { Natives } from "./util.ts";
 import { PendingThrow } from "../thread.ts";
 import type { JArray } from "../runtime.ts";
-import { clipBounds, compOf, intersect, primOf, regionRects, surfOf } from "./java2d-surface.ts";
+import { clipBounds, compOf, dblToLong, intersect, primOf, regionRects, surfOf } from "./java2d-surface.ts";
 import type { Bounds } from "./java2d-surface.ts";
 
 const LINE_SIZE = 2048;
 const ONE = 4294967296;
 const HALF = 1n << 31n;
-function dblToLong(d: number): bigint {
-  d *= ONE;
-  if (d !== d) return 0n;
-  if (d >= 2 ** 63) return (1n << 63n) - 1n;
-  if (d <= -(2 ** 63)) return -(1n << 63n);
-  return BigInt(Math.trunc(d));
-}
 const fract = (l: bigint) => Number(BigInt.asIntN(32, l));
 const NN = 1, BL = 2, BC = 3;
 

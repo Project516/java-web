@@ -420,7 +420,7 @@ export function dumpVM(vm: JVM, main: JThread, key: string, library = false): Sn
   const classes = vm.created!;
   const others = [...vm.threads].filter((t) => t !== main);
   const e = new Encoder(classes, [main, ...others]);
-  const classRecs = classes.map((c, i): ClassRec => {
+  const classRecs = classes.map((c): ClassRec => {
     const p = `class ${c.name}`;
     const rec: ClassRec = {
       kind: c.prim ? "prim" : c.component ? "array" : c.bytes ? "bytes" : "boot",
@@ -456,7 +456,6 @@ export function dumpVM(vm: JVM, main: JThread, key: string, library = false): Sn
       rec.superclass = c.superclass ? e.cls(c.superclass, p) : null;
       rec.interfaces = c.interfaces.map((x) => e.cls(x, p));
     } else if (c.loader !== null || c.hidden) throw new Error(`snapshot: no bytes for ${c.name}`);
-    if (i !== classes.indexOf(c)) throw new Error("snapshot: class recorded twice");
     return rec;
   });
   const s = vm.state;

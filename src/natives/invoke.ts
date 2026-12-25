@@ -16,8 +16,8 @@ const MN = "java/lang/invoke/MemberName";
 const IS_METHOD = 0x10000, IS_CONSTRUCTOR = 0x20000, IS_FIELD = 0x40000;
 const CALLER_SENSITIVE = 0x100000, TRUSTED_FINAL = 0x200000;
 const KIND_SHIFT = 24;
-const REF_getField = 1, REF_getStatic = 2, REF_putField = 3, REF_putStatic = 4;
-const REF_invokeVirtual = 5, REF_invokeStatic = 6, REF_invokeSpecial = 7, REF_newInvokeSpecial = 8, REF_invokeInterface = 9;
+export const REF_getField = 1, REF_getStatic = 2, REF_putField = 3, REF_putStatic = 4;
+export const REF_invokeVirtual = 5, REF_invokeStatic = 6, REF_invokeSpecial = 7, REF_newInvokeSpecial = 8, REF_invokeInterface = 9;
 const METHOD_MODIFIERS = 0x1dff, FIELD_MODIFIERS = 0x50df;
 
 export function memberTarget(t: JThread, mn: JObject): JMethod {
@@ -204,6 +204,3 @@ export const natives: Natives = {
     (t, [site, target]) => t.vm.setField(site, "java/lang/invoke/CallSite", "target", target),
   "java/lang/invoke/MethodHandleNatives.getNamedCon(I[Ljava/lang/Object;)I": () => 0,
 };
-
-export { REF_getField, REF_getStatic, REF_putField, REF_putStatic, REF_invokeVirtual, REF_invokeStatic,
-  REF_invokeSpecial, REF_newInvokeSpecial, REF_invokeInterface };

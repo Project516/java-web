@@ -1,21 +1,14 @@
 // java.net natives: name lookup and network interfaces over vm.net.
 
 import { INITIALIZED } from "../runtime.ts";
-import type { JArray, JClass, JObject } from "../runtime.ts";
+import type { JArray, JObject } from "../runtime.ts";
 import { PendingThrow } from "../thread.ts";
 import type { JThread, NativeGen } from "../thread.ts";
 import { posixOffsetMinutes } from "../posixtz.ts";
 import { ipv4Literal, isLoopback, isWildcard, sameAddr } from "../sockets.ts";
 import type { Endpoint, NetIf } from "../sockets.ts";
+import { construct } from "./util.ts";
 import type { Natives } from "./util.ts";
-
-function* construct(t: JThread, c: JClass, desc: string, ...args: any[]): NativeGen {
-  const vm = t.vm;
-  if (c.state !== INITIALIZED) yield* vm.initGen(t, c);
-  const o = vm.newObject(c);
-  yield t.call(c.methodMap.get(`<init>${desc}`)!, o, ...args);
-  return o;
-}
 
 export function* inet4(t: JThread, host: string | null, bytes: Uint8Array): NativeGen {
   const vm = t.vm;

@@ -7,6 +7,7 @@ import { alphaMaskBlit, alphaMaskFill, convertBlit, convertScale, ditherOf, fmts
 import type { BlitFn, Ctx, Fmt, MaskBlitFn, MaskFillFn, ScaleFn, Surf } from "./java2d-loops.ts";
 import { pixelFromArgb, xorBlit } from "./java2d-pen.ts";
 import type { Pen, PenFactory } from "./java2d-pen.ts";
+import { putPixel } from "./java2d-surface.ts";
 
 // ---- inverse color table and dither ----------------------------------------
 
@@ -234,7 +235,7 @@ const xparPixel = (df: string, argb: number, d: Surf) => (df === "IntBgr" ? ((ar
 // stores a palette entry in a destination; a ByteIndexed one dithers
 function putArgb(df: string, xpar: boolean, d: Surf, o: number, argb: number, dither: number) {
   if (df === "ByteIndexed") biStore(d, o, argb, dither);
-  else storeRaw(d, o, xpar ? xparPixel(df, argb, d) : pixelFromArgb[df](argb, d));
+  else putPixel(d, o, xpar ? xparPixel(df, argb, d) : pixelFromArgb[df](argb, d));
 }
 
 function lutBlit(df: string, xpar: boolean): BlitFn {
@@ -274,24 +275,10 @@ function lutBlitBg(df: string): BlitBgFn {
       for (let x = 0; x < w; x++, od += ps, os++) {
         const argb = lutAt(sr, sr.u8![os]);
         if (argb < 0) putArgb(df, false, d, od, argb, ditherOf(c, x, y));
-        else storeRaw(d, od, bg);
+        else putPixel(d, od, bg);
       }
     }
   };
-}
-
-function storeRaw(s: Surf, o: number, pixel: number) {
-  if (s.i32) s.i32[o >> 2] = pixel;
-  else if (s.u16) s.u16[o >> 1] = pixel;
-  else {
-    const u = s.u8!;
-    u[o] = pixel;
-    if (s.ps > 1) {
-      u[o + 1] = pixel >> 8;
-      u[o + 2] = pixel >> 16;
-      if (s.ps > 3) u[o + 3] = pixel >> 24;
-    }
-  }
 }
 
 // the first sr.lutSize palette entries are the same in both

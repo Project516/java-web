@@ -659,13 +659,7 @@ interface Bitmap {
 export function rasterize(o: Outline, mono: boolean, limit: number): Bitmap | null {
   const n = o.x.length;
   if (n === 0) return null;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (let i = 0; i < n; i++) {
-    if (o.x[i] < x0) x0 = o.x[i];
-    if (o.x[i] > x1) x1 = o.x[i];
-    if (o.y[i] < y0) y0 = o.y[i];
-    if (o.y[i] > y1) y1 = o.y[i];
-  }
+  const [x0, y0, x1, y1] = controlBox(o);
   const left = x0 >> 6, top = (y1 + 63) >> 6;
   const width = ((x1 + 63) >> 6) - left, height = top - (y0 >> 6);
   if (width <= 0 || height <= 0) return null;

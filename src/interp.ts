@@ -8,7 +8,7 @@ import {
 } from "./thread.ts";
 import type { NativeGen } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
-import { INTERPRET, PUSHED, THROWN, UNWIND, compileIfHot, hooks, noteBackedge } from "./jit.ts";
+import { INTERPRET, PUSHED, THROWN, UNWIND, compileIfHot, f2i, f2l, fcmp, hooks, isGen, noteBackedge } from "./jit.ts";
 import { unmountNative } from "./natives/continuation.ts";
 import { registerFinalizer } from "./natives/ref.ts";
 
@@ -24,32 +24,7 @@ function checkStack(t: JThread) {
   t.stackLimit = t.depth + 1500;
   throw new PendingThrow("java/lang/StackOverflowError");
 }
-const INT_MIN = -2147483648;
-const LONG_MIN = -(1n << 63n);
-const LONG_MAX = (1n << 63n) - 1n;
-
 const wrap64 = (v: any): bigint => BigInt.asIntN(64, v);
-
-function f2i(v: number) {
-  if (v !== v) return 0;
-  if (v >= 2147483647) return 2147483647;
-  if (v <= INT_MIN) return INT_MIN;
-  return v | 0;
-}
-
-function f2l(v: number) {
-  if (v !== v) return 0n;
-  if (v >= 9223372036854775807) return LONG_MAX;
-  if (v <= -9223372036854775808) return LONG_MIN;
-  return BigInt(Math.trunc(v));
-}
-
-function fcmp(a: number, b: number, nan: number) {
-  if (a > b) return 1;
-  if (a < b) return -1;
-  if (a === b) return 0;
-  return nan;
-}
 
 function npe(): never {
   throw new PendingThrow("java/lang/NullPointerException");
@@ -70,9 +45,6 @@ function divZero(): never {
   throw new PendingThrow("java/lang/ArithmeticException", "/ by zero");
 }
 
-// Interprets frame f until it calls out, returns, throws or runs out of budget.
-export { MAX_FRAMES };
-
 function findHandlerAt(t: JThread, f: Frame, pc: number, exc: JObject): number {
   const save = f.pc;
   f.pc = pc;
@@ -89,7 +61,6 @@ Object.assign(hooks, {
   handleError: (t: JThread, e: unknown) => handleError(t, e),
   popFrame: (t: JThread, f: Frame) => popFrame(t, f),
   findHandler: findHandlerAt,
-  checkStack: (t: JThread) => checkStack(t),
   callNested,
 });
 
@@ -99,6 +70,7 @@ function markRun(m: JMethod, pc: number) {
   if (ran[pc] === undefined) ran[pc] = 1;
 }
 
+// Interprets frame f until it calls out, returns, throws or runs out of budget.
 export function interpret(t: JThread, f: Frame, budget: number): number {
   const vm = t.vm;
   const m = f.m;
@@ -642,16 +614,12 @@ function callNative(t: JThread, m: JMethod, args: any[]): boolean {
   } catch (e) {
     throw fromNative(e, m);
   }
-  if (isGenerator(r)) {
+  if (isGen(r)) {
     t.pushNative(r, m, m.ret, false);
     return false;
   }
   deliver(t, r, m.ret, false);
   return true;
-}
-
-function isGenerator(r: any): r is NativeGen {
-  return r !== null && typeof r === "object" && typeof r.next === "function" && typeof r.throw === "function";
 }
 
 function lockFrame(t: JThread, f: Frame, o: JObject) {

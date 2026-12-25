@@ -3,11 +3,12 @@
 // .registerNativeLoops). Surface types without loops here use the JDK's
 // pure Java general loops, as HotSpot does for types it has no loops for.
 
-import { INITIALIZED, setData } from "../runtime.ts";
+import { setData } from "../runtime.ts";
 import type { JArray, JMethod, JObject } from "../runtime.ts";
 import type { JVM } from "../jvm.ts";
 import { PendingThrow } from "../thread.ts";
 import type { JThread, NativeGen } from "../thread.ts";
+import { init } from "./util.ts";
 import type { Natives } from "./util.ts";
 import { spanIterOf } from "./java2d-shape.ts";
 import {
@@ -347,12 +348,6 @@ const solid: Natives = {
     if (hiyin && loy !== hiy - 1) pen.run(s, b.x1, b.y2 - 1, pixel, xsize, 0, 1, 0, 0, 0);
   },
 };
-
-function* init(t: JThread, name: string) {
-  const c = t.vm.loadBootOrFail(name);
-  if (c.state !== INITIALIZED) yield* t.vm.initGen(t, c);
-  return c;
-}
 
 function* registerNativeLoops(t: JThread): NativeGen {
   const vm = t.vm;

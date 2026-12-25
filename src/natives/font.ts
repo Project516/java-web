@@ -4,10 +4,10 @@
 // Glyph images are GlyphInfo structs in native memory, laid out as
 // StrikeCache.GlyphImageLayout reads them.
 
-import { INITIALIZED } from "../runtime.ts";
 import type { JArray, JObject } from "../runtime.ts";
 import type { JThread, NativeGen } from "../thread.ts";
 import type { JVM } from "../jvm.ts";
+import { construct, init } from "./util.ts";
 import type { Natives } from "./util.ts";
 import { BadGlyph, TTF, controlBox, decompose, divFix, embolden, mulDiv, mulFix, outlineBBox, rasterize, transformOutline, SEG_CLOSE, SEG_LINETO, SEG_MOVETO, SEG_QUADTO } from "./font-ttf.ts";
 import type { Outline } from "./font-ttf.ts";
@@ -96,18 +96,9 @@ function* openFont(t: JThread, font2D: JObject, index: number, size: number): Na
   }
 }
 
-function* init(t: JThread, name: string) {
-  const c = t.vm.loadBootOrFail(name);
-  if (c.state !== INITIALIZED) yield* t.vm.initGen(t, c);
-  return c;
-}
-
 // new name(args), running the constructor with descriptor desc
 function* make(t: JThread, name: string, desc: string, ...args: any[]): NativeGen {
-  const c = yield* init(t, name);
-  const o = t.vm.newObject(c);
-  yield t.call(c.methodMap.get(`<init>${desc}`)!, o, ...args);
-  return o;
+  return yield* construct(t, t.vm.loadBootOrFail(name), desc, ...args);
 }
 
 function* point(t: JThread, x: number, y: number) {
@@ -274,8 +265,6 @@ const FFS = "sun/font/FreetypeFontScaler.";
 const TRUETYPE_FONT = 1;
 
 const scaler: Natives = {
-  [FFS + "initIDs"]: () => undefined,
-
   [FFS + "initNativeScaler"]: function* (t, [, font2D, type, index, , size]): NativeGen {
     const ttf = type === TRUETYPE_FONT ? yield* openFont(t, font2D, index, size) : null;
     if (!ttf) return 0n;
@@ -395,7 +384,6 @@ const strikeCache: Natives = {
     for (const p of (arr as JArray).a as BigInt64Array) if (p) t.vm.mem.freeBlock(Number(p));
     freeContext(t.vm, pCtx);
   },
-  "sun/font/SunFontManager.initIDs": () => undefined,
   "sun/font/NullFontScaler.getNullScalerContext"(t) {
     const s = fonts(t.vm);
     return BigInt(s.nullContext || (s.nullContext = t.vm.mem.malloc(16)));
