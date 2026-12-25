@@ -4,12 +4,12 @@ import { isHidden } from "./stackwalk.ts";
 import { gcStats, javaHeap } from "./management.ts";
 import { assertionsEnabled } from "../assertions.ts";
 import { normalize } from "../fs.ts";
-import { ACC_INTERFACE, INITIALIZED, JArray, JClass, JObject, MAX_HEAP, collector, dataOf, fieldsOf, monitorOf, newArrayData, releasePins, setData, setFields } from "../runtime.ts";
+import { INITIALIZED, JArray, JClass, JObject, MAX_HEAP, collector, dataOf, fieldsOf, monitorOf, newArrayData, releasePins, setData, setFields } from "../runtime.ts";
 import type { Monitor } from "../runtime.ts";
 import { canUnmount, dropOwned, unblockOnRelease } from "./continuation.ts";
 import { collect, registerFinalizer, releaseFinalizerCycles, releaseSoftReferences } from "./ref.ts";
 import {
-  Frame, JThread, JavaThrow, PendingThrow, STATUS_BLOCKED, STATUS_RUNNABLE, STATUS_SLEEPING, STATUS_TIMED_WAITING,
+  Frame, JThread, PendingThrow, STATUS_BLOCKED, STATUS_RUNNABLE, STATUS_SLEEPING, STATUS_TIMED_WAITING,
   STATUS_WAITING, Signal, TERMINATED,
 } from "../thread.ts";
 import type { NativeGen } from "../thread.ts";
@@ -443,5 +443,3 @@ function* loadForName(t: JThread, name: string, internal: string, init: boolean,
   if (init && c.state !== INITIALIZED && !c.component) yield* vm.initGen(t, c);
   return vm.mirror(c);
 }
-
-export { forName, ACC_INTERFACE, JavaThrow };

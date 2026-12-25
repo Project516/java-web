@@ -6,28 +6,13 @@ import { PendingThrow } from "../thread.ts";
 import type { JArray, JObject } from "../runtime.ts";
 import type { Natives } from "./util.ts";
 import type { Surf } from "./java2d-loops.ts";
-import { clipBounds, intersect, lockBounds, putPixel, sgInt, surfOf } from "./java2d-surface.ts";
+import { clipBounds, d2i as toInt, dblToLong as toLong, intersect, lockBounds, putPixel, sgInt, sortPgram, surfOf } from "./java2d-surface.ts";
 import type { Bounds } from "./java2d-surface.ts";
 import { processLine } from "./java2d.ts";
 import { penOf } from "./java2d-pen.ts";
 import type { Pen } from "./java2d-pen.ts";
 
 const f = Math.fround;
-
-// C double and float to int casts on aarch64 saturate; NaN gives 0
-function toInt(x: number): number {
-  return x >= 2147483647 ? 2147483647 : x <= -2147483648 ? -2147483648 : x !== x ? 0 : Math.trunc(x) | 0;
-}
-
-const LONG_MAX = (1n << 63n) - 1n, LONG_MIN = -(1n << 63n);
-
-function toLong(d: number): bigint {
-  d *= 4294967296;
-  if (d !== d) return 0n;
-  if (d >= 9223372036854775807) return LONG_MAX;
-  if (d <= -9223372036854775808) return LONG_MIN;
-  return BigInt(Math.trunc(d));
-}
 
 const wrap = (x: bigint) => BigInt.asIntN(64, x);
 const idiv = (a: number, b: number) => Math.trunc(a / b) | 0;
@@ -1027,35 +1012,6 @@ function fillPgram(s: Surf, pixel: number, lox: number, loy: number, hix: number
     leftx = wrap(leftx + dleftx);
     rightx = wrap(rightx + drightx);
     loy++;
-  }
-}
-
-// SORT_PGRAM; returns the vectors, with the line widths swapped along when asked
-function sortPgram(v: number[], lw?: number[]) {
-  if (v[3] < 0) {
-    v[0] += v[2];
-    v[1] += v[3];
-    v[2] = -v[2];
-    v[3] = -v[3];
-  }
-  if (v[5] < 0) {
-    v[0] += v[4];
-    v[1] += v[5];
-    v[4] = -v[4];
-    v[5] = -v[5];
-  }
-  if (v[2] * v[5] > v[4] * v[3]) {
-    let x = v[2];
-    v[2] = v[4];
-    v[4] = x;
-    x = v[3];
-    v[3] = v[5];
-    v[5] = x;
-    if (lw) {
-      x = lw[0];
-      lw[0] = lw[1];
-      lw[1] = x;
-    }
   }
 }
 

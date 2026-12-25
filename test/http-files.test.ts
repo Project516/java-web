@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addIndex, HttpBackend, IMAGE_PART, PackIndex } from "../src/browser/http.ts";
 import type { Pack } from "../src/browser/http.ts";
+import { installXhr } from "./xhr.ts";
 
 // files fetched ahead: none, unless a test serves them
 globalThis.fetch = () => Promise.reject(new Error("offline"));
@@ -32,12 +33,7 @@ test("HTTP file reads preserve reserved characters in filenames", (t) => {
       this.response = data.slice().buffer;
     }
   }
-  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
-    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-  });
+  installXhr(t, XHR);
 
   for (const [path, data] of files) {
     const name = path.slice("/app".length);
@@ -65,12 +61,7 @@ test("class metadata and contents use one request without Content-Length", (t) =
       }
     }
   }
-  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
-    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-  });
+  installXhr(t, XHR);
   const backend = new HttpBackend("https://example.test/app");
   assert.deepEqual(backend.stat("/Found.class"), { dir: false, size: 3, mtime: 0 });
   assert.deepEqual(backend.read("/Found.class"), Uint8Array.of(1, 2, 3));
@@ -107,12 +98,7 @@ test("directory listings list directories and say what is in them", (t) => {
       if (this.method === "GET") this.response = data.slice().buffer;
     }
   }
-  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
-    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-  });
+  installXhr(t, XHR);
   const backend = new HttpBackend("https://example.test/app");
   assert.deepEqual(backend.list("/"), ["config.ini", "plugins"]);
   assert.deepEqual(backend.list("/plugins"), ["a.jar", "b_1.0"]);
@@ -151,12 +137,7 @@ test("a listing root under a subpath turns on listings below it and nowhere else
       this.response = data.slice().buffer;
     }
   }
-  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
-    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-  });
+  installXhr(t, XHR);
   const backend = new HttpBackend("https://example.test/", undefined, "/sub");
   assert.deepEqual(backend.list("/sub/plugins"), ["a.jar"]);
   assert.deepEqual(backend.list("/sub"), ["plugins"]);
@@ -189,14 +170,9 @@ test("a file split across images reads each part, and a missing image warns once
       this.response = data.slice().buffer;
     }
   }
-  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
+  installXhr(t, XHR);
   const warnings: string[] = [];
   t.mock.method(console, "warn", (m: string) => warnings.push(m));
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
-    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-  });
   const pack = (): Pack => {
     const p: Pack = { files: new Map(), index: new PackIndex(), lazy: new Map(), offsets: new Map(), parts: new Map(), ranges: new Map(), lazyRanges: new Map(), dirs: new Map() };
     addIndex(p, `d /lib\nf /lib/modules 11 image:${IMAGE_PART - 2}\np /lib/modules 4 jdk.other:0\np /lib/modules 7 image:${IMAGE_PART + 2}`);
@@ -244,12 +220,7 @@ test("small files are fetched while others are sized, up to a number that nothin
     calls.push(`ahead ${new URL(url).pathname}`);
     return serve();
   });
-  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-  Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: XHR });
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
-    else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-  });
+  installXhr(t, XHR);
   // no request under way, and none started since the last look
   const settled = async () => {
     for (let seen = -1; inFlight > 0 || seen !== calls.length;) {

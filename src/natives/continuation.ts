@@ -231,7 +231,6 @@ function setChunk(t: JThread, c: JObject, frozen: boolean) {
 
 export const natives: Natives = {
   "jdk/internal/vm/ContinuationSupport.isSupported0()Z": () => 1,
-  [`${C}.registerNatives()V`]: () => undefined,
   [`${C}.enterSpecial(Ljdk/internal/vm/Continuation;ZZ)V`]: function* (t, [c, isContinue, isVirtual]): NativeGen {
     const s = state(t.vm);
     (t.top as NativeFrame).entry = { cont: c, virtual: isVirtual === 1 };
@@ -296,7 +295,6 @@ export const natives: Natives = {
     }
     return next;
   },
-  "java/lang/VirtualThread.registerNatives()V": () => undefined,
   "java/lang/VirtualThread.postPinnedEvent(Ljava/lang/String;)V": () => undefined,
   "java/lang/VirtualThread.notifyJvmtiStart()V": () => undefined,
   "java/lang/VirtualThread.notifyJvmtiEnd()V": () => undefined,

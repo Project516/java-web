@@ -5,6 +5,7 @@ import type { JArray, JObject } from "../runtime.ts";
 import { PendingThrow } from "../thread.ts";
 import type { JThread } from "../thread.ts";
 import type { Natives } from "./util.ts";
+import { d2i } from "./java2d-surface.ts";
 import { dataOf, setData } from "../runtime.ts";
 
 const SSI = "sun/java2d/pipe/ShapeSpanIterator";
@@ -21,14 +22,6 @@ const STATE_INIT = 0, STATE_HAVE_CLIP = 1, STATE_HAVE_RULE = 2, STATE_PATH_DONE 
 const SEG_CURX = 0, SEG_CURY = 1, SEG_LASTY = 2, SEG_ERROR = 3, SEG_BUMPX = 4, SEG_BUMPERR = 5, SEG_WIND = 6, SEG_STRIDE = 7;
 const SUBDIVIDE_MAX = 10, ERRSTEP_MAX = 0x7fffffff, OUT_XLO = 1, OUT_XHI = 2, OUT_YLO = 4, OUT_YHI = 8;
 const F = Math.fround;
-
-// C (jint) cast of a double, as the JVM and aarch64 do it
-function d2i(v: number): number {
-  if (v !== v) return 0;
-  if (v >= 2147483647) return 2147483647;
-  if (v <= -2147483648) return -2147483648;
-  return v | 0;
-}
 
 const fract = (f: number) => d2i(f * ERRSTEP_MAX);
 

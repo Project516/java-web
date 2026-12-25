@@ -8,21 +8,13 @@ import type { JThread } from "../thread.ts";
 import type { Natives } from "./util.ts";
 import { fmts } from "./java2d-loops.ts";
 import type { Ctx as LoopCtx, MaskFillFn, Surf } from "./java2d-loops.ts";
-import { clipBounds, compOf, intersect, lockBounds, primOf, sgInt, surfOf } from "./java2d-surface.ts";
+import { clipBounds, compOf, d2i, intersect, lockBounds, primOf, sgInt, sortPgram, surfOf } from "./java2d-surface.ts";
 import type { Bounds } from "./java2d-surface.ts";
 
 const MASK_BUF_LEN = 1024;
 const MIN_DELTA = 1.0 / 256.0;
 const localMask = new Uint8Array(MASK_BUF_LEN);
 const localAccum = new Float32Array(MASK_BUF_LEN + 2);
-
-// C (jint) cast of a double, saturating as the JVM and aarch64 do
-function d2i(v: number): number {
-  if (v !== v) return 0;
-  if (v >= 2147483647) return 2147483647;
-  if (v <= -2147483648) return -2147483648;
-  return v | 0;
-}
 
 // (unsigned char) of a double as x64 libawt does it: cvttsd2si to int32
 // (INT_MIN when out of range or NaN), then the low byte
@@ -397,25 +389,6 @@ function withContext(t: JThread, self: JObject, sg2d: JObject, sd: JObject | nul
   draw(c, s.off + b.y1 * s.scan + b.x1 * ps);
 }
 
-function sortPgram(v: number[], swapLw: boolean, lw: number[]) {
-  // v = [x0, y0, dx1, dy1, dx2, dy2]
-  if (v[3] < 0) {
-    v[0] += v[2]; v[1] += v[3];
-    v[2] = -v[2]; v[3] = -v[3];
-  }
-  if (v[5] < 0) {
-    v[0] += v[4]; v[1] += v[5];
-    v[4] = -v[4]; v[5] = -v[5];
-  }
-  if (v[2] * v[5] > v[4] * v[3]) {
-    let t = v[2]; v[2] = v[4]; v[4] = t;
-    t = v[3]; v[3] = v[5]; v[5] = t;
-    if (swapLw) {
-      t = lw[0]; lw[0] = lw[1]; lw[1] = t;
-    }
-  }
-}
-
 // PGRAM_MIN_MAX with AA set: [min, max] of the integer bounds on one axis
 function minMax(v0: number, dv1: number, dv2: number): [number, number] {
   let vmin: number, vmax: number;
@@ -435,7 +408,7 @@ function fillAAPgramNative(t: JThread, self: JObject, sg2d: JObject, sd: JObject
   x0: number, y0: number, dx1: number, dy1: number, dx2: number, dy2: number) {
   if ((dy1 === 0 && dx1 === 0) || (dy2 === 0 && dx2 === 0)) return;
   const v = [x0, y0, dx1, dy1, dx2, dy2];
-  sortPgram(v, false, []);
+  sortPgram(v);
   [x0, y0, dx1, dy1, dx2, dy2] = v;
   const [ix1, ix2] = minMax(x0, dx1, dx2);
   const iy1 = d2i(Math.floor(y0));
@@ -468,7 +441,7 @@ export const natives: Natives = {
     if ((dy1 === 0 && dx1 === 0) || (dy2 === 0 && dx2 === 0)) return;
     const v = [x0, y0, dx1, dy1, dx2, dy2];
     const lw = [lw1, lw2];
-    sortPgram(v, true, lw);
+    sortPgram(v, lw);
     [x0, y0, dx1, dy1, dx2, dy2] = v;
     [lw1, lw2] = lw;
     const ldx1 = dx1 * lw1;

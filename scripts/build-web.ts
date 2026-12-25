@@ -115,15 +115,20 @@ class Recorder implements Backend {
     return d;
   }
 }
+// The JDK image at /jdk, app at /app and an empty / and /tmp.
+function mounts(image: Recorder, app: string) {
+  const vfs = new VFS();
+  vfs.mount("/", new MemoryBackend());
+  vfs.mount("/jdk", image);
+  vfs.mount("/tmp", new MemoryBackend());
+  vfs.mount("/app", new NodeBackend(app));
+  return vfs;
+}
 // Runs main (a class, or a jar in LM_JAR mode) over the JDK through rec, with app mounted at /app.
 // With errors, main is javac on a program that does not compile.
 async function record(rec: Recorder, app: string, classpath: string[], main: string, args: string[] = [], mode = LM_CLASS, errors = false) {
   let stderr = "";
-  const vfs = new VFS();
-  vfs.mount("/", new MemoryBackend());
-  vfs.mount("/jdk", rec);
-  vfs.mount("/tmp", new MemoryBackend());
-  vfs.mount("/app", new NodeBackend(app));
+  const vfs = mounts(rec, app);
   const vm = new JVM({
     fs: vfs, javaHome: "/jdk", classpath, cwd: "/tmp",
     props: { "java.io.tmpdir": "/tmp", "user.home": "/tmp" },
@@ -167,12 +172,8 @@ writeFileSync(join(fixtures, "Broken.java"), "class Broken { int f(String s) { r
 writeFileSync(join(fixtures, "Wrong.java"), "class Wrong { int f(String s) { return s.size(); } int g() { return missing; } String h() { return 1; } }\n");
 for (const f of ["Broken", "Wrong"]) await record(javacRecorder, fixtures, [], JAVAC, ["-d", "/tmp/out", `/app/${f}.java`], LM_CLASS, true);
 {
-  const vfs = new VFS();
-  vfs.mount("/", new MemoryBackend());
-  vfs.mount("/jdk", javacRecorder);
-  vfs.mount("/tmp", new MemoryBackend());
+  const vfs = mounts(javacRecorder, dist);
   vfs.mount("/files", new MemoryBackend());
-  vfs.mount("/app", new NodeBackend(dist));
   const vm = new JVM({
     fs: vfs, javaHome: "/jdk", classpath: ["/app/selftest"], cwd: "/files",
     props: { "java.io.tmpdir": "/tmp", "user.home": "/files" },
@@ -188,12 +189,8 @@ for (const f of ["Broken", "Wrong"]) await record(javacRecorder, fixtures, [], J
 // The snapshot after boot of a page's VM with no options, built from the VM in
 // dist/ and its image, so a first visit restores instead of booting.
 async function bootSnapshot(): Promise<Uint8Array> {
-  const vfs = new VFS();
-  vfs.mount("/", new MemoryBackend());
-  vfs.mount("/jdk", recorder);
-  vfs.mount("/tmp", new MemoryBackend());
+  const vfs = mounts(recorder, dist);
   vfs.mount("/files", new MemoryBackend());
-  vfs.mount("/app", new NodeBackend(dist));
   let snapshot: Uint8Array | undefined;
   const vm = new JVM({
     fs: vfs, javaHome: "/jdk", classpath: ["/app/samples"], cwd: BROWSER_CWD, props: { ...BROWSER_PROPS },
@@ -232,11 +229,7 @@ const compiles = [
 ].flatMap((command) => ["--", ...command]);
 const trainingRecorder = new Recorder(new NodeBackend(jdk));
 async function javacCode() {
-  const vfs = new VFS();
-  vfs.mount("/", new MemoryBackend());
-  vfs.mount("/jdk", trainingRecorder);
-  vfs.mount("/tmp", new MemoryBackend());
-  vfs.mount("/app", new NodeBackend(training));
+  const vfs = mounts(trainingRecorder, training);
   let output = "";
   const vm = new JVM({
     fs: vfs, javaHome: "/jdk", classpath: ["/app/classes"], cwd: "/tmp",

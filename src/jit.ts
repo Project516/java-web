@@ -30,7 +30,7 @@ import { putBefore } from "./natives/numbers.ts";
 import { arraycopy, nanoTime } from "./natives/lang.ts";
 import { referent } from "./natives/ref.ts";
 import { Frame, JavaThrow, LIMIT, LOCKS, NativeFrame, PendingThrow, SITES, fromNative, siteAt, siteBase, siteMethod, sitePc } from "./thread.ts";
-import type { JThread } from "./thread.ts";
+import type { JThread, NativeGen } from "./thread.ts";
 import type { JVM } from "./jvm.ts";
 import type { FieldKey } from "./runtime.ts";
 
@@ -64,7 +64,6 @@ export const hooks = {
   handleError: null as unknown as (t: JThread, e: unknown) => void,
   popFrame: null as unknown as (t: JThread, f: Frame) => void,
   findHandler: null as unknown as (t: JThread, f: Frame, pc: number, exc: JObject) => number,
-  checkStack: null as unknown as (t: JThread) => void,
   callNested: null as unknown as (t: JThread, m: JMethod, args: any[]) => any,
 };
 
@@ -377,6 +376,26 @@ const VH_AD = "java/lang/invoke/VarHandle$AccessDescriptor";
 const VF = "java/lang/invoke/VarForm";
 const VH_CHECK = "checkAccessModeThenIsDirect(Ljava/lang/invoke/VarHandle$AccessDescriptor;)Z";
 
+export function f2i(v: number) {
+  if (v !== v) return 0;
+  if (v >= 2147483647) return 2147483647;
+  if (v <= -2147483648) return -2147483648;
+  return v | 0;
+}
+
+export function f2l(v: number) {
+  if (v !== v) return 0n;
+  if (v >= 9223372036854775807) return LONG_MAX;
+  if (v <= -9223372036854775808) return LONG_MIN;
+  return BigInt(Math.trunc(v));
+}
+
+export function fcmp(a: number, b: number, nan: number) { return a > b ? 1 : a < b ? -1 : a === b ? 0 : nan; }
+
+export function isGen(r: any): r is NativeGen {
+  return r !== null && typeof r === "object" && typeof r.next === "function" && typeof r.throw === "function";
+}
+
 const runtime = {
   JObject, JArray, Frame, NativeFrame, JavaThrow, PendingThrow, newArrayData,
   SITES, LOCKS, LIMIT, siteBase,
@@ -385,7 +404,6 @@ const runtime = {
   putBefore,
   referent,
   fma, fmaFloat, rint,
-  fallback,
   viaInterpreter,
   caught,
   unwind,
@@ -543,14 +561,6 @@ const runtime = {
   longToFloat,
   w64, w32, c64,
   npe: npeAt,
-  arr(o: JArray | null, i: number, pc?: number): any {
-    if (o === null) throw at(new PendingThrow("java/lang/NullPointerException"), pc);
-    const a = o.a;
-    if (i >>> 0 >= a.length) {
-      throw at(new PendingThrow("java/lang/ArrayIndexOutOfBoundsException", `Index ${i} out of bounds for length ${a.length}`), pc);
-    }
-    return a;
-  },
   aioobe(i: number, length: number, pc: number): never {
     throw at(new PendingThrow("java/lang/ArrayIndexOutOfBoundsException", `Index ${i} out of bounds for length ${length}`), pc);
   },
@@ -574,18 +584,8 @@ const runtime = {
     cell[is ? 0 : 1] = from;
     return is;
   },
-  f2i(v: number) {
-    if (v !== v) return 0;
-    if (v >= 2147483647) return 2147483647;
-    if (v <= -2147483648) return -2147483648;
-    return v | 0;
-  },
-  f2l(v: number) {
-    if (v !== v) return 0n;
-    if (v >= 9223372036854775807) return LONG_MAX;
-    if (v <= -9223372036854775808) return LONG_MIN;
-    return BigInt(Math.trunc(v));
-  },
+  f2i,
+  f2l,
   memGet: unalignedGet,
   memPut: unalignedPut,
   // whether the running thread may access memory of an arena's session now
@@ -634,7 +634,7 @@ const runtime = {
   hilo(hi: number, lo: number) { h32[1] = hi; h32[0] = lo; return f64[0]; },
   fbits(v: number) { f32[0] = v; return i32[0]; },
   bitsf(v: number) { i32[0] = v; return f32[0]; },
-  fcmp(a: number, b: number, nan: number) { return a > b ? 1 : a < b ? -1 : a === b ? 0 : nan; },
+  fcmp,
   lcmp(a: bigint, b: bigint) { return a > b ? 1 : a < b ? -1 : 0; },
   // cell: the inline cache, [receiver class, method, method key, registered by pin]
   select(o: JObject | null, cell: any[], pc: number): JMethod {
@@ -651,7 +651,7 @@ const runtime = {
     }
     return m;
   },
-  isGen(r: any) { return r !== null && typeof r === "object" && typeof r.next === "function" && typeof r.throw === "function"; },
+  isGen,
   // thrown inside an inlined region to continue in the interpreter
   DEOPT: Object.freeze({ deopt: true }),
   // a callee that keeps deoptimizing is not inlined again; its caller
@@ -985,11 +985,8 @@ function basicBlocks(m: JMethod, a: Analysis): RegionInfo | null {
   for (const pc of a.pcs) {
     const op = c[pc];
     const next = pc + insnLength(c, pc);
-    let targets: number[] | null = null;
-    if ((op >= 0x99 && op <= 0xa7) || op === 0xc6 || op === 0xc7) targets = [pc + s16(c, pc + 1)];
-    else if (op === 0xc8) targets = [pc + s32(c, pc + 1)];
-    else if (op === 0xaa || op === 0xab) targets = switchTargets(c, pc);
-    if (targets) {
+    const targets = branchTargets(c, pc);
+    if (targets.length) {
       for (const x of targets) {
         if (x <= pc) return null;
         starts.add(x);

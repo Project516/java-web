@@ -7,6 +7,7 @@ import { cpA, cpB, cpEntry, Tag, className, utf8 } from "../classfile.ts";
 import type { ClassFile } from "../classfile.ts";
 import type { JMethod } from "../runtime.ts";
 import type { Natives } from "./util.ts";
+import { insnLength } from "../jit.ts";
 
 const CONFLICT = 0, INT = 1, LONG = 2, FLOAT = 3, DOUBLE = 4, OBJECT = 5, ARRAY = 6, ADDRESS = 7;
 const BOOLEAN = 8, BYTE = 9, CHAR = 10, SHORT = 11, VOID = 12;
@@ -88,29 +89,9 @@ function klassName(internal: string): string {
   return n === "java.lang.Object" ? "Object" : n === "java.lang.String" ? "String" : n;
 }
 
-const LEN = new Uint8Array(256).fill(1);
-for (const op of [0x10, 0x12, 0x15, 0x16, 0x17, 0x18, 0x19, 0x36, 0x37, 0x38, 0x39, 0x3a, 0xa9, 0xbc]) LEN[op] = 2;
-for (const op of [0x11, 0x13, 0x14, 0x84, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xbb, 0xbd, 0xc0, 0xc1, 0xc6, 0xc7]) LEN[op] = 3;
-for (let op = 0x99; op <= 0xa8; op++) LEN[op] = 3;
-LEN[0xb9] = 5; LEN[0xba] = 5; LEN[0xc5] = 4; LEN[0xc8] = 5; LEN[0xc9] = 5;
-
 function s32(c: Uint8Array, p: number) { return (c[p] << 24) | (c[p + 1] << 16) | (c[p + 2] << 8) | c[p + 3]; }
 function u16(c: Uint8Array, p: number) { return (c[p] << 8) | c[p + 1]; }
 function s16(c: Uint8Array, p: number) { return (u16(c, p) << 16) >> 16; }
-
-function insnLength(c: Uint8Array, pc: number): number {
-  const op = c[pc];
-  if (op === 0xaa) {
-    const p = (pc + 4) & ~3;
-    return p + 12 + (s32(c, p + 8) - s32(c, p + 4) + 1) * 4 - pc;
-  }
-  if (op === 0xab) {
-    const p = (pc + 4) & ~3;
-    return p + 8 + s32(c, p + 4) * 8 - pc;
-  }
-  if (op === 0xc4) return c[pc + 1] === 0x84 ? 6 : 4;
-  return LEN[op];
-}
 
 // Stack effect of the bytecodes that only pop and push one typed value.
 const POP = new Int8Array(256);

@@ -1,6 +1,6 @@
 import { utf8 } from "../classfile.ts";
 import type { JClass, JMethod, JObject, NativeFn } from "../runtime.ts";
-import { JArray } from "../runtime.ts";
+import { INITIALIZED, JArray } from "../runtime.ts";
 import { NativeFrame, PendingThrow } from "../thread.ts";
 import type { AnyFrame, JThread, NativeGen } from "../thread.ts";
 
@@ -11,6 +11,20 @@ export type Natives = Record<string, NativeFn>;
 export function* bytecode(t: JThread, key: string, args: any[]): NativeGen {
   const dot = key.indexOf(".");
   return yield t.call(t.vm.loadBoot(key.slice(0, dot))!.methodMap.get(key.slice(dot + 1))!.original!, ...args);
+}
+
+export function* init(t: JThread, name: string) {
+  const c = t.vm.loadBootOrFail(name);
+  if (c.state !== INITIALIZED) yield* t.vm.initGen(t, c);
+  return c;
+}
+
+// new c(args), running the constructor with descriptor desc
+export function* construct(t: JThread, c: JClass, desc: string, ...args: any[]): NativeGen {
+  if (c.state !== INITIALIZED) yield* t.vm.initGen(t, c);
+  const o = t.vm.newObject(c);
+  yield t.call(c.methodMap.get(`<init>${desc}`)!, o, ...args);
+  return o;
 }
 
 export function u16(b: Uint8Array, p: number) {
