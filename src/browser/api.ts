@@ -257,9 +257,12 @@ export function cheerpjInit(options: InitOptions = {}): Promise<void> {
 
 let natives: NonNullable<InitOptions["natives"]> = {};
 
-function sameItems(a: Int8Array, b: Int8Array): boolean {
-  // Object.is tells 0 from -0
-  for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false;
+// Compares bits, as Java tells 0.0 from -0.0 and one NaN from another.
+function sameBits(a: ArrayBufferView, b: ArrayBufferView): boolean {
+  const Words = a.byteLength % 4 ? Uint8Array : Int32Array;
+  const words = (v: ArrayBufferView) => new Words(v.buffer as ArrayBuffer, v.byteOffset, v.byteLength / Words.BYTES_PER_ELEMENT);
+  const x = words(a), y = words(b);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
   return true;
 }
 
@@ -268,7 +271,7 @@ async function callNative(vm: number, id: number, name: string, args: unknown[])
     // what the native did not change need not go back
     const before = args.map((a) => (ArrayBuffer.isView(a) ? (a as Int8Array).slice() : null));
     const r = await bridge.native(vm, natives[name], args);
-    const back = r.back?.map((b, i) => (b && !sameItems(b as Int8Array, before[i]!) ? b : null));
+    const back = r.back?.map((b, i) => (b && !sameBits(b, before[i]!) ? b : null));
     send({ type: "nativeResult", id, value: r.value, back: back?.some(Boolean) ? back : undefined });
   } catch (e) {
     send({ type: "nativeResult", id, error: messageOf(e) });

@@ -346,7 +346,7 @@ let practiced = false;
 async function practice() {
   go.textContent = "Downloading both";
   // the page's own VMs would take processor time from the race
-  await within(20_000, Promise.allSettled([ready, compiler])).catch(() => {});
+  await within(20_000, Promise.allSettled([ready.then(() => compiler)])).catch(() => {});
   const tries = await Promise.allSettled(lanes.map(async (lane) => {
     lane.note.textContent = "Downloading, not timed";
     try {

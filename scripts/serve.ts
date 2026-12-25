@@ -30,14 +30,16 @@ createServer((req, res) => {
   try {
     if (statSync(file).isDirectory()) file = join(file, "index.html");
     const st = statSync(file);
+    const gzip = likePages && (compressJars || extname(file) !== ".jar") && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
     const headers: Record<string, string> = {
       "Content-Type": types[extname(file)] ?? "application/octet-stream",
       "Cache-Control": likePages ? "max-age=600" : "no-cache",
-      ETag: `"${st.mtimeMs.toString(36)}-${st.size.toString(36)}"`,
+      ETag: `"${st.mtimeMs.toString(36)}-${st.size.toString(36)}${gzip ? "-gzip" : ""}"`,
+      Vary: "Accept-Encoding",
       "Accept-Ranges": "bytes",
     };
     if (req.headers["if-none-match"] === headers.ETag) return void res.writeHead(304, headers).end();
-    if (likePages && (compressJars || extname(file) !== ".jar") && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""))) {
+    if (gzip) {
       let entry = gzipped.get(file);
       if (entry?.etag !== headers.ETag) gzipped.set(file, (entry = { etag: headers.ETag, body: gzipSync(readFileSync(file)) }));
       const { body } = entry!;
