@@ -298,6 +298,7 @@ async function compile() {
     if (!err.textContent) cap.textContent = `Compiled by javac in ${ms} ms`;
   } catch (e) {
     err.textContent = "The compiler failed: " + e.message;
+    cap.textContent = "The picture is from the last version that worked";
   } finally {
     clearTimeout(slow);
   }
