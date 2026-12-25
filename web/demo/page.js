@@ -166,8 +166,10 @@ async function draw() {
         settle = setTimeout(draw, 220);
       }
     } catch (e) {
-      if (e.name === "Timeout") {
-        err.textContent = `This version drew nothing for ${STUCK_MS / 1000} seconds, so it was stopped. Look for a loop that never ends.`;
+      const exited = /VM has exited$/.test(e.message);
+      if (exited || e.name === "Timeout") {
+        err.textContent = exited ? "This version ended its JVM. Look for a call to System.exit."
+          : `This version drew nothing for ${STUCK_MS / 1000} seconds, so it was stopped. Look for a loop that never ends.`;
         try { await restart(); } catch { dead = true; err.textContent += " Java did not start again. Reload the page."; }
       } else {
         err.textContent = stopped = "The program stopped: " + e.message;
@@ -283,7 +285,8 @@ async function compile() {
     version = result;
     pending = { ...uncompiled };
     for (const name of DIALS) {
-      const typed = parseFloat(literal(name).exec(ed.value)?.[2].replaceAll("_", ""));
+      const number = literal(name).exec(ed.value)?.[2].replaceAll("_", "") ?? "";
+      const typed = /x/i.test(number) ? Number(number) : parseFloat(number);
       if (!Number.isNaN(typed)) showDial(name, String(typed));
     }
     await draw();
@@ -343,9 +346,8 @@ let practiced = false;
 async function practice() {
   go.textContent = "Downloading both";
   // the page's own VMs would take processor time from the race
-  await ready;
-  await compiler?.catch(() => {});
-  await Promise.all(lanes.map(async (lane) => {
+  await within(20_000, Promise.allSettled([ready, compiler])).catch(() => {});
+  const tries = await Promise.allSettled(lanes.map(async (lane) => {
     lane.note.textContent = "Downloading, not timed";
     try {
       await runLane(lane, 1, () => {});
@@ -354,6 +356,8 @@ async function practice() {
     }
     lane.note.textContent = "Ready";
   }));
+  const failed = tries.find((lane) => lane.reason);
+  if (failed) throw failed.reason;
   practiced = true;
 }
 async function raceAll() {
