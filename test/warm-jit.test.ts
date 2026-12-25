@@ -9,7 +9,7 @@ import { hotspot } from "../scripts/hotspot.ts";
 
 // Own file: a warm image restores reliably only in a process that has run no other VM.
 const root = join(import.meta.dirname, "..");
-const classes = join(root, "build", "test-warm-snapshot");
+const classes = join(root, "build", "test-warm-jit");
 mkdirSync(classes, { recursive: true });
 execFileSync(hotspot("javac"), ["-d", classes, join(root, "test", "warm-snapshot", "WarmJavac.java")]);
 
