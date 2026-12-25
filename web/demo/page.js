@@ -250,8 +250,13 @@ for (const button of document.querySelectorAll(".pick")) {
 let compiler = null, compileTimer = 0, edits = 0;
 function openCompiler() {
   compiler ??= openStudio().then(async (s) => {
-    await s.java.compile(area.defaultValue);
-    return s.java;
+    try {
+      await s.java.compile(area.defaultValue);
+      return s.java;
+    } catch (e) {
+      s.close();
+      throw e;
+    }
   });
   compiler.catch(() => { compiler = null; });
   return compiler;
