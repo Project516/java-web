@@ -367,17 +367,18 @@ async function practice() {
 }
 async function raceAll() {
   go.textContent = "Racing";
-  const from = performance.now();
-  let running = true;
-  for (const lane of lanes) Object.assign(lane, { time: 0, failed: false }).note.textContent = "Starting its JVM";
-  const tick = () => {
-    if (!running) return;
-    for (const lane of lanes) if (!lane.time && !lane.failed) showTime(lane.clock, performance.now() - from);
-    requestAnimationFrame(tick);
-  };
-  tick();
-  await Promise.all(lanes.map(async (lane) => {
-    let first = 0;
+  for (const lane of lanes) Object.assign(lane, { time: 0, failed: false }).note.textContent = "Waiting for its turn";
+  // In turns, because CheerpJ runs Java on the page's thread, and java-web would wait for that thread to show each picture.
+  for (const lane of lanes) {
+    const from = performance.now();
+    let first = 0, running = true;
+    lane.note.textContent = "Starting its JVM";
+    const tick = () => {
+      if (!running || lane.time) return;
+      showTime(lane.clock, performance.now() - from);
+      requestAnimationFrame(tick);
+    };
+    tick();
     try {
       await runLane(lane, PICTURES, (pixels, i, ms) => {
         put(lane.canvas, pixels);
@@ -390,8 +391,8 @@ async function raceAll() {
       lane.time = 0;
       lane.note.textContent = "Stopped: " + e.message;
     }
-  }));
-  running = false;
+    running = false;
+  }
   const [winner, other] = [...lanes].sort((a, b) => a.time - b.time);
   if (lanes.every((lane) => lane.time)) {
     verdict.textContent = `${winner.name} finished ${((other.time - winner.time) / 1000).toFixed(2)} s ahead of ${other.name} on this machine, ${(other.time / winner.time).toFixed(1)} times as fast.`;
