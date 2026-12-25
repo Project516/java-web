@@ -159,8 +159,8 @@ async function draw() {
       good = { version, fields: { ...(version === good.version ? good.fields : {}), ...changes } };
       cap.textContent = (warm ? `Drawn by Java in ${Math.round(ms)} ms.` : "Drawn by Java.") + " Drag to turn it.";
       if (moving) {
-        // aims at 28 ms a picture, moving part of the way there each time
-        const fitting = movingSize * Math.sqrt(28 / ms);
+        // aims at 13 ms a picture, to fit one in each screen refresh, moving part of the way there each time
+        const fitting = movingSize * Math.sqrt(13 / ms);
         movingSize = Math.round(Math.max(SMALLEST, Math.min(FULL, 0.7 * movingSize + 0.3 * fitting)));
         clearTimeout(settle);
         settle = setTimeout(draw, 220);

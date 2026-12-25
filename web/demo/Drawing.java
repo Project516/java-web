@@ -7,13 +7,15 @@ public class Drawing {
     public static int[] draw(int size, double turn) {
         float[] wet = new float[size * size];
         double mid = size / 2.0, reach = mid * 0.96;
-        double t = 0;
-        while (t < 100) {
+        double step = 0.06 / Math.max(across, down);
+        double x = 0, y = 0;
+        for (double t = 0; t < 100; t += step) {
             double swing = reach * Math.exp(-fade * t);
-            double x = mid + swing * Math.sin(across * t + turn);
-            double y = mid + swing * Math.sin((down + 0.004) * t + 0.9);
-            dot(wet, size, x, y);
-            t += 1.1 / (swing * Math.max(across, down));
+            double nextX = mid + swing * Math.sin(across * t + turn);
+            double nextY = mid + swing * Math.sin((down + 0.004) * t + 0.9);
+            if (t > 0) line(wet, size, x, y, nextX, nextY, (int) (swing * 0.055) + 1);
+            x = nextX;
+            y = nextY;
         }
         int[] shades = new int[256];
         for (int i = 0; i < 256; i++) shades[i] = mix(i / 255f);
@@ -22,6 +24,11 @@ public class Drawing {
             pixels[i] = shades[Math.min(255, (int) (wet[i] * 255))];
         }
         return pixels;
+    }
+
+    static void line(float[] wet, int size, double x, double y, double toX, double toY, int dots) {
+        double right = (toX - x) / dots, low = (toY - y) / dots;
+        for (int i = 0; i < dots; i++) dot(wet, size, x + right * i, y + low * i);
     }
 
     // Shares a dot between the four pixels it touches.
