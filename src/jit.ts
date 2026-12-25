@@ -198,7 +198,7 @@ function compile(t: JThread, m: JMethod) {
 // instruction; methods that keep doing it are recompiled later, once their
 // constant pool entries are resolved.
 const ARRAYCOPY = "java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V";
-const f64 = new Float64Array(1), i64 = new BigInt64Array(f64.buffer);
+const f64 = new Float64Array(1), i64 = new BigInt64Array(f64.buffer), h32 = new Int32Array(f64.buffer);
 const f32 = new Float32Array(1), i32 = new Int32Array(f32.buffer);
 // Compiled code converts between int, long and double through this cell:
 // V8 keeps those steps in registers, where BigInt(i) and Number(l) allocate.
@@ -626,6 +626,12 @@ const runtime = {
   },
   dbits(v: number) { f64[0] = v; return i64[0]; },
   bitsd(v: bigint) { i64[0] = v; return f64[0]; },
+  // the halves of a double, as natives/math.ts has them
+  hi(v: number) { f64[0] = v; return h32[1]; },
+  lo(v: number) { f64[0] = v; return h32[0]; },
+  withHi(v: number, hi: number) { f64[0] = v; h32[1] = hi; return f64[0]; },
+  withLo(v: number, lo: number) { f64[0] = v; h32[0] = lo; return f64[0]; },
+  hilo(hi: number, lo: number) { h32[1] = hi; h32[0] = lo; return f64[0]; },
   fbits(v: number) { f32[0] = v; return i32[0]; },
   bitsf(v: number) { i32[0] = v; return f32[0]; },
   fcmp,
@@ -1437,7 +1443,7 @@ function generateCode(t: JThread, m: JMethod, useCells = true): { src: string; c
 
 // Code that reads pc if it throws, for the handler and the line number: what
 // else throws names its pc itself.
-const READS_PC = /break U|\(t,null,|\bnew |\bvm\.|\brt\.(?!(?:lcmp|fcmp|f2i|f2l|aioobe|npe|div0|cast|instance|storable|DEOPT)\b)/;
+const READS_PC = /break U|\(t,null,|\bnew |\bvm\.|\brt\.(?!(?:lcmp|fcmp|f2i|f2l|hi|lo|withHi|withLo|hilo|aioobe|npe|div0|cast|instance|storable|DEOPT)\b)/;
 
 // The runtime's members that compiled code reads through rt: those only cold
 // paths call, which a constant would not speed up, and the one that changes.
@@ -2345,6 +2351,11 @@ for (const c of ["Math", "StrictMath"]) {
   for (const f of ["sqrt", "floor", "ceil"]) PURE[`java/lang/${c}.${f}(D)D`] = (a) => `Math.${f}(${a[0]})`;
   PURE[`java/lang/${c}.rint(D)D`] = (a) => `rt.rint(${a[0]})`;
 }
+PURE["java/lang/FdLibm.__HI(D)I"] = (a) => `rt.hi(${a[0]})`;
+PURE["java/lang/FdLibm.__LO(D)I"] = (a) => `rt.lo(${a[0]})`;
+PURE["java/lang/FdLibm.__HI(DI)D"] = (a) => `rt.withHi(${a[0]},${a[1]})`;
+PURE["java/lang/FdLibm.__LO(DI)D"] = (a) => `rt.withLo(${a[0]},${a[1]})`;
+PURE["java/lang/FdLibm.__HI_LO(II)D"] = (a) => `rt.hilo(${a[0]},${a[1]})`;
 // Unsafe's field, array and memory accessors
 {
   const U = "jdk/internal/misc/Unsafe.";

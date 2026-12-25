@@ -40,6 +40,11 @@
         const SelfTest = await lib.SelfTest;
         return (await SelfTest.greet(s)) + "!";
       },
+      async Java_SelfTest_change(lib, kept, changed, longs, missing) {
+        await 0;
+        changed[0] = -0;
+        longs[1] = missing === null ? 7n : 0n;
+      },
       async Java_SelfTest_00024Item_shout(lib, self, s) {
         await self.inc();
         return s + "!" + (await self.n);
@@ -51,6 +56,7 @@
   await step("greet", () => cls.greet("browser"), "hello browser");
   await step("native", () => cls.viaPage("hi"), "page said HI");
   await step("native with lib callback", () => cls.callsBack("x"), "java got hello x!");
+  await step("native that changes arrays", () => cls.changedByPage(), "[1.0, NaN][-0.0, NaN, 3.0][1, 7]");
   await step("hostName", () => cls.hostName(), "box.local");
   await step("loopback", () => cls.loopback(), "ECHO 200 served");
   await step("javaWebConnect", async () => {

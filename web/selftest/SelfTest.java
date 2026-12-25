@@ -23,6 +23,14 @@ import javax.tools.ToolProvider;
 public class SelfTest {
   static native String ping(String s);
   static native String viaLib(String s);
+  static native void change(double[] kept, double[] changed, long[] longs, int[] missing);
+
+  public static String changedByPage() {
+    double[] kept = {1, Double.NaN}, changed = {0.0, Double.NaN, 3};
+    long[] longs = {1, 2};
+    change(kept, changed, longs, null);
+    return java.util.Arrays.toString(kept) + java.util.Arrays.toString(changed) + java.util.Arrays.toString(longs);
+  }
 
   public static String callsBack(String s) {
     return "java got " + viaLib(s);

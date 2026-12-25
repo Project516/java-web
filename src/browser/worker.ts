@@ -53,7 +53,7 @@ function pageNative(vm: number, name: string) {
   return (args: unknown[]) => new Promise<NativeReply>((resolve, reject) => {
     const id = nextNative++;
     pendingNatives.set(id, { resolve, reject });
-    post({ type: "native", id, vm, name, args });
+    post({ type: "native", id, vm, name, args }, args.filter((a) => ArrayBuffer.isView(a)).map((a) => a.buffer as ArrayBuffer));
   });
 }
 
