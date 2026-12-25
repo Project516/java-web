@@ -13,7 +13,9 @@ public class Drawing {
             double swing = reach * Math.exp(-fade * t);
             double nextX = mid + swing * Math.sin(across * t + turn);
             double nextY = mid + swing * Math.sin((down + 0.004) * t + 0.9);
-            if (t > 0) line(wet, size, x, y, nextX, nextY, (int) (swing * 0.055) + 1);
+            // The far side of the turning shape is fainter.
+            float near = (float) (0.65 + 0.35 * Math.cos(across * t + turn));
+            if (t > 0) line(wet, size, x, y, nextX, nextY, (int) (swing * 0.055) + 1, near);
             x = nextX;
             y = nextY;
         }
@@ -26,18 +28,18 @@ public class Drawing {
         return pixels;
     }
 
-    static void line(float[] wet, int size, double x, double y, double toX, double toY, int dots) {
+    static void line(float[] wet, int size, double x, double y, double toX, double toY, int dots, float near) {
         double right = (toX - x) / dots, low = (toY - y) / dots;
-        for (int i = 0; i < dots; i++) dot(wet, size, x + right * i, y + low * i);
+        for (int i = 0; i < dots; i++) dot(wet, size, x + right * i, y + low * i, near);
     }
 
     // Shares a dot between the four pixels it touches.
-    static void dot(float[] wet, int size, double x, double y) {
+    static void dot(float[] wet, int size, double x, double y, float near) {
         int col = (int) x, row = (int) y, at = row * size + col;
-        float right = (float) (x - col), low = (float) (y - row);
-        wet[at] += (1 - right) * (1 - low);
+        float right = near * (float) (x - col), left = near - right, low = (float) (y - row);
+        wet[at] += left * (1 - low);
         wet[at + 1] += right * (1 - low);
-        wet[at + size] += (1 - right) * low;
+        wet[at + size] += left * low;
         wet[at + size + 1] += right * low;
     }
 
