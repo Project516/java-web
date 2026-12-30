@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>java-web: Java 25 in your browser</title>
 <meta name="description" content="A Java program draws this page's picture in your browser. Edit it, and javac compiles it as you type. A JVM written in TypeScript on the real OpenJDK 25 class library.">
+<link rel="canonical" href="https://java-web.project516.dev/">
 <script>
 // The runtime asks for these one after another. Asking for all of them now puts them in the browser cache sooner.
 for (const file of ["java-web.js", "java-web-worker.js", "boot.pack", "jdk/app.pack", "demo/demo.jar"]) fetch(file).then((r) => r.arrayBuffer()).catch(() => {});
@@ -197,7 +198,7 @@ footer { padding:28px 0 40px; color:#5a5a68; font-size:15px; display:flex; flex-
 <tr><th scope="row">AWT and Swing windows</th><td></td><td>not yet</td><td>yes</td><td>yes</td></tr>
 </tbody>
 </table></div><p class="fine" style="margin-top:18px;max-width:78ch">Medians of 8 to 12 runs in headless Chrome on 4-core x64 Linux machines, 2026-12-24. java-web came from a server on the same machine and CheerpJ from its CDN, so the cold rows count more network time for CheerpJ. Speedup compares java-web with CheerpJ's default engine. Downloads count the runtime and JDK only. CheerpJ's WasmGC engine is a preview that a page turns on. <a href="https://github.com/Project516/java-web#compared-with-cheerpj">How it was measured</a></p></section>
-<footer><span>AGPL-3.0</span><a href="https://github.com/Project516/java-web">Source on GitHub</a></footer></div></div>
+<footer><span>AGPL-3.0</span><a href="https://github.com/Project516/java-web">Source on GitHub</a><a href="https://project516.dev/">Made by project516</a></footer></div></div>
 <script src="demo/page.js"></script>
 </body>
 </html>
